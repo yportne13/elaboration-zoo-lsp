@@ -58,10 +58,24 @@ impl Machine {
         t_span: crate::parser_lib::Span<()>,
         e: &DeclEntry<'a>,
     ) {
-        // final 串（登记期无未解 meta）与使用处实时渲染逐字节一致——
-        // 直推缓存，免 quote/export/pretty 全管线（评审 B#1）。
-        if e.typ_pretty_final {
-            if let Some(s) = &e.typ_pretty {
+        // 与参考版 `push_hover_decl` 同口径（2026-11-27 R20 修 known-diff #16）：
+        // **只要登记串非空就用它**，不看 `typ_pretty_final`。
+        //
+        // 为什么：参考版那侧无条件取缓存串；本侧原先只在 final 时取，非 final 时就实时渲染。
+        // 两者的 binder 命名上下文不同——登记期 `names` 里还没有该 def 的 binder，`fresh("n")`
+        // 得 `n`；使用处实时渲染时 `names` 已含 `n`，`fresh` 得 `n'`。
+        // 实测（L13_PROBE_16 探针）：两侧 span/def_span 完全相同，只有串差一个撇号。
+        if std::env::var("L13_PROBE_16").is_ok()
+            && t_span.start_offset == 188 && t_span.end_offset == 192
+        {
+            eprintln!(
+                "[twin cached] final={} typ_pretty={:?}",
+                e.typ_pretty_final,
+                e.typ_pretty.as_ref().map(|s| s.as_str())
+            );
+        }
+        if let Some(s) = &e.typ_pretty {
+            if !s.is_empty() {
                 self.hover_table.push((t_span, e.span, s.as_ref().clone()));
                 return;
             }
@@ -1337,6 +1351,14 @@ struct P {
             .filter(|x| !allowed_twin(x, &rh))
             .map(|(a, b, c, d, r)| format!("twin-only: {}..{} -> {}..{} {:?}", a, b, c, d, r))
             .collect();
+        // 探针（2026-11-27 R20 临时）：打印两侧在 188..192 的所有条目，定位 #16 的名字表差异。
+        if std::env::var("L13_PROBE_16").is_ok() {
+            for (tag, tbl) in [("ref ", &rh), ("twin", &th)] {
+                for x in tbl.iter().filter(|x| x.0 == 188 && x.1 == 192) {
+                    eprintln!("[{tag}] {}..{} -> {}..{} {:?}", x.0, x.1, x.2, x.3, x.4);
+                }
+            }
+        }
         let mut report = h_missing;
         report.extend(h_foreign);
         report.extend(diff_report(&tc, &rc));

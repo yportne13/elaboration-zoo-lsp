@@ -2027,6 +2027,30 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                             ));
                             break;
                         }
+                        // **dangling level 降级（2026-11-27 R24）**：这是引擎内部不变量
+                        // 被破坏（known-diff #19：Val::Match 缺 pending），但**不能让宿主
+                        // 会话崩掉**。落一条 ERROR 并跳过该文件剩余 decl——语义不变
+                        // （该文件本来就是错的），服务存活。
+                        if L13_namespace::eval_budget::is_dangling_level(p.as_ref()) {
+                            let (ctx, lvl) = p
+                                .downcast_ref::<L13_namespace::eval_budget::DanglingLevel>()
+                                .map(|d| (d.ctx, d.lvl))
+                                .unwrap_or((0, 0));
+                            let msg = format!(
+                                "internal: dangling elaboration-time variable (level {lvl} in a \
+                                 context of level {ctx}); this declaration and the rest of the \
+                                 file were skipped. The file is still rejected — this is a \
+                                 known engine limitation, not a valid program"
+                            );
+                            err_collect.push((
+                                crate::L13_namespace::Error(
+                                    decl_span(&tm).map(|_| msg.clone()),
+                                    vec![],
+                                ),
+                                DiagnosticSeverity::ERROR,
+                            ));
+                            break;
+                        }
                         std::panic::resume_unwind(p)
                     }
                 };
@@ -2652,6 +2676,23 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                                 "elaboration timed out after {} ms (possible non-terminating definition); remaining declarations skipped",
                                 L13_namespace::eval_budget::current_budget_ms()
                                     .unwrap_or_else(on_change_budget_ms)
+                            );
+                            err_collect.push((
+                                L13_namespace::Error(anchor.map(|_| msg.clone()), vec![]),
+                                DiagnosticSeverity::ERROR,
+                            ));
+                            break;
+                        }
+                        if L13_namespace::eval_budget::is_dangling_level(p.as_ref()) {
+                            let (ctx, lvl) = p
+                                .downcast_ref::<L13_namespace::eval_budget::DanglingLevel>()
+                                .map(|d| (d.ctx, d.lvl))
+                                .unwrap_or((0, 0));
+                            let msg = format!(
+                                "internal: dangling elaboration-time variable (level {lvl} in a \
+                                 context of level {ctx}); this declaration and the rest of the \
+                                 file were skipped. The file is still rejected — this is a \
+                                 known engine limitation, not a valid program"
                             );
                             err_collect.push((
                                 L13_namespace::Error(anchor.map(|_| msg.clone()), vec![]),

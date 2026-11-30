@@ -24,9 +24,10 @@ use super::rename::{
     invert_bump, prune_meta_bump, solve_bump, solve_with_pren_bump, RenBuf, SolveRes,
 };
 use super::spine::{
-    head_kind, meta_journal_discard, meta_journal_rollback, HK_DECL, HK_OBJ, HK_OTHER,
-    MetaEntry, Spine,
+    head_kind, is_objheaded, meta_journal_discard, meta_journal_rollback, xcell_head_name,
+    HK_DECL, HK_OTHER, MetaEntry, Spine,
 };
+use super::struct_eq::{struct_env_eq, struct_tm_eq, struct_val_eq};
 use super::syntax::{
     Tm, V, XCell, v_clo_of, v_lvl, v_lvl_of, v_meta_of, v_pi_of, v_spine_of, v_tag, v_u_of,
     v_xcell, v_xcell_of,
@@ -242,34 +243,14 @@ fn val_has_no_flex(spine: &Spine, v: V) -> bool {
 /// `is_prim_application`）：force 后仍是这种形态 → 重 eval 只是同一 prim
 /// 对语义相同实参的重复执行，不可能取得进展——视为不透明叶直接失败。
 fn is_prim_application<'a>(decl: &Decls<'a>, spine: &Spine, v: V) -> bool {
-    let name: &str = match v_tag(v) {
-        7 => match v_xcell_of(v) {
-            XCell::Decl { name } => *name,
-            _ => return false,
-        },
-        2 => {
-            let h = v_spine_of(v);
-            // 头也须是 Decl 单元（Rigid / Flex / Obj 头链 → false，O(1)
-            // 读顶端槽种类，免整趟走底）
-            if spine.stack[h].hk != HK_DECL {
-                return false;
-            }
-            let hd = spine.spine_head(h);
-            match v_xcell_of(hd) {
-                XCell::Decl { name } => *name,
-                _ => return false,
-            }
-        }
-        _ => return false,
-    };
-    decl.get(name).is_some_and(|e| e.prim.is_some())
-}
-
-/// 链（或裸单元）是否卡住投影 Obj 头——unify 的位相等捷径对它关闭
-/// （参考版无 `(Obj, Obj)` 臂，同单元也须走 `_` → Err）。
-#[inline]
-fn is_objheaded(spine: &Spine, v: V) -> bool {
-    head_kind(spine, v) == HK_OBJ
+    // L12 文本：头名经命名访问点取（Decl/Prim 单元两档都在 `xcell_head_name`）。
+    // L13 增量：本层 prim 挂 decl 表、无 `XCell::Prim`，故头名必定是 Decl 名，
+    // "是不是 prim" 由 decl 条目判定（`DeclEntry::prim`）。
+    if !matches!(head_kind(spine, v), HK_DECL) {
+        return false;
+    }
+    decl.get(xcell_head_name(spine, v))
+        .is_some_and(|e| e.prim.is_some())
 }
 
 /// `?m args ≡ ?m args'`（同头 flex）：上游 `intersect`。逐槽（内→外）
@@ -491,8 +472,11 @@ fn rigid_lvl(spine: &Spine, v: V) -> Option<u32> {
         0 => Some(v_lvl_of(v)),
         2 => {
             let h = v_spine_of(v);
-            if spine.stack[h].hk != HK_OTHER {
-                return None; // flex / Decl / Obj 头：必非 Rigid，免走底
+            // L13 增量（HK_FLEX 分档后）：顶端槽的种类取代 L12 的 "HK_OTHER ⇒ Rigid"
+            // 口径——Flex / Decl / Obj 头必非 Rigid，免走底。
+            match spine.stack[h].hk {
+                HK_OTHER => {}
+                _ => return None,
             }
             let hd = spine.spine_head(h);
             if v_tag(hd) == 0 {
@@ -1300,6 +1284,21 @@ pub(super) fn unify_iter<'a>(
                 // match、永不结构收敛——原实现只能靠 fuel 烧完（L12 实测
                 // 4 def 的 `Eq (add x zero) (add y zero)` 要 256s）。耗尽按
                 // "无法判定为相等"保守失败。
+                // L12 复制前移（2026-11-27）：**先试结构相等快路径**（不
+                // force、不逐分支重求值）。L12 的实测量（L07 2026-11-08 口径）：
+                // 结构相同即判等，预算只用于真正需要重求值的情形——否则
+                // 每次重求值又展开一层新的卡住 match、fresh rigid 层级递增、
+                // **永不结构收敛**，只剩预算烧穿后保守失败。见 plan §4 P4。
+                if struct_val_eq(spine, defs, *s1, *s2)
+                    && struct_env_eq(spine, defs, *e1, *e2)
+                    && c1.len() == c2.len()
+                    && c1
+                        .iter()
+                        .zip(c2.iter())
+                        .all(|((p1, b1), (p2, b2))| p1 == p2 && struct_tm_eq(*b1, *b2))
+                {
+                    continue;
+                }
                 if match_cmp_budget == 0 {
                     return false;
                 }

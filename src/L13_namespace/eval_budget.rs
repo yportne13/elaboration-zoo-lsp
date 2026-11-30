@@ -48,6 +48,27 @@ pub fn is_timeout(p: &(dyn std::any::Any + Send)) -> bool {
     p.downcast_ref::<ElabTimeout>().is_some() || p.downcast_ref::<NatChainOverflow>().is_some()
 }
 
+/// 中止 payload 之三：lvl2ix 遇到越界层级（dangling level）。
+///
+/// 与前两者**不同族**——那是资源护栏，这是引擎内部不变量被破坏。但**处置相同**：
+/// 边界必须把它落成诊断，而不是让 resume_unwind 把宿主进程/会话打掉（R24）。
+///
+/// 为什么需要类型化 payload（R23 实测）：裸 panic 在三处 catch_unwind
+/// （lib.rs:1598/2010/2645）里**都**走了 resume_unwind，于是用户打开一个触发
+/// known-diff #19 形态的文件时，该文件的 elaboration 直接崩。
+pub struct DanglingLevel {
+    /// quote 时的上下文层级。
+    pub ctx: u32,
+    /// 泄漏进来的层级。
+    pub lvl: u32,
+}
+
+/// dangling level payload 的判定。与 is_timeout **分开**：语义不同（那是资源护栏，
+/// 这是内部不变量破坏），诊断文案也不同。边界两处都要检查。
+pub fn is_dangling_level(p: &(dyn std::any::Any + Send)) -> bool {
+    p.downcast_ref::<DanglingLevel>().is_some()
+}
+
 /// 原生 `Nat(k)` 展开成 succ/zero 链的节点数上限（内存护栏）。
 ///
 /// 为什么必须有它（而不是只靠上面的时间预算）：`quote_nat_chain`

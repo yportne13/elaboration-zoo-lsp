@@ -161,3 +161,84 @@ fn allow_lists_are_live_and_justified() {
         let _ = (prev, next);
     }
 }
+/// 分类口径的回归钉（2026-11-27，R4）：**L13 的孪生不是封印镜像**，它的条目
+/// 不允许一律打 `FROZEN`。`src/L13_namespace/mod.rs` 的 `pub(crate) mod bump_spine_iter;`
+/// 没有 `#[cfg]`，`src/lib.rs` 的 `Engine::lsp_default()` 默认返回 `Engine::Twin`。
+///
+/// 这条钉的是 `tools/gen_allow.py` 的口径 bug：它曾把下一章路径
+/// （`src/L13_namespace`）用 `split("_")[0]` 取章号，得到 `"src/L13"` 永不匹配，
+/// 于是 L13 的孪生条目全部退回 `FROZEN`（202 条缺口被当免死金牌放行）。
+#[test]
+fn l13_twin_is_not_blanket_frozen() {
+    let path = ledger_dir().join("allow-L13.tsv");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut frozen = 0usize;
+    let mut other = 0usize;
+    for line in text.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let c: Vec<&str> = line.split('\t').collect();
+        if c.len() < 4 {
+            continue;
+        }
+        let is_twin = c[0].starts_with("bump_spine_iter");
+        match (is_twin, c[2]) {
+            (true, "FROZEN") => frozen += 1,
+            (true, _) => other += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        other > 0,
+        "allow-L13.tsv 把所有 {} 条孪生条目都标成 FROZEN —— L13 孪生是 LSP 默认引擎\
+         （lib.rs lsp_default → Engine::Twin），不是 L07–L12 那种 feature-gated 实验镜子。\
+         重跑 tools/gen_allow.py（它按层判断活性，L13 应产出 MORPHOSIS/ARCH-DIVERGED/REPLACED）",
+        frozen
+    );
+    assert!(
+        frozen == 0,
+        "allow-L13.tsv 还有 {} 条孪生条目被标 FROZEN；L13 的孪生条目必须先按\
+         「换文件 / 形态改写 / L12 独有机制 / 真缺口」四档分类",
+        frozen
+    );
+}
+/// 条目覆盖率（**下行保护**，2026-11-27 R9 新增）。
+///
+/// 为什么不用 `line_keep` 做这件事：实测 [l13-line-keep-ceiling-2026-11-27.md](../docs/l13-line-keep-ceiling-2026-11-27.md)
+/// 给出结构上限 0.78（即使把全部 missing 完美回填）。原因是 `keep` 只算**删除行**、
+/// 不看新增行：L13 的共享文件从 20,587 行长到 42,941 行，而新增行几乎都落在已有条目内部，
+/// 于是「删 3 行 + 加 200 行」与「删 3 行」在账本里一样。本章越加产品面，keep 越低——
+/// 用它与「继承做得好不好」挂钩是错的。
+///
+/// `coverage` 只问「上一章的条目**还在不在**」，与新增量无关：
+///   coverage = (items - missing) / items
+/// 阈值取实测下限（现状 0.620，钉在 0.62 只许升）。
+#[test]
+fn l13_item_coverage_is_not_regressing() {
+    let path = ledger_dir().join("L12_canonical-to-L13_namespace.tsv");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut total = 0usize;
+    let mut missing = 0usize;
+    for line in text.lines().skip(1) {
+        let c: Vec<&str> = line.split('\t').collect();
+        if c.len() < 7 {
+            continue;
+        }
+        total += 1;
+        if c[5].starts_with("missing") {
+            missing += 1;
+        }
+    }
+    assert!(total > 0, "账本是空的");
+    let coverage = (total - missing) as f64 / total as f64;
+    assert!(
+        coverage >= 0.62,
+        "L13 条目覆盖率 {:.4} 低于下限 0.62（{}/{} 条被判 missing）——\
+         要么真的丢了条目，要么账本没重跑。结构与上限说明见 \
+         docs/l13-line-keep-ceiling-2026-11-27.md",
+        coverage,
+        missing,
+        total
+    );
+}

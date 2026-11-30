@@ -3,6 +3,11 @@
 > 口径见 [计划书](../l08-l13-inheritance-refactor-plan.md) §2（D1–D5）。
 > 账本：`docs/inheritance/L12_canonical-to-L13_namespace.tsv`。
 > 说明：本文件是 **B0 侦察结论 + triage 草案**，不是完成报告。
+>
+> **2026-11-27 起改用「复制前移」作业书**：[l13-copy-forward-plan-2026-11-27.md](../l13-copy-forward-plan-2026-11-27.md)
+> （口径 C1 继承 / C2 载体 / C3 产品 / C4 并集），实施记录见
+> [l13-copy-forward-log-2026-11-27.md](../l13-copy-forward-log-2026-11-27.md)。本文件保留为
+> 「为什么有些条目不能按 L12 文本改」的证据来源（§1 载体分叉、§6–§7 回灌与豁免口径）。
 
 ## 0 结论：L13 是"架构级分叉"，不是"漏继承"
 

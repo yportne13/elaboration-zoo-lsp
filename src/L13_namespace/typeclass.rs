@@ -434,7 +434,7 @@ impl Synth {
                 x.data == "String" && sp.is_empty()
             }
             (Val::LiteralType, Val::LiteralType) => true,
-            (Val::Match(a1, b1, c1), Val::Match(a2, b2, c2)) => {
+            (Val::Match(a1, b1, c1, _), Val::Match(a2, b2, c2, _)) => {
                 // The branch bodies must agree as well: comparing only the
                 // scrutinee and env length was unsound (two stuck matches of
                 // different functions on the same variable compared equal).

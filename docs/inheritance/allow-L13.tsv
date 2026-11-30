@@ -1,755 +1,718 @@
 # 继承门禁白名单（L13_namespace ← L12_canonical）
 # 每行：文件<TAB>条目<TAB>结论<TAB>理由
-# 结论：ARCH-DIVERGED(载体分叉) / FROZEN(孪生封印) / TEST-GAP(用例待回灌) / MORPHOSIS(同名不同形)
-# 由 tools/gen_allow.py 生成；条目消失或变 identical 时本行必须删除。
-bump_spine_iter/unify.rs	unify_iter	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-elaboration.rs	infer_owned	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/machine.rs	infer_decl	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	infer_expr	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-unification.rs	unify	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	infer_expr	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	walk_con	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/compiler.rs	walk_con	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/force.rs	force	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/force.rs	frcs	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	prim_reduce	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	compile	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/prim.rs	prim_reduce	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-pretty.rs	go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/compiler.rs	compile	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	check_universe	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	occurs_transitive	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	force	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	frcs	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	quote_arm	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	trait_wrap	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-elaboration.rs	trait_wrap	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/quote.rs	quote_iter	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_val_eq_go	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	eval	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	rename_arm	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_basic	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	prime_round	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	deep_value_iterative_under_default_stack	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-mod.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/force.rs	val_mentions_lvl	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	SubstV	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	mentions_level	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	splice_transcriber	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	Machine	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_tm_eq_go	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/eval.rs	eval_iter	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	DEMO_SRC	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-struct_eq.rs	eq_run	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	check	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	frame_new	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	solve_trait_ref	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	test_bits_adder	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/quote.rs	shift_tm_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	rename_iter	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-pattern_match.rs	probe_accessible	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/compiler.rs	probe_accessible	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/quote.rs	prim_eta_quote	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	shift_tm	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	tm_has_unsolved_meta	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_eq_add_comm	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-elaboration.rs	check_universe	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_lambda_calculus_and_strings	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-cxt.rs	Cxt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	frame_new	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_eq_mul_one_right	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_dependent	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	deep_rename_collector_under_default_stack	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	render_by_shape	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/eval.rs	eval_aux_case	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	tm_size_ref	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_unify_kind_separates_absurd_from_undecided	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-elaboration.rs	check_ctor_wf	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_nested_match_pending_cannot_prove_false	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_generic_match	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_index	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	check_ctor_wf	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_env_eq_go	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/force.rs	force_deep	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	preprocess	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_product_generic	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	frame_assemble	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_deep_pattern_fuel_budget_regression	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	val_mentions_lvl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/typeclass.rs	v_to_val	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	test_hole_in_branch	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_basic	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_shadow	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	rename_deep	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	eval_aux_arm	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_eq_mul_zero_right	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_nested_pattern_outer_ref	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_nested_patterns	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	has_free_var	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	frame_assemble	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	quote_deep	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/entry.rs	export	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	test_eq_add_assoc	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_eq_add_succ_right	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_eq_add_zero_right	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-mod.rs	Subst	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	run_surface_impl	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	p_impl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_index_equality	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_struct_eq_compares_match_pending_values	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	solve_trait	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/machine.rs	fresh_meta	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-parser/mod.rs	parser_with_span	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	Compiler	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_trait_outparam_add	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/force.rs	vapp1	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/unify.rs	flex_flex_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	Val	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	check_with_surface	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_recursive_defs	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-cxt.rs	add_builtin	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	error_carries_pattern_span	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_field_err	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_match_equation_bounded	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-mod.rs	Tm	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_eq_reasoning	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_new_dot_chain	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_match_unify	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	check	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	force_deep	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	unify_indices	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	force_arg_unwraps_nested_vsub	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_occurs_transitive_vsub_nested_is_documented_limitation	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	loose_string_requires_empty_spine	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	parse_error_carries_span	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/compiler.rs	unify_indices	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/force.rs	force_arg	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	subst_lookup_conditional_wrap	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_catch_all_mixed	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stale_solvable_order_independent	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	visibility_boundary_decl_value_is_not_refined	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	solve_multi_trait_ref	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	unify_with	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	raw_span	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_stuck_match_nonrecursive_still_equal	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_trait_tostring_projection	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	Machine	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-tests.rs	test_empty_type_zero_arm_match_accepts_canonical_conflicts	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_match_applied_with_outer_binder	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	flex_flex	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	drain_check_issues	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	p_enum	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_struct	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	Compiler	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_absurd_nested_pattern_not_missing_coverage	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_dependent_match_nested_eval	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_nested_pattern_refine_two_phase	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_dependent_check	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/compiler.rs	<'a> Compiler<'a>	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	Compiler	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	bench_check_nf_impl	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	unify_catch	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	solve_with_pren_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	mentions_level	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-raw_pretty.rs	go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_dependent_match	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_fn_typed_index_slot_applied_after_refine	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_nested_coverage_gap3	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_occurs_check_transitive_chain	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_parse_error_span_matches_raw_source_with_unicode_comment	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_product_field_blank_lines	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_projection_typing	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	Cxt	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	project	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	unify_catch	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	local_binder_span	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_nested_coverage_gap	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_occurs_check_keeps_legit_refinement	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	eval	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	compose	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	run	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	v_app	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	MacroExpansionInfo	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	subst_chain_semantics	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_gadt_unreachable_err	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_trait_blanket_say	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-typeclass.rs	consume	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	rename	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	solve_multi_trait	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/force.rs	project	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	bind_slots	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	lookup_hit	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-parser/mod.rs	p_macro_matcher_single	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_raw	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_ctor_wf_param_specialized	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_gadt_accessible	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_literal_equality	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_match_splice	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/force.rs	frcs_env	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	prim_names_static	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	visit_rigid	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	subst_cxt	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	decl_insert	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	elab_all	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	wrap_types	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-surface.rs	failed_decl_names	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	cross_meta_cycle_force_is_bounded	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_decl_table_and_globals	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_file_io_builtins	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_macro_decl_expansion	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_shadowed_arm_err	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_string_builtins	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/unify.rs	intersect_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	quote	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	simpl_decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	many1_sep	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_trait_def	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	Decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	walk	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	pretty_pattern	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_product_vs_plain_enum	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	prune_ty_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	prune_vflex	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	solve_with_pren	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/compiler.rs	walk	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	run_decls	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	wrap_names	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	prune_meta_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_spine_eq_go	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	cons_all	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	env_slots	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/unify.rs	UItem	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-parser/syntax.rs	pretty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	format_check_warning	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_missing_case_err	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	loose_string	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/quote.rs	quote_arg	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	wrap_sub	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	XCell	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	fresh_meta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	lookup_function_by_cases	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	prof	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_let	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	eval_aux	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-raw_pretty.rs	def_type_from_source	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_ctor_wf_external_ret	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_string_to_global_type	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_prim_not_unconditionally_equal	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-typeclass.rs	vals_eq_ground_impl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	invert_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/machine.rs	bind_prefix_of_telescope	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	quote_memo	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	prune_ty_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	bind_slots	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	unwind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_def	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	span_union	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	test_registered_prim_not_loosely_string	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	FrameKind	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-unification.rs	prune_meta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/machine.rs	subst_cxt	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	simpl_decl	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	Cxt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	cons_all	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	lookup_hit	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	push_ctor_hover	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_arg	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_parse_error_span_points_at_failing_token	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_stuck_prim_with_literal_arg_reflexive	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	prune_vflex_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	unify_sp	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/bench_src.rs	struct_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	empty	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	quote	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	xcell_head_name	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-mod.rs	cover_at	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	force_arg	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	v_app_pruning	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	v_applicable	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	peel_pi_collect	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	push_hover_decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_pattern	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	span_of	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	check_err	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-typeclass.rs	try_resolve	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/eval.rs	W	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	str_pi	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	prune_vflex_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	DeclEntry	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	insert_until_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	quote_sp	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	push_inlay_hint	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	TokenKind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_atom	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_decl_plain	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	splice_push	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/syntax.rs	name	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	chain	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-bump_spine_iter/machine.rs	Machine	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	clear_round	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	types_names_list	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	lams_from_ty	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	push	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	extend	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	has	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	push_env	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	Tm	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	bind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	FrameKind	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	surface	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_atom1	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	Raw	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	pat_span	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	nat_sum	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_demo	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_string_empty_and_escape	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	deep_rename_tests	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-unification.rs	nat_sum	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/machine.rs	unify	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	EqBudget	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	pr_slots	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	vsub_reclaim	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/typeclass.rs	TraitState	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	define	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	empty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	bench_check	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	meta_restore	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	render_typ_pretty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	render_val	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	p_pi_binder	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_top	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-tests.rs	check	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	struct_eq_vsub_pointer_identity	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	test_get_global_missing_stays_stuck	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	lams_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	rename_sp	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/bench_src.rs	natadd_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/eval.rs	eval_aux	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/force.rs	vapp_ok	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	eval_fresh	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	reclaim	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	reclaim	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	reclaim	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	unwind_names	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	invert_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	solve_bump	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	tm_pi	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	DeclTm	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	extend	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	lvl2ix	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	pop	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	simpl_decl_cached	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	borrowed_tokens_to_string	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	brace	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_match	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_pi_impl_binder	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	LspSurface	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	val_match	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	unlift	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-bump_spine_iter/compiler.rs	NestedCheck	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	covers	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	is_catch_all	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	Tycker	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	bench_nf_impl	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	DeclOut	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	check_ty	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	st2g_app	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	DeclEntryF	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	unify_fuel_budget	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/quote.rs	QJob	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	spend	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	SubEntryV	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/unify.rs	unify_sp_lockstep	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	Decls	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	insert_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Error	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	SubEntry	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	bind_count	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	burn_match_cmp_budget	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	has	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	run_with_surface_at	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	with_first	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	hover_entry_at	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	note_failed_decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	push_hover	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_pi_impl_binder_option	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	Walk	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	go_ix	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	prepend_pattern_ns	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pretty.rs	sum_head_name	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-surface.rs	inlay_label	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-surface.rs	pattern_span	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-syntax.rs	close_ty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	succ_of	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-unification.rs	Frame	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/compiler.rs	sum_case_names	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	<K, T, S> ReclaimOnClear for std::collections::HashMap<K, T, S> where K: std::hash::Hash + Eq, S: std::hash::BuildHasher,	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	<T, S> ReclaimOnClear for std::collections::HashSet<T, S> where T: std::hash::Hash + Eq, S: std::hash::BuildHasher,	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	bind_name	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	define_name	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	burn	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	NameState	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	st2g_app	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	str_pi	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Frame	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	burn	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	run_with_surface_query	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	v_app_sp	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	push_hover_rendered	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	push_inlay_label	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	push_println_span	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	p_lam_binder	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_raw_plain	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	test_leftover_located	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	matched	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-shape.rs	match_to_decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-shape.rs	peel	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/bench_src.rs	strchain_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	TCons	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	insert_until_name	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	Drop for SubEntryV	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	NameState	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	decl_insert_mut	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	<T: Copy, const N: usize> InlineStack<T, N>	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	InlineStack	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	PosCover	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	bench_check_nf_observe	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	fmt_path	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	meta_snapshot	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	nf	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	push	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	report	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	wrap_sp	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	wrap_sub	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	span_from_name	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/lex.rs	ident	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_print	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	test_whole_file_fail	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	IndexUnify	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pattern_match.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	pretty_tm	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	Synth	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	impl_trait_for	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	PartialRenaming	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	intersect	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/bench_src.rs	church_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	new	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	NO_NAME_MAP	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	ConvScratch	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	ReclaimOnClear	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	force_v	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	insert_go	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	new	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	restore_names	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	SpecSolve	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	v_clo_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	v_xcell_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	new_binder	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	insert	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	PatternDetail	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	compose	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	frcs_env	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	note_unify_kind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	occurs_transitive	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	v_meta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_macro_def	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	test_ok	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/syntax.rs	Pattern	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	NestedCheck	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	is_catch_all	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	sum_cases	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-shape.rs	shapes_for	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	test_macro_stringify_builtin	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-typeclass.rs	new_subgoal	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	intersect_go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	invert	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	lift_in_place	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-unification.rs	prune_ty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/bench_src.rs	enum_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/bench_src.rs	globals_src	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	Walk	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	matched	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	tm_size	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	fuel_exhausted	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	is_flex_v	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	new_binder	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	tm_pi	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	is_objheaded	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_env_eq	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_tm_eq	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	struct_val_eq	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	SubstV	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	drop	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	is_empty	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	v_pi_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/syntax.rs	v_u_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/typeclass.rs	span_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	decl_insert	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	has_src	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	insert	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	lookup_src	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-elaboration.rs	insert_until_name	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	MetaEntry	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	MetaSnapshot	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	UnifyKind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	at	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	bump	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	closure_apply	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	enable	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	eq	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	eq	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	extend	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	is_empty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	lookup	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	meta_refuel	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	new_meta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	on	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	overwrite_meta	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	push_blank	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	reset	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	span	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	std::fmt::Debug for Error	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	take_trait_error	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-observe.rs	hover_wanted	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-observe.rs	inlay_wanted	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	lex	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	string	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	kw_is	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_macro_transcriber_single	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_spine	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	parser	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	drop	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	fresh	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-shape.rs	MatchShape	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	synth	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	SpecSolve	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	drop	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	lift	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	skip	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	unify_no_arm	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter/entry.rs	Tycker	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	drop	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	name	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	<T> ReclaimOnClear for Vec<T>	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	name_mark	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	is_selfref_val	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	lit_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	Spine	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	flex_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	head_kind	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	VSUB_REGS	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/typeclass.rs	unmatchable	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	decl_get	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	deref	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	deref_mut	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	next_decl_version	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	unwind_names	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-elaboration.rs	check_ty	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-elaboration.rs	infer	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-elaboration.rs	insert_t	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	L12_DEBUG_ON	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	LOOP_DEBUG	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Subst	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	add	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	bench_check_nf	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	close_val	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	deref	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	env_slots	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	eq	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	fuel_exhausted	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	lookup_meta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	mentions_any_solved	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	mentions_level	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	new	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	rc_take	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	reset_match_cmp_budget	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	run_with_surface	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	sub	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	tmspan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	unify_kind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	vmeta	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	vspan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	vvar	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_bind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_lam	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_pi	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	Decl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	Pattern	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	get_icit	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	to_impl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	to_raw	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	covers	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	Drop for DepthGuard	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	go_app_pruning	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-raw_pretty.rs	pattern	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-shape.rs	from_val	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	LspSurface	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	split_issue_lines	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-syntax.rs	Locals	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	Assertion	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	TableEntry	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	new_trait	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	vals_eq_ground	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	Drop for G	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	lams	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	solve	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-bump_spine_iter.rs	struct_eq	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter.rs	subst	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter.rs	unify	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/compiler.rs	<'a> Walk<'a>	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	Drop for ReclaimOnExit	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	J	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	ReclaimOnExit	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	parse	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/entry.rs	run_input	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/env.rs	_	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/env.rs	_	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/env.rs	_	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/env.rs	_	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	<'a> Cxt<'a>	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	CACHE_SHRINK_MIN_ENTRIES	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	PI_NAME	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	SPINE_SHRINK_MIN_ENTRIES	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	insert	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/machine.rs	reclaim	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	BUDGET	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	Fuel	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	MutableMap	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/prim.rs	UNIFY_FUEL	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/rename.rs	reset	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	HK_DECL	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	HK_OTHER	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	HK_PRIM	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	MetaEntry	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	is_flex	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/spine.rs	meta_val_of	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	EQ_BUDGET	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/struct_eq.rs	EqBudget	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	BUDGET	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	SUBSTV_ALIVE	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/subst.rs	std	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/typeclass.rs	TraitAssertion	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/typeclass.rs	TraitInstance	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-bump_spine_iter/unify.rs	NO_CONV_MEMO	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
-cxt.rs	DECL_VERSION	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	Decls	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	PrimFunc	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	Target	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	go	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	names	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	std::fmt::Debug for PrimFunc	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-cxt.rs	std::ops::Deref for Decls	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-cxt.rs	std::ops::DerefMut for Decls	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Add<u32> for Lvl	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	BUDGET	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Closure	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Env	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Error	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	FILE_IO_LOCK	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Ix	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Lvl	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	MetaVar	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	NAMES	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	ON	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Output	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Output	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	PartialEq for VSpan	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	PartialEq<Span<String>> for VSpan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	PartialEq<VSpan> for Span<String>	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	PatternDetail	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Spine	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Sub<u32> for Lvl	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Target	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	Ty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	UnifyError	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	VSpan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	VSpan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	VTy	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	Val	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	bump_spine_iter	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	cxt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	elaboration	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	empty_span	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	fmt	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	observe	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	parser	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	pattern_match	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	pretty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	raw_pretty	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	reset_unify_kind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	shape	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	std::error::Error for Error	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	std::fmt::Debug for Closure	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	std::fmt::Debug for VSpan	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	std::fmt::Display for Error	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	std::ops::Deref for VSpan	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	struct_eq	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	surface	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	syntax	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	tests	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	typeclass	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-mod.rs	unification	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	KEYWORD	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	OP	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	brace	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	op	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	std::fmt::Display for TokenKind	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/lex.rs	test	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/macros.rs	get_used_metavars	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/macros.rs	replace	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/macros.rs	to_parser	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	ErrMsg	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	ErrorProgress for IError	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	MacroState	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	ParseError	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-parser/mod.rs	fun_or_spine	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	kw	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	lex	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	macros	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	owned_tokens_to_string	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/mod.rs	p_macro_group_matcher	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-parser/syntax.rs	Either	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	Val	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pattern_match.rs	Walk	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	APPP	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	ATP	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	DEPTH	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	DepthGuard	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-pretty.rs	LETP	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	MAX_DEPTH	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	PIP	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	bracket	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-pretty.rs	paren	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-raw_pretty.rs	has_source_type	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-struct_eq.rs	val_eq	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	HoverEntry	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-surface.rs	MAX_LEN	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-tests.rs	N_EQ	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-tests.rs	N_OCCURS	TEST-GAP	L12 的测试用例（22 个已回灌通过，其余受渲染口径/内部载体限制，见 L13-triage.md §5-§7）
-typeclass.rs	ConsumerNode	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-typeclass.rs	Instance	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	G	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	N	MORPHOSIS	同名不同形（能力在 L13 内联于别处/换了签名），跨文件搜索可找到等价实现
-unification.rs	REN_DEPTH	ARCH-DIVERGED	L13 生产层载体分叉（VSpan→Span<SmolStr> / σ 替换→update_cxt / prof→FUNC_PROF），跨文件同名搜索也找不到
-mod.rs	unify_fuel_budget	ARCH-DIVERGED	L13 生产层载体分叉（B2 引入 VSub/Subst 后 mod.rs 头部区域的行号漂移，语义未变）
-mod.rs	rank	ARCH-DIVERGED	L13 生产层载体分叉（B2 引入 VSub/Subst 后 mod.rs 头部区域的行号漂移，语义未变）
-mod.rs	MATCH_CMP_BUDGET	ARCH-DIVERGED	L13 生产层载体分叉（B2 引入 VSub/Subst 后 mod.rs 头部区域的行号漂移，语义未变）
-mod.rs	UNIFY_FUEL	ARCH-DIVERGED	L13 生产层载体分叉（B2 引入 VSub/Subst 后 mod.rs 头部区域的行号漂移，语义未变）
+# 结论取值：FEATURE(本章新特性) / RENAME(章名重命名) / PATH(路径改名) /
+#           FROZEN(孪生封印) / REPLACED(本章主动替换/本层无该机制) / MOTION(合并移位) /
+#           MORPHOSIS(同名不同形/换文件) / ARCH-DIVERGED(载体分叉或产品路径孪生真缺口)
+# 由 tools/gen_allow.py 从账本生成；条目消失或变 identical 时本行必须删除。
+bump_spine_iter/unify.rs	unify_iter	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+elaboration.rs	infer_owned	REPLACED	L12 的 `infer_owned`（owned-form 的 decl 推断，返回 owned 结果）；L13 对应 `infer`/`infer_in_place`/`infer_after_prefix` 家族（见 elaboration.rs），没有单列 owned 变体
+observe.rs	Infer	GENERIC-NAME	泛用名（长度 <7 且无下划线）+ 整文件缺失：自动判定不可靠，归入人工复核候选
+bump_spine_iter/machine.rs	infer_decl	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	infer_expr	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+unification.rs	unify	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+elaboration.rs	infer_expr	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+pattern_match.rs	walk_con	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/compiler.rs	walk_con	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+pattern_match.rs	compile	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/compiler.rs）——搬家不是缺口
+bump_spine_iter/force.rs	force	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/force.rs	frcs	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	prim_reduce	RENAMED	参考版侧：L12 的 prim_reduce 在 L13 对应 prim_exec——同一个 builtin 归约执行体：L12 叫 prim_reduce（args: &[Val]），L13 叫 prim_exec（用 PrimId 分派、实参 V 打包）
+bump_spine_iter/prim.rs	prim_reduce	RENAMED	L12 的 prim_reduce 在 L13 对应 prim_exec——同一个 builtin 归约执行体：L12 叫 prim_reduce（args: &[Val]），L13 叫 prim_exec（用 PrimId 分派、实参 V 打包）
+pretty.rs	go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/compiler.rs	compile	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	check_universe	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	occurs_transitive	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	frcs	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	force	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	quote_arm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	trait_wrap	RENAMED	L12 的 trait_wrap 在 L13 对应 trait_wrap——L13 孪生的 trait_wrap 在 typeclass.rs（同名，只是换了文件）
+elaboration.rs	trait_wrap	RENAMED	参考版侧：L12 的 trait_wrap 在 L13 对应 trait_wrap——L13 孪生的 trait_wrap 在 typeclass.rs（同名，只是换了文件）
+bump_spine_iter/quote.rs	quote_iter	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	eval	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	rename_arm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_basic	ARCH-DIVERGED	L12 tests.rs 的 test_basic：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	prime_round	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/entry.rs）——搬家不是缺口，回归由该文件的测试覆盖
+tests.rs	deep_value_iterative_under_default_stack	ARCH-DIVERGED	L12 tests.rs 的 deep_value_iterative_under_default_stack：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+mod.rs	Infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/force.rs	val_mentions_lvl	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	SubstV	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	mentions_level	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+cxt.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	splice_transcriber	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	Machine	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/eval.rs	eval_iter	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	DEMO_SRC	REPLACED	L12 的内置演示源常量（`the`/`refl` 等）。L13 的 demo 负载是 `legacy_tests::test_demo` 的内联串
+elaboration.rs	check	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	solve_trait_ref	RENAMED	L12 的 solve_trait_ref 在 L13 对应 solve_trait_ref——同上，在 typeclass.rs
+tests.rs	test_bits_adder	ARCH-DIVERGED	L12 tests.rs 的 test_bits_adder：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/quote.rs	shift_tm_bump	REPLACED	builtin η 展开的项位移器（只服务 L12 `quote_arm` 的 prim 分支）。L13 参考版 `quote_inner` 的 `Val::Decl` 臂**不做 η 展开**（`quote_sp` 只是结构性 App 拼接，与 L12 的 prim_names 分支不同）；实测两引擎对 `def f = string_concat` 与 `def g = string_concat "a"` 的 println 都打 `string_concat` / `string_concat a`，逐字节一致
+mod.rs	frame_new	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（unification.rs）——搬家不是缺口
+struct_eq.rs	eq_run	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/rename.rs	rename_iter	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	probe_accessible	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/quote.rs	prim_eta_quote	REPLACED	L12 的 builtin η 展开本体，依赖 `DeclEntryF::prim_names`（builtin 参数名表）——L13 的 `DeclEntry` **没有**该数据面（prim 是 `PrimId` 枚举，25 个变体）。补它等于给 L13 新造一张 arity/参数名表并改变显示口径，属新特性而非继承；且 L13 参考版无此机制
+mod.rs	shift_tm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	tm_has_unsolved_meta	RENAMED	参考版侧（整文件缺失）：L12 的 tm_has_unsolved_meta 在 L13 对应 no_metas——L12 observe.rs 的 tm_has_unsolved_meta 判「项里还有未解 meta」；L13 用 Tm::no_metas（同一判据，且支持 seen 集防环）
+pattern_match.rs	probe_accessible	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/compiler.rs）——搬家不是缺口
+tests.rs	test_eq_add_comm	ARCH-DIVERGED	L12 tests.rs 的 test_eq_add_comm：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+elaboration.rs	check_universe	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+tests.rs	test_lambda_calculus_and_strings	ARCH-DIVERGED	L12 tests.rs 的 test_lambda_calculus_and_strings：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+cxt.rs	Cxt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_eq_mul_one_right	ARCH-DIVERGED	L12 tests.rs 的 test_eq_mul_one_right：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_dependent	ARCH-DIVERGED	L12 tests.rs 的 test_product_dependent：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	deep_rename_collector_under_default_stack	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	render_by_shape	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+bump_spine_iter/eval.rs	eval_aux_case	RENAMED	L12 的 eval_aux_case 在 L13 对应 eval_aux——L12 把「逐臂首匹配」抽成单独的 eval_aux_case；L13 内联进 eval_aux 的首匹配循环
+mod.rs	tm_size_ref	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_unify_kind_separates_absurd_from_undecided	ARCH-DIVERGED	L12 tests.rs 的 test_unify_kind_separates_absurd_from_undecided：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+elaboration.rs	check_ctor_wf	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+tests.rs	test_nested_match_pending_cannot_prove_false	ARCH-DIVERGED	L12 tests.rs 的 test_nested_match_pending_cannot_prove_false：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_generic_match	ARCH-DIVERGED	L12 tests.rs 的 test_generic_match：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_index	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（legacy_tests.rs）——搬家不是缺口
+bump_spine_iter/machine.rs	check_ctor_wf	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/force.rs	force_deep	RENAMED	L12 的 force_deep 在 L13 对应 force——L12 的 force_deep = force 到 WHNF + 递归 force 结构字段（Sum/SumCase 重建点用）；L13 把这些字段的 force 内联在 force 的 Sum/SumCase 臂里（不单列函数）
+mod.rs	preprocess	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_product_generic	ARCH-DIVERGED	L12 tests.rs 的 test_product_generic：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_deep_pattern_fuel_budget_regression	ARCH-DIVERGED	L12 tests.rs 的 test_deep_pattern_fuel_budget_regression：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+mod.rs	val_mentions_lvl	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/typeclass.rs	v_to_val	RENAMED	L12 的 v_to_val 在 L13 对应 v_to_ref_val——同一个 V→参考 Val 解码桥：L12 叫 v_to_val，L13 叫 v_to_ref_val（L13 参考版也叫 v_to_ref_val，跨层名字统一）
+tests.rs	test_hole_in_branch	ARCH-DIVERGED	L12 tests.rs 的 test_hole_in_branch：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_basic	ARCH-DIVERGED	L12 tests.rs 的 test_product_basic：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_shadow	ARCH-DIVERGED	L12 tests.rs 的 test_product_shadow：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	Infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	eval_aux_arm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_eq_mul_zero_right	ARCH-DIVERGED	L12 tests.rs 的 test_eq_mul_zero_right：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_nested_pattern_outer_ref	ARCH-DIVERGED	L12 tests.rs 的 test_nested_pattern_outer_ref：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_nested_patterns	ARCH-DIVERGED	L12 tests.rs 的 test_nested_patterns：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	has_free_var	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	frame_assemble	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（unification.rs）——搬家不是缺口
+mod.rs	quote_deep	REPLACED	L12 的深项 quote 迭代化入口（`README §7.6` 栈安全）；L13 的对应保护是 `pretty` 的 MAX_DEPTH 与 `force`/`quote` 的迭代实现（`quote_inner` 本身已是迭代资源受限）——两版防栈溢出的手段不同
+bump_spine_iter/entry.rs	export	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_eq_add_assoc	ARCH-DIVERGED	L12 tests.rs 的 test_eq_add_assoc：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_eq_add_succ_right	ARCH-DIVERGED	L12 tests.rs 的 test_eq_add_succ_right：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_eq_add_zero_right	ARCH-DIVERGED	L12 tests.rs 的 test_eq_add_zero_right：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+mod.rs	run_surface_impl	REPLACED	同上：L12 `check_with_surface` 的内实现（带 `surface::SurfaceQuery`）；L13 没有该 query 结构，观察面过滤走 `hover_query`/`inlay_query` 字段
+parser/mod.rs	p_impl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_index_equality	ARCH-DIVERGED	L12 tests.rs 的 test_index_equality：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_struct_eq_compares_match_pending_values	ARCH-DIVERGED	L12 tests.rs 的 test_struct_eq_compares_match_pending_values：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	solve_trait	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+bump_spine_iter/machine.rs	fresh_meta	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+parser/mod.rs	parser_with_span	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	Compiler	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+tests.rs	test_trait_outparam_add	ARCH-DIVERGED	L12 tests.rs 的 test_trait_outparam_add：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/force.rs	vapp1	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/unify.rs	flex_flex_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	check_with_surface	REPLACED	L12 的 `check_with_surface(input, path_id) -> (Option<Error>, LspSurface)` 便捷包装；L13 的观察面是 **Infer 级**（`lsp_collect` + hover/completion/inlay/println 五表），由 `surface::LspSurface` 快照导出、经 `lib.rs` 的 LSP 层消费。能力在，API 形状不同
+tests.rs	test_recursive_defs	ARCH-DIVERGED	L12 tests.rs 的 test_recursive_defs：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+cxt.rs	add_builtin	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+elaboration.rs	Infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	error_carries_pattern_span	ARCH-DIVERGED	L12 tests.rs 的 error_carries_pattern_span：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_field_err	ARCH-DIVERGED	L12 tests.rs 的 test_product_field_err：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_match_equation_bounded	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_match_equation_bounded：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+mod.rs	force_deep	RENAMED	参考版侧：L12 的 force_deep 在 L13 对应 force——L12 的 force_deep = force 到 WHNF + 递归 force 结构字段（Sum/SumCase 重建点用）；L13 把这些字段的 force 内联在 force 的 Sum/SumCase 臂里（不单列函数）
+pattern_match.rs	unify_indices	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/compiler.rs）——搬家不是缺口
+tests.rs	test_eq_reasoning	ARCH-DIVERGED	L12 tests.rs 的 test_eq_reasoning：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_new_dot_chain	ARCH-DIVERGED	L12 tests.rs 的 test_product_new_dot_chain：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_match_unify	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_match_unify：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	check	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	Subst	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	force_arg_unwraps_nested_vsub	ARCH-DIVERGED	L12 tests.rs 的 force_arg_unwraps_nested_vsub：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_occurs_transitive_vsub_nested_is_documented_limitation	ARCH-DIVERGED	L12 tests.rs 的 test_occurs_transitive_vsub_nested_is_documented_limitation：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+mod.rs	Val	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	Compiler	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+tests.rs	loose_string_requires_empty_spine	ARCH-DIVERGED	L12 tests.rs 的 loose_string_requires_empty_spine：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	parse_error_carries_span	ARCH-DIVERGED	L12 tests.rs 的 parse_error_carries_span：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/compiler.rs	unify_indices	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/force.rs	force_arg	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+surface.rs	raw_span	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+tests.rs	subst_lookup_conditional_wrap	ARCH-DIVERGED	L12 tests.rs 的 subst_lookup_conditional_wrap：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_catch_all_mixed	ARCH-DIVERGED	L12 tests.rs 的 test_catch_all_mixed：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stale_solvable_order_independent	ARCH-DIVERGED	L12 tests.rs 的 test_stale_solvable_order_independent：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	visibility_boundary_decl_value_is_not_refined	ARCH-DIVERGED	L12 tests.rs 的 visibility_boundary_decl_value_is_not_refined：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	solve_multi_trait_ref	RENAMED	L12 的 solve_multi_trait_ref 在 L13 对应 solve_multi_trait_ref——同上，在 typeclass.rs
+bump_spine_iter/machine.rs	unify_with	RENAMED	L12 的 unify_with 在 L13 对应 unify——L12 的 Machine::unify_with 是带 decl 表的合一薄包装；L13 的 decl 表在 Cxt 里，直接调 unify/unify_catch
+mod.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_stuck_match_nonrecursive_still_equal	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_match_nonrecursive_still_equal：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_trait_tostring_projection	ARCH-DIVERGED	L12 tests.rs 的 test_trait_tostring_projection：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	Machine	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+tests.rs	test_empty_type_zero_arm_match_accepts_canonical_conflicts	ARCH-DIVERGED	L12 tests.rs 的 test_empty_type_zero_arm_match_accepts_canonical_conflicts：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_match_applied_with_outer_binder	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_match_applied_with_outer_binder：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	flex_flex	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	subst_cxt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	drain_check_issues	RENAMED	参考版侧（整文件缺失）：L12 的 drain_check_issues 在 L13 对应 check_issues——L12 把累计的 check_issues 取走并入诊断；L13 走 accumulated_errors / check_issues 表（mod.rs 同名族）
+tests.rs	test_absurd_nested_pattern_not_missing_coverage	ARCH-DIVERGED	L12 tests.rs 的 test_absurd_nested_pattern_not_missing_coverage：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_dependent_match_nested_eval	ARCH-DIVERGED	L12 tests.rs 的 test_dependent_match_nested_eval：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_nested_pattern_refine_two_phase	ARCH-DIVERGED	L12 tests.rs 的 test_nested_pattern_refine_two_phase：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_dependent_check	ARCH-DIVERGED	L12 tests.rs 的 test_product_dependent_check：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/compiler.rs	<'a> Compiler<'a>	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	Compiler	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	bench_check_nf_impl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	unify_catch	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/rename.rs	solve_with_pren_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+raw_pretty.rs	go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_dependent_match	ARCH-DIVERGED	L12 tests.rs 的 test_dependent_match：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_fn_typed_index_slot_applied_after_refine	ARCH-DIVERGED	L12 tests.rs 的 test_fn_typed_index_slot_applied_after_refine：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_nested_coverage_gap3	ARCH-DIVERGED	L12 tests.rs 的 test_nested_coverage_gap3：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_occurs_check_transitive_chain	ARCH-DIVERGED	L12 tests.rs 的 test_occurs_check_transitive_chain：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_parse_error_span_matches_raw_source_with_unicode_comment	ARCH-DIVERGED	L12 tests.rs 的 test_parse_error_span_matches_raw_source_with_unicode_comment：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_product_field_blank_lines	ARCH-DIVERGED	L12 tests.rs 的 test_product_field_blank_lines：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_projection_typing	ARCH-DIVERGED	L12 tests.rs 的 test_projection_typing：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	Cxt	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	Tm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	project	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/force.rs）——搬家不是缺口
+mod.rs	unify_catch	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+observe.rs	local_binder_span	MORPHOSIS	L12 的 local_binder_span 走 Locals 链找 binder 的 span；L13 的 Locals::Bind 携带 a_quote（cxt.rs:1220），使用处直接 x.to_span()/def_span 参数，不需要单独回查函数
+parser/mod.rs	p_macro_matcher_single	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_nested_coverage_gap	ARCH-DIVERGED	L12 tests.rs 的 test_nested_coverage_gap：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_occurs_check_keeps_legit_refinement	ARCH-DIVERGED	L12 tests.rs 的 test_occurs_check_keeps_legit_refinement：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/machine.rs	eval	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	compose	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	mentions_level	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	run	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	MacroExpansionInfo	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	subst_chain_semantics	ARCH-DIVERGED	L12 tests.rs 的 subst_chain_semantics：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_gadt_unreachable_err	ARCH-DIVERGED	L12 tests.rs 的 test_gadt_unreachable_err：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_trait_blanket_say	ARCH-DIVERGED	L12 tests.rs 的 test_trait_blanket_say：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+typeclass.rs	consume	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	solve_multi_trait	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/force.rs	project	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	bind_slots	MORPHOSIS	同名条目在 L13 同层其它文件里（cxt.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/subst.rs	lookup_hit	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	v_app	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_raw	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_ctor_wf_param_specialized	ARCH-DIVERGED	L12 tests.rs 的 test_ctor_wf_param_specialized：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_gadt_accessible	ARCH-DIVERGED	L12 tests.rs 的 test_gadt_accessible：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_literal_equality	ARCH-DIVERGED	L12 tests.rs 的 test_literal_equality：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_match_splice	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_match_splice：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/force.rs	frcs_env	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/prim.rs	prim_names_static	REPLACED	L12 的 builtin 参数名静态表（`string_concat => ["x", "y"]` …）；L13 的 prim 以 `PrimId` 标识、不携带参数名，无消费者
+bump_spine_iter/struct_eq.rs	struct_val_eq_go	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	visit_rigid	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/machine.rs	decl_insert	RENAMED	L12 的 decl_insert 在 L13 对应 decl_reg——同一职责（decl 表条目写入 + prim-ness 版本号 bump）：L12 叫 decl_insert，L13 叫 decl_reg / decl_reg_in（多了 typ_pretty 观察面缓存与 Rc 写时复制）
+bump_spine_iter/machine.rs	elab_all	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/entry.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	wrap_types	RENAMED	L12 的 wrap_types 在 L13 对应 state_journal_record——同上：L12 wrap_types（类型表入日志）在 L13 并入 STATE_JOURNAL 的 StateUndo 枚举
+surface.rs	failed_decl_names	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+tests.rs	cross_meta_cycle_force_is_bounded	ARCH-DIVERGED	L12 tests.rs 的 cross_meta_cycle_force_is_bounded：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_decl_table_and_globals	ARCH-DIVERGED	L12 tests.rs 的 test_decl_table_and_globals：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_file_io_builtins	ARCH-DIVERGED	L12 tests.rs 的 test_file_io_builtins：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_macro_decl_expansion	ARCH-DIVERGED	L12 tests.rs 的 test_macro_decl_expansion：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_shadowed_arm_err	ARCH-DIVERGED	L12 tests.rs 的 test_shadowed_arm_err：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_string_builtins	ARCH-DIVERGED	L12 tests.rs 的 test_string_builtins：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	frame_assemble	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	frame_new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/unify.rs	intersect_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	phases	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	quote	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	simpl_decl	RENAMED	参考版侧：L12 的 simpl_decl 在 L13 对应 declb_of——L12 的 simpl_decl 造「Decl 占位 + Sum 保留」的简化 decl 表（供卡住 match 的分支体中性重求值）；L13 叫 declb_of（同一职责，带 Rc 缓存与 TWIN_DECLB_CACHE）
+parser/mod.rs	many1_sep	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	smolstr	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	walk	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	pretty_pattern	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_product_vs_plain_enum	ARCH-DIVERGED	L12 tests.rs 的 test_product_vs_plain_enum：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	prune_ty_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	prune_vflex	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	rename	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	solve_with_pren	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/compiler.rs	walk	CARRIER	L12 的 `Compiler::walk` 是 `walk_con` 的子走查入口（σ 逐列下传家族的一员），L13 的对应是 `walk_pat`（update_cxt 载体）——与 `walk_con` 同档
+bump_spine_iter/entry.rs	run_decls	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	wrap_names	RENAMED	L12 的 wrap_names 在 L13 对应 state_journal_record——L12 的 wrap_names 是「名字表改动入撤销日志」；L13 把它扩成七表通用的 STATE_JOURNAL/StateUndo（含 SymbolTable/ImportMap/names）
+bump_spine_iter/rename.rs	prune_meta_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	cons_all	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	env_slots	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/unify.rs	UItem	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+parser/syntax.rs	pretty	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+surface.rs	format_check_warning	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+tests.rs	test_missing_case_err	ARCH-DIVERGED	L12 tests.rs 的 test_missing_case_err：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/quote.rs	quote_arg	REPLACED	L12 `prim_eta_quote` 的递归实参引入助手；随 prim η 展开一同不移植（无调用者）
+bump_spine_iter/subst.rs	wrap_sub	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/syntax.rs	XCell	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	fresh_meta	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+mod.rs	lookup_function_by_cases	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_let	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_struct	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	eval_aux	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/eval.rs）——搬家不是缺口
+raw_pretty.rs	def_type_from_source	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_ctor_wf_external_ret	ARCH-DIVERGED	L12 tests.rs 的 test_ctor_wf_external_ret：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_string_to_global_type	ARCH-DIVERGED	L12 tests.rs 的 test_string_to_global_type：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_prim_not_unconditionally_equal	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_prim_not_unconditionally_equal：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	invert_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	rename_deep	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	bind_prefix_of_telescope	RENAMED	L12 的 bind_prefix_of_telescope 在 L13 对应 telescope——L12 数「telescope 前缀多少个 binder」；L13 的 binder 计数在 binds/TCons 上直接读
+bump_spine_iter/machine.rs	quote_memo	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/rename.rs	prune_ty_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	unwind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_trait_def	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	span_union	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_registered_prim_not_loosely_string	ARCH-DIVERGED	L12 tests.rs 的 test_registered_prim_not_loosely_string：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+typeclass.rs	vals_eq_ground_impl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	loose_string	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	prune_meta	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	subst_cxt	MORPHOSIS	同名条目在 L13 同层其它文件里（cxt.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/subst.rs	simpl_decl	RENAMED	L12 的 simpl_decl 在 L13 对应 declb_of——L12 的 simpl_decl 造「Decl 占位 + Sum 保留」的简化 decl 表（供卡住 match 的分支体中性重求值）；L13 叫 declb_of（同一职责，带 Rc 缓存与 TWIN_DECLB_CACHE）
+cxt.rs	Cxt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	prof	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	v_applicable	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	push_ctor_hover	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+tests.rs	test_parse_error_span_points_at_failing_token	ARCH-DIVERGED	L12 tests.rs 的 test_parse_error_span_points_at_failing_token：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_stuck_prim_with_literal_arg_reflexive	ARCH-DIVERGED	L12 tests.rs 的 test_stuck_prim_with_literal_arg_reflexive：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	prune_vflex_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	unify_sp	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+bump_spine_iter/bench_src.rs	struct_src	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	empty	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	quote	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+mod.rs	force_arg	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	v_app_pruning	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	peel_pi_collect	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（bump_spine_iter/observe.rs）——搬家不是缺口
+observe.rs	push_hover_decl	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+parser/mod.rs	p_pattern	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	span_of	RENAMED	参考版侧：L12 的 span_of 在 L13 对应 empty_span——L12 的 span_of(name) 造零 span；L13 直接用 empty_span()/Span 构造
+tests.rs	check_err	ARCH-DIVERGED	L12 tests.rs 的 check_err：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/eval.rs	W	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	str_pi	RENAMED	L12 的 str_pi 在 L13 对应 Type N——L12 的 str_pi 把「字符串参数表 → Π 链」；L13 的 decl 表/类型链走 Tm::Decl + 显式 Pi 构造，无同名助手
+bump_spine_iter/rename.rs	prune_vflex_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	DeclEntry	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+mod.rs	FrameKind	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（unification.rs）——搬家不是缺口
+mod.rs	cons_all	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	quote_sp	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	push_inlay_hint	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+parser/lex.rs	TokenKind	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（parser/macros.rs）——搬家不是缺口
+parser/mod.rs	p_atom	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_decl_plain	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_def	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_enum	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	splice_push	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	name	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	chain	GENERIC-NAME	泛用名（长度 <7 且无下划线）+ 整文件缺失：自动判定不可靠，归入人工复核候选
+typeclass.rs	try_resolve	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	Machine	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	clear_round	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	types_names_list	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/rename.rs	lams_from_ty	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	extend	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	has	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	push_env	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/syntax.rs	Tm	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	bind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+elaboration.rs	insert_until_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	surface	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（debug_test.rs）——搬家不是缺口
+pattern_match.rs	pat_span	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（debug_test.rs）——搬家不是缺口
+tests.rs	nat_sum	ARCH-DIVERGED	L12 tests.rs 的 nat_sum：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_demo	ARCH-DIVERGED	L12 tests.rs 的 test_demo：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_string_empty_and_escape	ARCH-DIVERGED	L12 tests.rs 的 test_string_empty_and_escape：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	deep_rename_tests	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	nat_sum	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	unify	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	vsub_reclaim	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/typeclass.rs	TraitState	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	define	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	empty	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bench_check	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/entry.rs）——搬家不是缺口
+mod.rs	extend	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	meta_restore	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	render_typ_pretty	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+observe.rs	render_val	MORPHOSIS	L12 的 render_val = render_by_shape 回落 + quote + pretty；L13 把这套**内联进** elaboration.rs 的 push_hover（2995-3001 行：先 render_by_shape，否则 quote→pretty）
+parser/mod.rs	p_top	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	check	GENERIC-NAME	泛用名（长度 <7 且无下划线）+ 整文件缺失：自动判定不可靠，归入人工复核候选
+tests.rs	struct_eq_vsub_pointer_identity	ARCH-DIVERGED	L12 tests.rs 的 struct_eq_vsub_pointer_identity：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	test_get_global_missing_stays_stuck	ARCH-DIVERGED	L12 tests.rs 的 test_get_global_missing_stays_stuck：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	lams_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	rename_sp	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/bench_src.rs	natadd_src	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/eval.rs	eval_aux	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/force.rs	vapp_ok	RENAMED	L12 的 vapp_ok 在 L13 对应 is_appliable——L12 的 vapp_ok 判「这个值能否安全应用」（λ/Flex/Rigid 可，Lit/Sum/SumCase 不可）；L13 叫 is_appliable（与参考版同名）
+bump_spine_iter/machine.rs	eval_fresh	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	reclaim	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	reclaim	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	reclaim	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	unwind_names	RENAMED	L12 的 unwind_names 在 L13 对应 state_journal_rollback——同上
+bump_spine_iter/rename.rs	invert_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/rename.rs	solve_bump	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	tm_pi	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	burn	RENAMED	参考版侧：L12 的 burn 在 L13 对应 fuel-1——L12 用 Cell<u32> 共享燃料池 + burn() 递减；L13 的燃料是 unify 的 fuel:u32 参数随对携带就地 --，无共享池
+mod.rs	simpl_decl_cached	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	with_first	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	borrowed_tokens_to_string	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	brace	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_decl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_match	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_pi_binder	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_pi_impl_binder	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_pi_impl_binder_option	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	Decl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	LspSurface	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	val_match	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	unlift	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/compiler.rs	NestedCheck	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	covers	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	is_catch_all	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	Tycker	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	bench_nf_impl	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	DeclOut	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	check_ty	RENAMED	L12 的 check_ty 在 L13 对应 check_universe——L12 的 check_ty 是 check_universe 的类型位薄包装；L13 直接调 check_universe
+bump_spine_iter/machine.rs	st2g_app	RENAMED	L12 的 st2g_app 在 L13 对应 string_to_global_type——L12 的 st2g_app 造 string_to_global_type 应用项；L13 直接在 eval/prim 里按 PrimId 分派
+bump_spine_iter/prim.rs	DeclEntryF	RENAMED	L12 的 DeclEntryF 在 L13 对应 DeclEntry——L12 的 decl 条目叫 DeclEntryF；L13 叫 DeclEntry（多 span/typ_pretty/ty 观察面字段）
+bump_spine_iter/prim.rs	unify_fuel_budget	MORPHOSIS	同名条目在 L13 同层其它文件里（mod.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/quote.rs	QJob	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	SubEntryV	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/unify.rs	unify_sp_lockstep	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	Decls	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+elaboration.rs	insert_go	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+mod.rs	DeclTm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	UnifyKind	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（pattern_match.rs）——搬家不是缺口
+mod.rs	burn_match_cmp_budget	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	lvl2ix	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	pop	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	run_with_surface_at	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	hover_entry_at	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+observe.rs	note_failed_decl	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+observe.rs	push_hover	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+parser/mod.rs	p_atom1	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	prepend_pattern_ns	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	sum_head_name	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	inlay_label	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	pattern_span	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+syntax.rs	close_ty	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	succ_of	ARCH-DIVERGED	L12 tests.rs 的 succ_of：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+bump_spine_iter/compiler.rs	sum_case_names	RENAMED	L12 的 sum_case_names 在 L13 对应 case_spans_cached——L12 的 sum_case_names 取构造子名表；L13 用 case_spans_cached（带 span 与缓存）
+bump_spine_iter/machine.rs	<K, T, S> ReclaimOnClear for std::collections::HashMap<K, T, S> where K: std::hash::Hash + Eq, S: std::hash::BuildHasher,	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	<T, S> ReclaimOnClear for std::collections::HashSet<T, S> where T: std::hash::Hash + Eq, S: std::hash::BuildHasher,	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	bind_name	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	define_name	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/prim.rs	burn	RENAMED	L12 的 burn 在 L13 对应 fuel-1——L12 用 Cell<u32> 共享燃料池 + burn() 递减；L13 的燃料是 unify 的 fuel:u32 参数随对携带就地 --，无共享池
+cxt.rs	NameState	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	st2g_app	RENAMED	参考版侧：L12 的 st2g_app 在 L13 对应 string_to_global_type——L12 的 st2g_app 造 string_to_global_type 应用项；L13 直接在 eval/prim 里按 PrimId 分派
+cxt.rs	str_pi	RENAMED	参考版侧：L12 的 str_pi 在 L13 对应 Type N——L12 的 str_pi 把「字符串参数表 → Π 链」；L13 的 decl 表/类型链走 Tm::Decl + 显式 Pi 构造，无同名助手
+mod.rs	Frame	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	has	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	push	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	run_with_surface_query	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	v_app_sp	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	push_hover_rendered	MORPHOSIS	L12 的 push_hover_rendered 是「拿到已渲染串就直推」的小助手；L13 在 push_hover / push_hover_cached 里**直接** hover_table.push（4 处），不再单列助手
+observe.rs	push_inlay_label	MORPHOSIS	同上：L12 的 push_inlay_label 做 inlay_wanted 判 + 推表；L13 在 elaboration.rs 的 inlay 点位**直接** inlay_hint_table.push（2 处）
+observe.rs	push_println_span	RENAMED	参考版侧（整文件缺失）：L12 的 push_println_span 在 L13 对应 println_spans——L12 把 println 的 span 压进观测表；L13 在 surface.rs 维护 println_spans（同一职责，随观察面快照一起发布）
+parser/mod.rs	p_arg	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_raw_plain	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	test_leftover_located	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	Walk	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	matched	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+pattern_match.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	go_ix	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+shape.rs	match_to_decl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+shape.rs	peel	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	FrameKind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/machine.rs	TCons	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	insert_until_name	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/struct_eq.rs	struct_tm_eq_go	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	Drop for SubEntryV	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+cxt.rs	NameState	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	decl_insert_mut	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	<T: Copy, const N: usize> InlineStack<T, N>	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bench_check_nf_observe	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	meta_snapshot	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+mod.rs	nf	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	report	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	wrap_sp	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	wrap_sub	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+observe.rs	span_from_name	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+parser/lex.rs	ident	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/macros.rs	to_parser	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_lam_binder	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_macro_def	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	test_whole_file_fail	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	IndexUnify	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	NestedCheck	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/compiler.rs）——搬家不是缺口
+pattern_match.rs	sum_cases	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	fresh	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	pretty_tm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	Synth	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	impl_trait_for	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	PartialRenaming	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	intersect	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/bench_src.rs	church_src	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	new	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	NO_NAME_MAP	RENAMED	L12 的 NO_NAME_MAP 在 L13 对应 NO_CONV_MEMO——L12 的 L06_NO_NAME_MAP 消融开关在 L13 未移植（L13 的名字解析走 namespace 前缀/后缀回退，没有「线性找名」那条可消融路径）；保留同族消融口径 NO_CONV_MEMO
+bump_spine_iter/machine.rs	ConvScratch	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/unify.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	ReclaimOnClear	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	force_v	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	insert_go	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	new	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	restore_names	RENAMED	L12 的 restore_names 在 L13 对应 state_journal_rollback——L12 的 restore_names 恢复名字快照；L13 并入 STATE_JOURNAL 帧回滚
+bump_spine_iter/subst.rs	SpecSolve	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/syntax.rs	v_clo_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/syntax.rs	v_xcell_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	bind_slots	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+elaboration.rs	insert	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	InlineStack	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（struct_eq.rs）——搬家不是缺口
+mod.rs	compose	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	cover_at	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	frcs_env	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	note_unify_kind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	reset	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	v_meta	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/syntax.rs）——搬家不是缺口
+parser/lex.rs	fmt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	test_ok	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	Pattern	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（pattern_match.rs）——搬家不是缺口
+parser/syntax.rs	Raw	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+shape.rs	shapes_for	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+tests.rs	test_macro_stringify_builtin	ARCH-DIVERGED	L12 tests.rs 的 test_macro_stringify_builtin：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+typeclass.rs	new_subgoal	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	intersect_go	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	invert	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	lift_in_place	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	prune_ty	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+bump_spine_iter/bench_src.rs	enum_src	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	Walk	CARRIER	同上：`enum Walk` 是 `walk_con`/`walk` 的返回值类型（Matched/Unreachable），随该族一起换载体；L13 用 Result 直接表达三态
+bump_spine_iter/compiler.rs	matched	MORPHOSIS	同名条目在 L13 同层其它文件里（elaboration.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/entry.rs	tm_size	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	fuel_exhausted	MORPHOSIS	同名条目在 L13 同层其它文件里（mod.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	is_flex_v	RENAMED	L12 的 is_flex_v 在 L13 对应 is_flex——纯改名：is_flex_v(spine,v) → is_flex(spine,v)
+bump_spine_iter/machine.rs	new_binder	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	tm_pi	MORPHOSIS	同名条目在 L13 同层其它文件里（cxt.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/spine.rs	xcell_head_name	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	SubstV	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	drop	CARRIER	`impl Drop for SubEntryV` —— 递减 `SUBSTV_ALIVE` 的 RAII 钩子，属 SubstV 载体家族
+bump_spine_iter/subst.rs	is_empty	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/syntax.rs	v_pi_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/syntax.rs	v_u_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/typeclass.rs	span_of	RENAMED	L12 的 span_of 在 L13 对应 empty_span——L12 的 span_of(name) 造零 span；L13 直接用 empty_span()/Span 构造
+cxt.rs	decl_insert	RENAMED	参考版侧：L12 的 decl_insert 在 L13 对应 decl_reg——同一职责（decl 表条目写入 + prim-ness 版本号 bump）：L12 叫 decl_insert，L13 叫 decl_reg / decl_reg_in（多了 typ_pretty 观察面缓存与 Rc 写时复制）
+cxt.rs	has_src	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	insert	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	lookup_src	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	new_binder	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+mod.rs	MetaSnapshot	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	SubEntry	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	at	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bind_count	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bump	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	closure_apply	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	deref	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	eq	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	eq	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	eq	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	extend	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	fmt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	lookup_meta	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	mentions_any_solved	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	meta_refuel	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	new_meta	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（canonical.rs）——搬家不是缺口
+mod.rs	occurs_transitive	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	overwrite_meta	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	push_blank	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	span	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	std::fmt::Debug for Error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	tmspan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	vspan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+observe.rs	hover_wanted	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（surface.rs）——搬家不是缺口
+observe.rs	inlay_wanted	MORPHOSIS	参考版侧（整文件缺失）：同名条目在 L13 的其它文件里（surface.rs）——搬家不是缺口
+parser/lex.rs	lex	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	string	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	kw_is	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_macro_transcriber_single	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_spine	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	parser	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	is_catch_all	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/compiler.rs）——搬家不是缺口
+pretty.rs	drop	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+shape.rs	MatchShape	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	drop	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	lift	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	skip	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	unify_no_arm	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter/entry.rs	Tycker	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	drop	CARRIER	`impl Drop for ReclaimOnExit` —— 作用域结束调 `vsub_reclaim()`，属 σ 家族回收设施
+bump_spine_iter/entry.rs	name	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	<T> ReclaimOnClear for Vec<T>	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	name_mark	RENAMED	L12 的 name_mark 在 L13 对应 state_journal_open_frame——L12 用 name_mark 记名字表水位；L13 用 STATE_JOURNAL 开帧
+bump_spine_iter/prim.rs	is_selfref_val	RENAMED	L12 的 is_selfref_val 在 L13 对应 Tm::Decl——L12 的 vapp1 直接展开登记的 def 值、故需「登记值是否自引用」守卫；L13 的 eval(Tm::Decl) 走 decl 表查名（未登记才卡 XCell::Decl 存根），展开点在 eval 而非 vapp1，不需要该守卫
+bump_spine_iter/prim.rs	lit_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	flex_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	head_kind	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	push	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	VSUB_REGS	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/typeclass.rs	unmatchable	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	decl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	decl_get	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	deref	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	deref_mut	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	fmt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	new	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	next_decl_version	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	unwind_names	RENAMED	参考版侧：L12 的 unwind_names 在 L13 对应 state_journal_rollback——同上
+elaboration.rs	check_ty	RENAMED	参考版侧：L12 的 check_ty 在 L13 对应 check_universe——L12 的 check_ty 是 check_universe 的类型位薄包装；L13 直接调 check_universe
+elaboration.rs	infer	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+elaboration.rs	insert_t	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+elaboration.rs	insert_until_name	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/machine.rs）——搬家不是缺口
+mod.rs	L12_DEBUG_ON	RENAME	章名重命名 L12_* → L13_*（调试开关随层改名）
+mod.rs	LOOP_DEBUG	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	MetaEntry	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+mod.rs	PartialEq for VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	PartialEq<Span<SmolStr>> for VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	PartialEq<VSpan> for Span<SmolStr>	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	PatternDetail	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bench_check_nf	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter/entry.rs）——搬家不是缺口
+mod.rs	close_val	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	enable	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	env_slots	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	fmt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	fuel_exhausted	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	lookup	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	lookup_hit	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	mentions_level	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+mod.rs	on	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	on	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	rank	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	rc_take	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	reset_match_cmp_budget	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	run_with_surface	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	std::fmt::Debug for VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	std::ops::Deref for VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	take_trait_error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	unify_kind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/macros.rs	MacroMatcher	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（parser/mod.rs）——搬家不是缺口
+parser/macros.rs	MacroTranscriber	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（parser/mod.rs）——搬家不是缺口
+parser/mod.rs	kw	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_lam	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_pi	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_print	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	Decl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	Pattern	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（pattern_match.rs）——搬家不是缺口
+parser/syntax.rs	get_icit	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	to_impl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/syntax.rs	to_raw	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	covers	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	Drop for DepthGuard	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	go_app_pruning	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+raw_pretty.rs	pattern	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（class_tests.rs）——搬家不是缺口
+surface.rs	LspSurface	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	split_issue_lines	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	Assertion	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	TableEntry	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	new_trait	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	synth	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+typeclass.rs	vals_eq_ground	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	Drop for G	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	Frame	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	lams	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	solve	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+bump_spine_iter.rs	subst	CARRIER	`mod subst;` 声明本身：L12 的 σ 载体模块，L13 根本没有该模块
+bump_spine_iter.rs	unify	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/compiler.rs	<'a> Walk<'a>	MORPHOSIS	非标识符条目（impl/enum 头或其内部写法）：按形态差异登记，不是缺口
+bump_spine_iter/entry.rs	Drop for ReclaimOnExit	RENAMED	L12 的 ReclaimOnExit 在 L13 对应 ReclaimOnClear——L12 的 ReclaimOnExit（Drop 时收桶）在 L13 改名为 ReclaimOnClear（显式 reclaim(min_entries)，调用点从 Drop 改为轮界显式调用）
+bump_spine_iter/entry.rs	J	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	ReclaimOnExit	RENAMED	L12 的 ReclaimOnExit 在 L13 对应 ReclaimOnClear——L12 的 ReclaimOnExit（Drop 时收桶）在 L13 改名为 ReclaimOnClear（显式 reclaim(min_entries)，调用点从 Drop 改为轮界显式调用）
+bump_spine_iter/entry.rs	parse	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/entry.rs	run_input	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	<'a> Cxt<'a>	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	CACHE_SHRINK_MIN_ENTRIES	MORPHOSIS	同名条目在 L13 同层其它文件里（mod.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	PI_NAME	RENAMED	L12 的 PI_NAME 在 L13 对应 "_"——L12 的合成 Π binder 名常量 PI_NAME="x"；L13 用 "_"（同职责：只服务 pretty）
+bump_spine_iter/machine.rs	SPINE_SHRINK_MIN_ENTRIES	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/machine.rs	insert	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/machine.rs	reclaim	MORPHOSIS	同名条目在 L13 同层其它文件里（bump_spine_iter/force.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/prim.rs	BUDGET	REPLACED	`BUDGET: OnceLock` 是 `TYPORT_UNIFY_FUEL` 环境覆盖的缓存（L12 的燃料池口径）；L13 的燃料是 unify 的 `fuel: u32` 随对携带，无共享池
+bump_spine_iter/prim.rs	Fuel	REPLACED	`type Fuel = Cell<u32>` —— L12 的共享燃料池；L13 无此类型（同上）
+bump_spine_iter/prim.rs	MutableMap	RENAMED	L12 的 MutableMap 在 L13 对应 Mutable——L12 的 mutable 全局是 `RefCell<FxHashMap<SmolStr,V>>` 的类型别名 MutableMap；L13 把它封成结构体 `Mutable`（同一职责，多了 def-replay 备忘）
+bump_spine_iter/prim.rs	UNIFY_FUEL	MORPHOSIS	同名条目在 L13 同层其它文件里（mod.rs）——搬家不是缺口，回归由该文件的测试覆盖
+bump_spine_iter/rename.rs	reset	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	HK_OTHER	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	MetaEntry	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	is_flex	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/spine.rs	meta_val_of	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/struct_eq.rs	struct_spine_eq_go	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+bump_spine_iter/subst.rs	BUDGET	CARRIER	σ 链深度预算（`VSUB_REGS` 同族的回收阈值），随载体一起不在本层
+bump_spine_iter/subst.rs	SUBSTV_ALIVE	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内
+bump_spine_iter/subst.rs	std	MORPHOSIS	`use std::sync::atomic::...` 的导入噪声（解析器把 `std` 当条目名）——不是条目
+bump_spine_iter/typeclass.rs	TraitAssertion	RENAMED	L12 的 TraitAssertion 在 L13 对应 Assertion——L12 的 TraitAssertion 只是 Assertion 的类型别名；L13 直接 use Instance，不造别名
+bump_spine_iter/typeclass.rs	TraitInstance	RENAMED	L12 的 TraitInstance 在 L13 对应 Instance——同上：Instance 的别名
+bump_spine_iter/unify.rs	NO_CONV_MEMO	MORPHOSIS	条目在 L13 孪生里**存在**、只是按本层值/项表示改写（C2 载体面：Span<SmolStr>/4 元 Sum/Nat/Call/index SumCase），不是缺口
+cxt.rs	DECL_VERSION	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	Decls	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	PrimFunc	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+cxt.rs	Target	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	std::fmt::Debug for PrimFunc	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	std::ops::Deref for Decls	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+cxt.rs	std::ops::DerefMut for Decls	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	BODY_NS	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	BUDGET	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Env	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	FILE_IO_LOCK	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	HEADCK_NS	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Lvl	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	NAMES	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	ON	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	PatternDetail	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	Spine	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	Target	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	UnifyError	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（canonical.rs）——搬家不是缺口
+mod.rs	UnifyKind	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（pattern_match.rs）——搬家不是缺口
+mod.rs	VSpan	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	VTy	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	bump_spine_iter	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	cxt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	elaboration	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+mod.rs	empty_span	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	fmt	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	observe	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	parser	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	pattern_match	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	pretty	PATH	crate 路径/模块前缀改名（L0N_sum_type → L13_namespace），逻辑不变
+mod.rs	raw_pretty	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（debug_test.rs）——搬家不是缺口
+mod.rs	reset_unify_kind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	shape	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	std::error::Error for Error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	std::fmt::Display for Error	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	struct_eq	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（unification.rs）——搬家不是缺口
+mod.rs	surface	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（debug_test.rs）——搬家不是缺口
+mod.rs	syntax	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	tests	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+mod.rs	typeclass	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（bump_spine_iter.rs）——搬家不是缺口
+mod.rs	unification	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（deep_chain_tests.rs）——搬家不是缺口
+parser/lex.rs	KEYWORD	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	OP	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	brace	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	op	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	std::fmt::Display for TokenKind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/lex.rs	test	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/macros.rs	MacroFragment	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（parser/mod.rs）——搬家不是缺口
+parser/macros.rs	get_used_metavars	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/macros.rs	replace	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	ErrMsg	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	ErrorProgress for IError	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	MacroState	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	ParseError	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	lex	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	macros	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	owned_tokens_to_string	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_bind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	p_macro_group_matcher	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+parser/mod.rs	parse_fragment_kind	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	Val	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pattern_match.rs	Walk	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	APPP	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	ATP	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	DEPTH	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	DepthGuard	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	LETP	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	MAX_DEPTH	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	PIP	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	bracket	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+pretty.rs	paren	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+raw_pretty.rs	has_source_type	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+shape.rs	from_val	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+struct_eq.rs	val_eq	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+surface.rs	HoverEntry	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（mod.rs）——搬家不是缺口
+surface.rs	MAX_LEN	MORPHOSIS	参考版侧：同名条目在 L13 的其它文件里（elaboration.rs）——搬家不是缺口
+tests.rs	N_EQ	ARCH-DIVERGED	L12 tests.rs 的 N_EQ：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+tests.rs	N_OCCURS	ARCH-DIVERGED	L12 tests.rs 的 N_OCCURS：账本按「层内同名文件」比，L13 没有 src/L13_namespace/tests.rs；该用例已回灌到 tests/l13_inherited_from_l12*.rs（集成层），或者因直接打 L12 内部表示（Val/Tm/Subst）而无法搬 —— 逐条见 R33 日志
+unification.rs	G	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	N	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	REN_DEPTH	FEATURE	生产层架构分叉：Span<SmolStr>/4 元 Sum/Val::Nat/update_cxt 载体/FUNC_PROF（见 L13-triage.md）
+unification.rs	SpecSolve	CARRIER	σ 显式替换载体（L12 的 SubstV/VSub/frcs 家族）：L13 的精化载体是 update_cxt/refresh，移植这条等于换内核 = plan §6.1 的 B 档（5 轮失败史：prelude 28× 慢、12k 层 meta 解链栈溢出、GADT 覆盖误报）。按 §1.2 登记为 ARCH-DIVERGED 的**载体分叉**，不在 A 档范围内

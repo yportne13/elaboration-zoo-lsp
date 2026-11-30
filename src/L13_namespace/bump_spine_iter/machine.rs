@@ -1054,9 +1054,18 @@ impl Machine {
         cxt: &Cxt<'a>,
         vtyp: V,
     ) -> Option<(Rc<String>, bool)> {
-        if !self.observe {
-            return None;
-        }
+        // **与参考版同口径（2026-11-27 R21 修 known-diff #16）**：无条件渲染，不看 `observe`。
+        //
+        // 参考版 `elaboration.rs` 的 `vtyp_pretty` 没有 `lsp_collect` 闸——prelude 段也照算，
+        // 于是它的 decl 条目（含 enum 构造子 `succ`）永远带缓存串。
+        // 本侧原先在这里返回 None，导致 prelude decl 的 `typ_pretty` 是 None，
+        // 使用处 hover 只能实时渲染，而实时渲染的 names 已含该 binder →
+        // `pretty::fresh` 加撇号（`n'` vs `n`）。探针实测见
+        // docs/l13-known16-binder-name-review-2026-11-27.md §4.2。
+        //
+        // 代价实测（R21，口径 `l13bench --workload prelude-core`）：**无可测差异**
+        // （43–47ms → 43–45ms，运行间波动大于该改动量）。
+        let _ = self.observe;
         Some( {
             let qt = self.quote(bump, cxt, cxt.lvl, vtyp);
             // final = 引出项无未解 meta——此时渲染串与使用处实时渲染逐字节
@@ -1134,12 +1143,17 @@ impl Machine {
         // prim-ness 变化会让 force 对同名链的结果改变（Decl 臂走不走 prim
         // 执行）→ 版本号 bump，旧 memo 条目惰性失效（参考版 Cxt::decl 同款）
         let had_prim = decls.get(x).map(|e| e.prim.is_some()).unwrap_or(false);
-        // 登记处渲染类型一次（每 decl 一次 quote→export→pretty）。消费方
-        // 是 LSP def-site 悬浮（参考版 Path1 直读 decl 行 typ_pretty）；
-        // 使用处悬浮是实时渲染（push_hover_cached），不读此串。prelude 装
-        // 载段 observe=false 跳过渲染（每 kick 重放时这段是表清空前的死
-        // 工作；参考版 LSP 只在进程启动装一次）。
-        let (typ_pretty, typ_pretty_final) = if self.observe {
+        // 登记处渲染类型一次（每 decl 一次 quote→export→pretty）。
+        //
+        // **与参考版同口径（2026-11-27 R21 修 known-diff #16）**：无条件算。
+        // 参考版 `elaboration.rs` 的 `vtyp_pretty` 没有 `lsp_collect` 闸——prelude 段也照算，
+        // 于是它的 decl 条目永远带缓存串；本侧原先按 `self.observe` 跳过，导致 prelude
+        // decl（如 `succ`）的 `typ_pretty` 是 None，使用处 hover 只能实时渲染，而实时渲染
+        // 的 names 已含该 binder → `pretty::fresh` 加撇号（`n'` vs `n`）。探针实测见
+        // docs/l13-known16-binder-name-review-2026-11-27.md §4.2。
+        //
+        // 代价：prelude-core 基准（R21 实测）。
+        let (typ_pretty, typ_pretty_final) = if true {
              {
                 let qt = self.quote(bump, cxt, cxt.lvl, vtyp);
                 let no_meta = no_metas(bump, self, cxt, qt).is_none();
@@ -2252,6 +2266,9 @@ pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<Smo
     let mut ns: Vec<SmolStr> = Vec::new();
     let mut cur = tys;
     while let Some(tc) = cur {
+        // **负结果记录（2026-11-27 R14）**：曾试过「只取 `source: true` 的 binder」以为能修
+        // known-diff #16（`n'` vs `n`），实测**无效**——#16 的撇号不来自合成 binder。
+        // 见 docs/l13-known16-binder-name-review-2026-11-27.md §4 的负向试验记录。
         ns.push(SmolStr::new(tc.name));
         cur = tc.next;
     }

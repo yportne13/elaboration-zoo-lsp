@@ -41,3 +41,26 @@ fn structural_equality_accepts_equal_and_rejects_unequal() {
         "println (needsEq (refl a))\n");
     assert!(run(bad).is_err(), "unequal values must NOT unify through the fast path");
 }
+/// `XCell::Call` 臂的结构相等（L13 增量，R2 新增的三条臂之一）：
+/// 内联调用值 `Call(name, args, body)` 出现在"函数体是卡住 match 的 def"上。
+/// 两侧各展开一份同名同参的 Call 时，必须**结构判等**而不是走慢路径烧预算。
+///
+/// 形态说明：`def f(n: Nat): Nat = match n { ... }` 的注册值在 `n` 未具体时是卡住
+/// match；被 `f (twice zero)` 这样带实参调用后，eval 会把体求值结果卡 Match 的情况
+/// 包成 `XCell::Call { name, args, body }`（`eval.rs` 的 CallAsm 臂）。
+#[test]
+fn call_shaped_values_compare_structurally() {
+    let src = concat!(
+        "def twice(n: Nat): Nat =\n",
+        "    match n {\n",
+        "        case zero => zero\n",
+        "        case succ(k) => succ (succ (twice k))\n",
+        "    }\n",
+        // 同一个函数在方程两侧各调用一次，实参是同一个卡住值 ⇒ 两侧的 Call 外壳同形。
+        "def needsEq[T](p: Eq (twice zero) (twice zero)): Nat = zero\n",
+        "println (needsEq (refl (twice zero)))\n");
+    match run(src) {
+        Ok(out) => assert!(!out.is_empty(), "expected output, got empty"),
+        Err(e) => panic!("Call-shaped values must compare structurally, got: {}", e.0.data),
+    }
+}

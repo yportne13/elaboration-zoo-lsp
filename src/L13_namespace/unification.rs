@@ -698,7 +698,7 @@ impl Infer {
                     datas: params,
                 }.into())
             }
-            Val::Match(val, env, cases) => {
+            Val::Match(val, env, cases, pending) => {
                 let val = self.rename(decl, pren, val)?;
                 let declb = super::simpl_decl(decl);
                 let cases = cases
@@ -1247,6 +1247,26 @@ impl Infer {
     /// intercept before their re-eval path because a None-returning prim
     /// never unfolds, so the Flex arms would otherwise only be reached after
     /// burning all the fuel.
+    /// 宽松臂的实现体（2026-11-28 R36，从 L12 `unification.rs:968` 移植）：
+    /// 未登记名放行，已登记名按登记类型把关。
+    ///
+    /// P8 收窄口径原样保留：`string_to_global_type` 对未知名返回的是以其名字的**裸**卡住
+    /// `Decl(name, [])`（动态类型的逃逸舱口）；带实参的未知名卡住头只是「某个未知函数被
+    /// 应用」，不是动态类型，与 String 判不出来（Undecided），不得静默放行。
+    fn loose_string(&mut self, cxt: &Cxt, n: &SmolStr, sp_is_empty: bool) -> Result<(), UnifyError> {
+        match cxt.decl.get(n.as_str()) {
+            Some(e) => {
+                let ty = e.4.clone(); // DeclEntry 是元组：vty 在第 5 槽
+                self.unify(Lvl(0), cxt, &Val::LiteralType.into(), &ty, u32::MAX)
+            }
+            None if sp_is_empty => Ok(()),
+            None => {
+                self.note_unify_kind(UnifyKind::Undecided);
+                Err(UnifyError::Basic)
+            }
+        }
+    }
+
     fn solve_flex_side(
         &mut self,
         l: Lvl,
@@ -1345,6 +1365,18 @@ impl Infer {
             (Val::Decl(x, sp), Val::Decl(x_prime, sp_prime)) if x == x_prime => {
                 self.unify_sp(l, cxt, sp, sp_prime, fuel)
             }
+            // **宽松臂必须排在 `(Val::Decl(..), _)` 的通配之前**（2026-11-28 R37 修）：
+            // 那条通配把任何 Decl 当「卡住 prim 叶子」，走到它就没有机会再判
+            // 「String ↔ 卡住 Decl」。R36 的移植当初放在 LiteralType 臂旁边 ⇒ **永远不可达**
+            // （探针实测零命中）。
+            //
+            // L12 的 P8 收窄纪律原样：
+            //   - 名字**未登记** + spine 为空 ⇒ 放行（动态类型的逃逸舱口）；
+            //   - 名字**已登记** ⇒ 按登记类型递归合一（U 型返回的 builtin 不能冒充 String）；
+            //   - 名字未登记但**带实参** ⇒ 判不出（Undecided），不得静默放行。
+            (Val::LiteralType, Val::Decl(x, sp)) | (Val::Decl(x, sp), Val::LiteralType) => {
+                self.loose_string(cxt, &x.data, sp.is_empty())
+            }
             (Val::Decl(..), _) => {
                 // A stuck prim application is a leaf: if the other side is a
                 // Flex, solve it against this value directly (re-evaluating a
@@ -1426,6 +1458,19 @@ impl Infer {
                 self.solve_flex_side(l, cxt, &t, &u, *m, sp.clone(), &t)
             },
             (Val::LiteralType, Val::LiteralType) => Ok(()),
+            // **宽松臂（2026-11-28 R36，从 L12 `unification.rs:1170-1173` 移植）**：
+            // `String` 与**卡住内建 / 卡住 Decl** 的合一。
+            //
+            // 为什么需要它：`get_global "k"` 的类型是 `string_to_global_type "k"`——当 `k`
+            // 未登记时它归约成**卡住的 Decl(name)**，L13 原先不与 `String` 合一，于是
+            // `def v : String = get_global "k"` 一律报 `can't unify`（known-diff #17，
+            // 真实语料实证见 `tests/l13_inherited_from_l12_e.rs::test_demo`）。
+            //
+            // L12 的纪律原样保留（P8 收窄）：
+            //   - 名字**未登记** + spine 为空 ⇒ 放行（动态类型的逃逸舱口）；
+            //   - 名字**已登记** ⇒ 按登记类型递归合一（U 型返回的 builtin 不能冒充 String）；
+            //   - 名字未登记但**带实参** ⇒ 判不出（Undecided），不得静默放行。
+
             (Val::LiteralIntro(a), Val::LiteralIntro(b)) if a.data == b.data => Ok(()),
             (Val::Sum(a, params_a, _, _), Val::Sum(b, params_b, _, _)) if a.data == b.data => {
                 // params_a.len() always equal to params_b.len()?
@@ -1463,7 +1508,7 @@ impl Infer {
                     Err(UnifyError::Basic)
                 }
             }
-            (Val::Match(s1, env1, cases1), Val::Match(s2, env2, cases2)) => {
+            (Val::Match(s1, env1, cases1, p1), Val::Match(s2, env2, cases2, p2)) => {
                 // **结构快路径**（2026-11-24 回灌，L07/L12 同款）：scrutinee、捕获
                 // env、模式与分支体全部结构相同 ⇒ 两个 match 值在所有实例化下行为
                 // 一致，直接判等。
@@ -1476,6 +1521,11 @@ impl Infer {
                 //
                 // 判据与 L07 一致：先试结构相等，只有在**快路径失效、真要走逐分支
                 // 重求值**时才计入次数预算（见下方 `burn_match_cmp_budget`）。
+                // **pending 也必须比**（R28 补回 L12 口径）：两个卡住 match 的
+                // scrutinee 可能**本身**是另一个卡住 match，其待应用实参不同 ⇒
+                // 闭实例化结果不同。只比 s/env/cases 会让 `refl` 证明
+                // `f 1 = zero` 与 `g 1 = succ zero` 相等
+                // （L12 的守门测试 `test_struct_eq_compares_match_pending_values`）。
                 if super::struct_eq::val_eq(s1, s2)
                     && super::struct_eq::env_eq(env1, env2)
                     && cases1.len() == cases2.len()
@@ -1483,6 +1533,10 @@ impl Infer {
                         .iter()
                         .zip(cases2.iter())
                         .all(|((p1, b1), (p2, b2))| p1 == p2 && super::struct_eq::tm_eq(b1, b2))
+                    && p1.len() == p2.len()
+                    && p1.iter().zip(p2.iter()).all(|((u1, i1), (u2, i2))| {
+                        i1 == i2 && super::struct_eq::val_eq(u1, u2)
+                    })
                 {
                     return Ok(());
                 }
@@ -1498,6 +1552,17 @@ impl Infer {
                     return Err(UnifyError::Basic);
                 }
                 self.unify(l, cxt, s1, s2, fuel)?;
+
+                // **pending 也必须比**（R28）：长度、icit 与逐项值。
+                if p1.len() != p2.len() {
+                    return Err(UnifyError::Basic);
+                }
+                for ((u1, i1), (u2, i2)) in p1.iter().zip(p2.iter()) {
+                    if i1 != i2 {
+                        return Err(UnifyError::Basic);
+                    }
+                    self.unify(l, cxt, u1, u2, fuel)?;
+                }
 
                 if cases1.len() != cases2.len() {
                     return Err(UnifyError::Basic);
@@ -1528,7 +1593,7 @@ impl Infer {
 
                 Ok(())
             }
-            (Val::Match(s, env_m, cases), _) | (_, Val::Match(s, env_m, cases)) => {
+            (Val::Match(s, env_m, cases, _p), _) | (_, Val::Match(s, env_m, cases, _p)) => {
                 let other_val = if matches!(t.as_ref(), Val::Match(..)) {
                     &u
                 } else {

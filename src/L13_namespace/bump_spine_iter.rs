@@ -195,6 +195,10 @@ mod prim;
 mod quote;
 mod rename;
 mod spine;
+// L12 → L13 复制前移（2026-11-27）：结构相等快路径按本层值/项表示重写，
+// 见模块头部的形态对照表与 plan §4 P4。L13 孪生是 LSP 默认引擎（非封印镜像），
+// 所以这份文件是**真回填**而不是登记项。
+mod struct_eq;
 mod syntax;
 mod termination;
 mod typeclass;
@@ -260,8 +264,8 @@ use syntax::LCons;
 // 原 pub(crate) 可见面（拆分前单文件的全部 pub(crate) 项，逐一恢复）。
 #[allow(unused_imports)]
 pub(crate) use bench_src::{
-    church_src, enum_src, gadt_src, match_src, moduletree_src, natadd_src, struct_src,
-    strchain_src, wide_enum_src,
+    church_src, enum_src, gadt_src, globals_src, match_src, moduletree_src, natadd_src,
+    struct_src, strchain_src, wide_enum_src,
 };
 #[allow(unused_imports)]
 pub(crate) use compiler::{Compiler, Warning};

@@ -1,30 +1,45 @@
 # L13：命名空间层（生产版：LSP / HDL 宿主）
 
-> **链定位（2026-11-19 更新）**：L09–L12 已按“上一章实现思路 + 本章增量”
-> 重建为连续链（L09 宇宙 / L10 trait / L11 宏 / L12 Val 级求解）。本层是
-> **产品层**（LSP/HDL/prelude/namespace），保留 `update_cxt` 精化载体、
-> 原生 Nat、package 限定 decl 键、prim 挂 decl 表等产品面差异；P1 已在
-> **机制级**与 L12/孪生对齐：合一三档诊断与卡住 match 预算、flex_flex
-> 反向重试、prim/decl 调度命名（`DeclEntry`/`decl_prim`）、覆盖探测三态
-> （`Walk::Undecided`）。对齐记录与有意偏差见
-> `docs/l13-p1-alignment-2026-11-18.md` / `docs/l13-p1-alignment-2026-11-19.md`；
-> 与 L12 的差异总表与决策见 `docs/l13-rebase-decision-2026-11-17.md`。
+> **链定位与继承面（2026-11-27 重写）**：本层按「上一章实现思路 + 本章增量」组织，
+> 以 [L12](../L12_canonical/README.md) 为基线。L12 的**全部非载体机制**在本层逐项继承：
+> decl 表名字世界、`Rc<Val>` 值表示、逐臂 match 编译、P1–P11 对齐面、Type N 宇宙、
+> trait/typeclass（Val 级求解器 `Synth`）、macro_rules、可变全局 / 文件 IO builtin、
+> `struct_eq` 结构快路径、`InlineStack`、`TYPORT_UNIFY_FUEL` 覆盖、pretty 定深截断、
+> 缺失模式诊断形状、`Tm::Call`/`Val::Call` 内联节点。
+>
+> **两处机制分叉**（本层保留自己的血统，不是漏继承）：
+> 1. **精化载体**：L12 用 σ 显式替换（`Subst`/`VSub`/`frcs`），本层用 `update_cxt`/`refresh`
+>    （见下文 §2.3；`Val::Match` 缺 `pending` 的后果见 `docs/l13-known19-dangling-level-investigation.md`）；
+> 2. **名字世界**：L12 用裸 decl 键，本层用 package/import + 全限定键（LSP/HDL 产品面必需）。
+> 两条分叉在继承账本里逐条登记为 `CARRIER`（共 48 条），口径见
+> `docs/l13-copy-forward-plan-2026-11-27.md` §6.1。
+>
+> **历史文档**（评估/对齐记录，仍有效）：`docs/l13-rebase-decision-2026-11-17.md`、
+> `docs/l13-p1-alignment-2026-11-18.md` / `-19.md`、`docs/l07-l13-known-diff.md`。
 
 本层是全仓最复杂的一层，也是**产品层**：LSP 的 hover / completion /
 inlay 观察面、HDL prelude（moduletree codegen）与并行测试基建都压在这
-里。相对 L12 的核心机增量：全限定 decl 键的命名空间（package / import
-/ `Enum.case` / `Type.mk` / inherent 方法）、**原生 Nat**（`Val::Nat(u64)`
-替代一元构造子链）、prim 挂 decl 表（不再有 `Tm::Prim`/`Val::Prim`）、
-`SumCase` 按构造子下标、`Call`/`OpCall` 内联节点、class 两阶段、
-BindingName 隐参、def replay。
+里。
 
-两份实现：参考版（`mod.rs` + 分文件）与性能孪生 `bump_spine_iter.rs`
-（L12 冠军配方的移植 + 本层增量，模块头注释逐条记录对位）。共用
-parser / pretty / preprocess / trait 求解器 `Synth`，**Ok 输出逐字节
-一致**（互检测试 + `tests/l13_fast_parity.rs`）。LSP 侧 `Engine::Twin`
-已接线（`docs/lsp-twin-wiring-2026-09.md`）。
+## 0. 相对 L12 的增量（逐项）
 
----
+以下每一条都是**新增**（L12 侧没有对应物），按「新文件 / 新字段 / 新入口」归类：
+
+| # | 增量 | 落点 |
+|---|---|---|
+| 1 | 全限定 decl 键的命名空间（package / import / `Enum.case` / `Type.mk` / inherent 方法） | `elaboration.rs`、`cxt.rs` |
+| 2 | **原生 Nat**（`Val::Nat(u64)` 替代一元构造子链）+ 字面量守卫 | `mod.rs`、孪生 `syntax.rs` |
+| 3 | prim 挂 decl 表（不再有 `Tm::Prim`/`Val::Prim`） | `cxt.rs` 的 `PrimFunc`、孪生 `prim.rs` 的 `PrimId` |
+| 4 | `SumCase` 按构造子**下标**（+ `is_trait`） | 项层/值层两侧 |
+| 5 | `Call`/`OpCall` 内联节点（L12 只有节点、不自动创建；本层产品级内联） | `mod.rs`、`elaboration.rs` |
+| 6 | class 两阶段（Phase A 预检查 + Phase B 复用） | `elaboration.rs` |
+| 7 | BindingName 隐参（HDL 命名纪律） | `cxt.rs`、`elaboration.rs` |
+| 8 | def replay（全局副作用 def 的体重放） | `mod.rs`、孪生 `eval.rs` |
+| 9 | LSP 观察面五表 + `LspSurface` 快照 | `elaboration.rs`、`surface.rs` |
+| 10 | evaluation budget / termination 检查 | `eval_budget.rs`、孪生 `termination.rs` |
+| 11 | canonical 搜索（quickfix retry 专用） | `canonical.rs` |
+| 12 | HDL 语法面消费（parser 除外，本层只吃 AST） | `parser/derive.rs` |
+| 13 | 常驻检查点 / arena 压实（LSP 稳态复用） | 孪生 `compact.rs`、`entry.rs` |
 
 ## 1. 语言特性：命名空间与生产扩展
 

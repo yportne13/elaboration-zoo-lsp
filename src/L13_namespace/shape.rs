@@ -41,7 +41,7 @@ pub struct MatchShape {
 
 impl MatchShape {
     pub(crate) fn from_val(v: &Val, source: ShapeSource, type_level: bool) -> Option<Self> {
-        let Val::Match(_, env, cases) = v else {
+        let Val::Match(_, env, cases, _) = v else {
             return None;
         };
         Some(MatchShape {

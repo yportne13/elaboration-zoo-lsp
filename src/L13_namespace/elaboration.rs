@@ -5,6 +5,16 @@ use smol_str::SmolStr;
 
 use crate::{list::List, parser_lib::{Span, ToSpan}};
 
+/// 跨类型重名构造子的索引方程无解（unify_pm 的 SumCase/SumCase 头名不同）。
+const CROSS_TYPE: &str =
+    "this pattern's index equation has no solution: the two constructors belong to different types";
+/// 同类但构造子不同 / Sum 头不同。
+const DIFFERENT_CTOR: &str =
+    "this pattern's index equation has no solution: different constructors";
+/// 原生 Nat 字面量与构造子链对不上（zero/succ 与 k 矛盾）。
+const NAT_DISAGREE: &str =
+    "this pattern's index equation has no solution: the Nat literal and the constructor chain disagree";
+
 use super::{
     Closure, Cxt, DeclTm, Error, Infer, Ix, PrimFunc, Tm, VTy, Val,
     Lvl, Rc, MetaVar,
@@ -933,7 +943,7 @@ impl Infer {
                     let h2 = self.force(&cxt.decl, ty2);
                     if let (Val::Sum(n1, ..), Val::Sum(n2, ..)) = (h1.as_ref(), h2.as_ref()) {
                         if n1.data != n2.data {
-                            return Err(Error(t_span.map(|_| "".to_string()), vec![]));
+                            return Err(Error(t_span.map(|_| CROSS_TYPE.to_string()), vec![]));
                         }
                     }
                     let mut cxt = cxt.clone();
@@ -942,7 +952,7 @@ impl Infer {
                     }
                     Ok(cxt)
                 } else {
-                    Err(Error(t_span.map(|_| "".to_string()), vec![]))
+                    Err(Error(t_span.map(|_| DIFFERENT_CTOR.to_string()), vec![]))
                 }
             }
             (Val::Nat(k), Val::Nat(j)) if k == j => Ok(cxt.clone()),
@@ -955,32 +965,46 @@ impl Infer {
                 if super::is_nat_sum(&self.force(&cxt.decl, typ)) {
                     match index {
                         0 if datas.is_empty() => {
-                            if *k == 0 { Ok(cxt.clone()) } else { Err(Error(t_span.map(|_| "".to_string()), vec![])) }
+                            if *k == 0 {
+                                Ok(cxt.clone())
+                            } else {
+                                Err(Error(
+                                    t_span.map(|_| NAT_DISAGREE.to_string()),
+                                    vec![],
+                                ))
+                            }
                         }
                         1 if datas.len() == 1 && *k > 0 => {
                             let prev = Val::Nat(k - 1).into();
                             self.unify_pm(cxt, &prev, &datas[0].1, spec.as_deref_mut(), t_span)
                         }
-                        _ => Err(Error(t_span.map(|_| "".to_string()), vec![])),
+                        _ => Err(Error(t_span.map(|_| NAT_DISAGREE.to_string()), vec![])),
                     }
                 } else {
-                    Err(Error(t_span.map(|_| "".to_string()), vec![]))
+                    Err(Error(t_span.map(|_| DIFFERENT_CTOR.to_string()), vec![]))
                 }
             }
             (Val::SumCase { typ, index, datas, .. }, Val::Nat(k)) => {
                 if super::is_nat_sum(&self.force(&cxt.decl, typ)) {
                     match index {
                         0 if datas.is_empty() => {
-                            if *k == 0 { Ok(cxt.clone()) } else { Err(Error(t_span.map(|_| "".to_string()), vec![])) }
+                            if *k == 0 {
+                                Ok(cxt.clone())
+                            } else {
+                                Err(Error(
+                                    t_span.map(|_| NAT_DISAGREE.to_string()),
+                                    vec![],
+                                ))
+                            }
                         }
                         1 if datas.len() == 1 && *k > 0 => {
                             let prev = Val::Nat(k - 1).into();
                             self.unify_pm(cxt, &datas[0].1, &prev, spec.as_deref_mut(), t_span)
                         }
-                        _ => Err(Error(t_span.map(|_| "".to_string()), vec![])),
+                        _ => Err(Error(t_span.map(|_| NAT_DISAGREE.to_string()), vec![])),
                     }
                 } else {
-                    Err(Error(t_span.map(|_| "".to_string()), vec![]))
+                    Err(Error(t_span.map(|_| DIFFERENT_CTOR.to_string()), vec![]))
                 }
             }
             (
@@ -996,7 +1020,7 @@ impl Infer {
                     }
                     Ok(cxt)
                 } else {
-                    Err(Error(t_span.map(|_| "".to_string()), vec![]))
+                    Err(Error(t_span.map(|_| DIFFERENT_CTOR.to_string()), vec![]))
                 }
             }
             (_, _) => {
@@ -2994,7 +3018,7 @@ impl Infer {
                     t = self.force(decl, &self.closure_apply(decl, cod, Val::vvar(l).into()));
                     l = l + 1;
                 }
-                Val::Match(scrut, _, _) => {
+                Val::Match(scrut, _, _, _) => {
                     let head = super::shape::match_to_decl(self, t.as_ref())?;
                     // `head` 的实参：scrutinee + 卡住期间累积的 pending 实参。
                     let mut tm: Rc<Tm> = Tm::App(

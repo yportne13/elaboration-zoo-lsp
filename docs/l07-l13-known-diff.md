@@ -20,11 +20,14 @@
 |---|---|---|---|---|---|
 | 5 | 不可达臂文案 | `分支不可达：模式 succ(n) 被前面的通配臂遮蔽` `pattern_match.rs:325-330` | `unreachable pattern: n`（指绑定名不指模式） | 用户可见文案退化 | 待定 |
 | 6 | 精化载体 | σ 显式替换（`Val::VSub` / `frcs` / `subst_cxt`） | `update_cxt` + `refresh` | 同一 GADT 程序走两条路径 | **不修**（FINAL §7 路线 1：产品层独立维护） |
-| 7 | 覆盖义务方向 | Undecided 按可达 ⇒ 要求覆盖 `pattern_match.rs:402-411` | Undecided 不计义务 `:203-214,653-659` | L13 可能静默接受非穷尽 match | 待定（需先有跨层语义用例） |
+| 7 | 覆盖义务方向 | Undecided 按可达 ⇒ 要求覆盖 `pattern_match.rs:402-411` | Undecided 不计义务 `:203-214,653-659` | L13 可能静默接受非穷尽 match | **R22：已有具体实例** —— `tests/l13_inherited_from_l12_b.rs::test_occurs_check_transitive_chain`（L12 以 `x ≐ succ x` 判 Absurd→不可达报错；L13 把它归一成 **Undecided**，按产品口径不计义务 ⇒ 静默接受）。同一程序 L12 reject / L13 accept，**判定层差异** |
 | 8 | `struct_eq` 结构快路径 | 有（`struct_eq.rs`，Match/Match 先试快路径） | 无 | 卡住 match 自比较成功率不同 | 待定 |
 | 9 | 观测面载荷语义 | `check_issues:(decl 下标, 行)` / `println_spans` 真串 / `failed_decls` 有序 Vec | `Vec<String>` / 恒空 / `HashSet` | 消费端契约不同 | 待评审（涉及 LSP 消费方） |
-| 16 | 孪生 hover 绑定器命名 | 参考版 `(n: Nat) → Nat` | 孪生 `(n': Nat) → Nat`（同样的 span 删去后又生成） | `tests/l13_fast_parity` 的 `prelude_full_observation_tables_match_reference`（`bump_spine_iter/observe.rs:1344`） | 封印 2026-11-23↔2026-11-24 期间产生的漂移；**本周唯一一条 "-Full" parity 红灯** | 待修（改孪生 `push_hover_decl` 的 binder 命名口径） |
+
 | 10 | 孪生燃料 | `Fuel=Cell<u32>` 共享池，`(fuel exhausted)` 尾注 | force 无 fuel、unify 顶层写死 100、墙钟 `eval_budget` | 终止点确定性不同 | **不修**（产品选择） |
+| 18 | 传递 occurs（两跳环 `x ≐ succ x`） | `occurs_transitive` 使该臂判不可达 → 单臂 match 报非穷尽 | **接受**（Ok） | 判定层差异 | `tests/l13_inherited_from_l12_b.rs::test_occurs_check_transitive_chain`（`#[ignore]`） | **归入 #7**（R22 实测：不是孪生缺 `occurs_transitive`——L13 **参考版**也接受；根因是 Undecided 不计覆盖义务，见 #7 行） |
+| 21 | 不可达臂诊断的 **span 落点** | 指向被遮蔽的**构造子**（`zero`，`72..76`） | 指向匹配的 **scrutinee**（`n`，`72,73`） | 诊断精度（判定一致，都报不可达） | `tests/l13_inherited_from_l12_d.rs::error_carries_pattern_span`（`#[ignore]`，R34 实测） | **待定**（改它要动 pattern_match 的报错锚点） |
+| **17** | **`get_global` 缺名 / 卡住 Decl 与 `String` 的合一**（原 §2 条目） | **R37 修复**：移植 L12 的**宽松合一臂** `String ↔ 卡住 Decl`（`loose_string` 助手，P8 收窄纪律原样：未知名+空 spine 放行 / 已登记名按登记类型递归 / 未知名带实参判 Undecided）。**关键是臂的位置**：R36 把它放在 `LiteralType` 臂旁，而 `(Val::Decl(..), _)` 的通配**在它之前** ⇒ 永远不可达（探针零命中）；R37 移到通配之前，L12 的 DEMO 全串立即通过（`tests/l13_inherited_from_l12_e.rs::test_demo`，已从 `#[ignore]` 转绿）。零回归：lib 625 / parity 641 / examples 5/5 逐字节不变。 |
 
 ## 3 本轮已修复（不再是差异）
 
@@ -35,6 +38,9 @@
 | 13 | L13 缺 `TYPORT_UNIFY_FUEL` 环境覆盖 | 补 `unify_fuel_budget()`（OnceLock，缺省 4096，未设置时逐位不变） |
 | 14 | L13 ‘MATCH_CMP_BUDGET’ 文档说记 `Undecided`、代码记 `Fuel` | 注释订正为 `Fuel` 分档，与代码一致 |
 | 15 | 孪生 parity 被 feature 关成空跑 | `tools/gate_l13.ps1 -TwinParity` 恢复真实运行（`--features l13-twin`） |
+| **16** | **孪生 hover 绑定器命名**（原 §2 条目） | **R21 修复**：孪生 `render_typ_pretty` 去掉 `observe` 闸，与参考版 `elaboration.rs` 的 `vtyp_pretty` 同口径（无条件算）。**根因实测**：孪生 prelude 段 `observe=false` → decl 条目 `typ_pretty=None` → 使用处只能实时渲染，那时 `names` 已含该 binder → `pretty::fresh` 加撇号。修复后 **`-Full` parity 641/641 全绿**（此前 640/641）。代价实测：prelude-core 43–47ms → 43–45ms（**无可测差异**） |
+| **20** | **荒谬嵌套模式的空诊断**（原 §2 条目） | **R25 修复**：`unify_pm` 的 9 处「索引方程无解」分支原本一律 `Error(span.map(|_| ""))` —— 空文案。现各自给出真实文案（`elaboration.rs` 顶部 `CROSS_TYPE` / `DIFFERENT_CTOR` / `NAT_DISAGREE`）。**判定未变**（仍拒绝）；所有调用点要么丢弃 Err、要么按 `is_err` 分流，无人比对文本。该用例已从 `#[ignore]` 转绿，并加了「诊断不得为空」的反向断言。 |
+| **19** | **卡住 match 被外层变量实参应用**（原 §2 条目） | **R28 修复（根因）**：给 `Val::Match` 补回 `pending: Vec<(Rc<Val>, Icit)>`（L12 口径）：`v_app` 累积实参而非 splice 进分支体；`force`/`frcs` 携带并消费 `pending`；`struct_eq` 与 `unify` 的 Match 臂**比较 pending 值**（L12 守卫测试 `test_struct_eq_compares_match_pending_values` 强制这条）。`l13_probe_known19` 的 6 条探测器**全部转绿**（此前 3 红 3 绿）。R24 的 `DanglingLevel` 降级护栏保留为第二道防线。**R38 补记**：`l13_inherited_from_l12_b::test_stuck_match_applied_with_outer_binder` 也从 `#[ignore]` 转绿（该钉原先断言「保持 match 形态」，L13 实际打 η 展开的 `m => j => pick(j, m)` —— 断言已按 L13 口径改写，核心三条保留：不 panic / 实参可见 / 未被 quote 进分支体）。 |
 
 ## 4 维护规则
 

@@ -203,14 +203,21 @@ fn eq_run(first: EqTask<'_>) -> bool {
                             stack.push(EqTask::V(xt, yt));
                         }
                     }
-                    (Val::Match(xs, xe, xc), Val::Match(ys, ye, yc)) => {
-                        if xc.len() != yc.len() {
+                    (Val::Match(xs, xe, xc, xp), Val::Match(ys, ye, yc, yp)) => {
+                        if xc.len() != yc.len() || xp.len() != yp.len() {
                             return false;
                         }
                         for ((p, _), (q, _)) in xc.iter().zip(yc.iter()) {
                             if p != q {
                                 return false;
                             }
+                        }
+                        // **pending 必须比「值」**（R28 补回 L12 口径）。
+                        for ((xu, xi), (yu, yi)) in xp.iter().zip(yp.iter()) {
+                            if xi != yi {
+                                return false;
+                            }
+                            stack.push(EqTask::V(xu, yu));
                         }
                         // 访问序（L07 旧递归）：scrutinee → env → 分支体。
                         for i in (0..xc.len()).rev() {

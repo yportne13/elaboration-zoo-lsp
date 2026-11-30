@@ -181,12 +181,14 @@ pub(crate) fn lvl2ix(level: u32, l: u32) -> u32 {
         .checked_sub(l)
         .and_then(|v| v.checked_sub(1))
         .unwrap_or_else(|| {
-            panic!(
-                "lvl2ix: level {} is out of scope for a context of level {} — a dangling \
-                 elaboration-time variable leaked into a quote (see \
-                 docs/l13-typeclass-instance-nat-param-bug.md)",
-                l, level
-            )
+            // 与参考版同步改成**类型化 payload**（2026-11-27 R24）：裸 panic 在
+            // LSP 边界的 catch_unwind 里走 resume_unwind，会把用户会话打掉
+            // （known-diff #19 实测可达）。两边同族 payload 也让
+            // l13_fast_parity 的「panic 文案比对」继续成立（两版都是同一变体）。
+            std::panic::panic_any(crate::L13_namespace::eval_budget::DanglingLevel {
+                ctx: level,
+                lvl: l,
+            })
         })
 }
 #[inline]

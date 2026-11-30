@@ -1,7 +1,8 @@
 # 继承门禁白名单（L08_product_type ← L07_sum_type）
 # 每行：文件<TAB>条目<TAB>结论<TAB>理由
 # 结论取值：FEATURE(本章新特性) / RENAME(章名重命名) / PATH(路径改名) /
-#           FROZEN(孪生封印) / REPLACED(本章主动替换) / MOTION(合并移位)
+#           FROZEN(孪生封印) / REPLACED(本章主动替换/本层无该机制) / MOTION(合并移位) /
+#           MORPHOSIS(同名不同形/换文件) / ARCH-DIVERGED(载体分叉或产品路径孪生真缺口)
 # 由 tools/gen_allow.py 从账本生成；条目消失或变 identical 时本行必须删除。
 bump_spine_iter/struct_eq.rs	seq_run	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填
 bump_spine_iter/rename.rs	rename_iter	FROZEN	孪生引擎已封印（feature 默认关、parity 编空、lib 零引用），只登记不回填

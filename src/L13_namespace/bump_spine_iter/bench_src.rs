@@ -107,6 +107,22 @@ pub(crate) fn strchain_src(k: u32) -> String {
     s
 }
 
+/// globals 2^(k+1)（L06 特色负载，L12 → L13 复制前移 2026-11-27）：每层
+/// `change_mutable "k" (s => string_concat s "x")`——mutable_map 读写 +
+/// 函数实参的 β 应用 + 重入 prim 触发；末值 = Type 0（nf 节点数 = 1）。
+///
+/// 逐行继承 L12 的 `bump_spine_iter/bench_src.rs::globals_src`：负载形态与本层
+/// 无关（`create_global`/`change_mutable` 两个 builtin 在 L13 同样注册）。本轮
+/// 一并把它接进 `pub(crate) use` 面，让 `l06l13mem` 的 "global" 行重新可用。
+pub(crate) fn globals_src(k: u32) -> String {
+    let n = 1u64 << (k + 1);
+    let mut s = String::from("def g0 : Type 0 = create_global \"k\" \"x\"\n");
+    for i in 1..n {
+        s += &format!("def g{i} : Type 0 = change_mutable \"k\" (s => string_concat s \"x\")\n");
+    }
+    s
+}
+
 /// match 2^(k+1)：每层一个**自递归**的依赖 match def——global 占位/覆盖
 /// + check_pm 精化 + 运行时首匹配 + 卡住 match 在 check 期与 quote 期
 /// （分支体中性重求值）的协同。

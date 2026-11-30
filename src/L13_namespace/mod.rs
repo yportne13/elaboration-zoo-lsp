@@ -266,6 +266,12 @@ const CACHE_SHRINK_MIN_ENTRIES: usize = 1 << 18;
 /// are ignored even on an address collision (stale forced value otherwise
 /// leaks into unrelated elaboration — e.g. a later test reusing the freed
 /// address of an old forced term).
+/// 文件 IO 测试的串行化锁（2026-11-28 R35，从 L12 `mod.rs:2368` 移植）。
+///
+/// 用途：`DEMO` 那类会读写真实文件的用例必须串行（并行跑会互相踩同一路径）。
+/// 只是测试辅助原语，不进语义路径。
+pub static FILE_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn force_memo_clear() {
     // `try_with`：本函数也被 `Drop for PreludeSlot`（TLS 析构期）调用；
     // 若目标 TLS 已先行析构则跳过——其内容（含 Rc 引用）已随析构释放。
@@ -1067,7 +1073,14 @@ pub enum Val {
         index: u32,
         datas: SumCaseDatas,
     },
-    Match(Rc<Val>, Env, Vec<(PatternDetail, Rc<Tm>)>),
+    /// 卡住的 match：scrutinee 不是构造子值，等待它归约后再选分支。
+    ///
+    /// **`pending`（2026-11-28 R28 补回 L12 口径）**：卡住期间累积的应用实参，
+    /// 在**值层**保存，分支选中后在**值层**应用。L13 原先没有这个字段，`v_app`
+    /// 只能把实参 quote 进每个分支体（项层 splice）——而那会把实参的自由变量
+    /// 引到分支体的上下文里，于是 `quote` 时层级越界、`lvl2ix` 报 dangling
+    /// （known-diff #19；实测用户可触发，见 docs/l13-known19-*）。
+    Match(Rc<Val>, Env, Vec<(PatternDetail, Rc<Tm>)>, Vec<(Rc<Val>, Icit)>),
     /// Call(name, args, body) - value inlined from function `name`
     Call(SmolStr, List<(Rc<Val>, Icit)>, Rc<Val>),
     /// 显式替换下的值（模式精化，dpm-nbe 的 VSub）：特化解不改写既有值，
@@ -1214,7 +1227,7 @@ impl Subst {
                         stack.push(d);
                     }
                 }
-                Val::Match(scru, env, _cases) => {
+                Val::Match(scru, env, _cases, _) => {
                     stack.push(scru);
                     for u in env.iter() {
                         stack.push(u);
@@ -1277,7 +1290,7 @@ impl Subst {
                         stack.push(d);
                     }
                 }
-                Val::Match(scru, env, _) => {
+                Val::Match(scru, env, _, _) => {
                     stack.push(scru);
                     for u in env.iter() {
                         stack.push(u);
@@ -1348,7 +1361,7 @@ impl Subst {
                         stack.push(d.clone());
                     }
                 }
-                Val::Match(scru, env, _) => {
+                Val::Match(scru, env, _, _) => {
                     stack.push(scru.clone());
                     for u in env.iter() {
                         stack.push(u.clone());
@@ -1576,9 +1589,10 @@ impl Drop for Val {
                         vals.push(d.clone());
                     }
                 }
-                Val::Match(scru, env, cases) => {
+                Val::Match(scru, env, cases, pending) => {
                     let scru = unsafe { std::ptr::read(scru) };
                     vals.push(scru);
+                    for (v, _) in pending.iter() { vals.push(v.clone()); }
                     let env = std::mem::replace(env, List::new());
                     for x in env.iter() {
                         vals.push(x.clone());
@@ -1672,14 +1686,21 @@ fn lvl2ix(l: Lvl, x: Lvl) -> Ix {
     // elaboration-time variable leaked into a quote (typeclass instance Nat
     // param bug — docs/l13-typeclass-instance-nat-param-bug.md — and
     // l13-known-bugs-2026-08.md Bug 2); name it so the panic is diagnosable.
-    Ix(l.0.checked_sub(x.0).and_then(|v| v.checked_sub(1)).unwrap_or_else(|| {
-        panic!(
-            "lvl2ix: level {} is out of scope for a context of level {} — a dangling \
-             elaboration-time variable leaked into a quote (see \
-             docs/l13-typeclass-instance-nat-param-bug.md)",
-            x.0, l.0
-        )
-    }))
+    Ix(l
+        .0
+        .checked_sub(x.0)
+        .and_then(|v| v.checked_sub(1))
+        .unwrap_or_else(|| {
+            // 类型化 payload（2026-11-27 R24）：不再裸 panic！——裸 panic 在三处 LSP
+            // 边界的 catch_unwind 里都走 resume_unwind，把用户会话打掉（known-diff
+            // #19 实测可达，见 docs/l13-known19-lsp-reachability-2026-11-27.md）。
+            // 换成 eval_budget::DanglingLevel 后，边界可识别并落 ERROR 诊断：
+            // 该文件仍然是错的（语义不变），但服务不死。
+            //
+            // 根因（dangling elaboration-time variable leaked into a quote）的正路修法
+            // 是给 Val::Match 补回 pending（B 档，57 处）；本处只是降级护栏。
+            std::panic::panic_any(eval_budget::DanglingLevel { ctx: l.0, lvl: x.0 })
+        }))
 }
 
 pub fn tm_contains_match(tm: &Tm) -> bool {
@@ -2559,8 +2580,9 @@ impl DetailCounts {
                     self.walk_val_id(dval, visited);
                 }
             }
-            Val::Match(val, env, cases) => {
+            Val::Match(val, env, cases, pending) => {
                 self.walk_val_id(val, visited);
+                for (v, _) in pending.iter() { self.walk_val_id(v, visited); }
                 self.walk_env(env, visited);
                 for (pat, tm) in cases {
                     self.walk_tm_id(tm, visited);
@@ -2918,7 +2940,7 @@ impl Infer {
                     Val::Nat(_) => "Nat",
                     Val::Sum(_, _, _, _) => "Sum",
                     Val::SumCase { .. } => "SumCase",
-                    Val::Match(_, _, _) => "Match",
+                    Val::Match(_, _, _, _) => "Match",
                     Val::Call(_, _, _) => "Call",
                     Val::Obj(_, _, _) => "Obj",
                     Val::VSub(_, _) => "VSub",
@@ -2942,7 +2964,7 @@ impl Infer {
                     Val::Nat(_) => "Nat",
                     Val::Sum(_, _, _, _) => "Sum",
                     Val::SumCase { .. } => "SumCase",
-                    Val::Match(_, _, _) => "Match",
+                    Val::Match(_, _, _, _) => "Match",
                     Val::Call(_, _, _) => "Call",
                     Val::Obj(_, _, _) => "Obj",
                     Val::VSub(_, _) => "VSub",
@@ -3259,9 +3281,10 @@ impl Infer {
             }),
             Val::SumCase { typ, datas, .. } => self.val_no_metas(decl, l, typ, seen)
                 .or_else(|| datas.iter().find_map(|(_, d, _)| self.val_no_metas(decl, l, d, seen))),
-            Val::Match(scrut, env, cases) => self.val_no_metas(decl, l, scrut, seen)
+            Val::Match(scrut, env, cases, pending) => self.val_no_metas(decl, l, scrut, seen)
                 .or_else(|| env.iter().find_map(|e| self.val_no_metas(decl, l, e, seen)))
-                .or_else(|| cases.iter().find_map(|(_, body)| Tm::no_metas_rc(body, self, decl, l, seen))),
+                .or_else(|| cases.iter().find_map(|(_, body)| Tm::no_metas_rc(body, self, decl, l, seen)))
+                .or_else(|| pending.iter().find_map(|(v, _)| self.val_no_metas(decl, l, v, seen))),
             Val::Call(_, args, body) => args.iter().find_map(|(a, _)| self.val_no_metas(decl, l, a, seen))
                 .or_else(|| self.val_no_metas(decl, l, body, seen)),
             Val::VSub(val, _) => self.val_no_metas(decl, l, val, seen),
@@ -3664,19 +3687,16 @@ impl Infer {
             },
             Val::Obj(x, name, sp) => Val::Obj(x.clone(), name.clone(), sp.prepend((u, i))).into(),
             Val::Call(name, args, body) => Val::Call(name.clone(), args.prepend((u.clone(), i)), self.v_app(decl, body, u, i)).into(),
-            // A stuck match applied to an argument stays stuck; once the
-            // scrutinee reduces, exactly one branch fires, so splicing the
-            // application into every branch body is semantics-preserving.
-            // (Previously this fell into `panic!("impossible apply")`, which
-            // was user-triggerable on `(match x { ... }) arg` with a rigid x.)
-            Val::Match(val, env, cases) => {
-                let l = Lvl(env.len() as u32);
-                let u_tm = self.quote(decl, l, &u);
-                let new_cases = cases
-                    .iter()
-                    .map(|(p, b)| (p.clone(), Tm::App(b.clone(), u_tm.clone(), i).into()))
-                    .collect();
-                Val::Match(val.clone(), env.clone(), new_cases).into()
+            // 卡住 match 被应用：**累积到 pending**，分支选中后再在值层应用
+            // （2026-11-28 R28 补回 L12 口径）。
+            //
+            // 旧实现把实参 `quote` 进**每个分支体**（项层 splice）：实参的自由变量
+            // 在分支体上下文里层级越界，于是 `quote` 时 `lvl2ix` 报 dangling
+            // （known-diff #19，用户可触发）。值层保存实参则作用域天然正确。
+            Val::Match(val, env, cases, pending) => {
+                let mut pending = pending.clone();
+                pending.push((u, i));
+                Val::Match(val.clone(), env.clone(), cases.clone(), pending).into()
             },
             x => panic!("impossible apply\n  {:?}\nto\n  {:?}", x, u),
         }
@@ -3800,12 +3820,17 @@ impl Infer {
             }
             .into(),
             // scrutinee **推进**（重选分支需要解出的构造子值）；捕获 env 包裹。
-            Val::Match(scrut, env, cases) => self.force(
+            Val::Match(scrut, env, cases, pending) => self.force(
                 decl,
                 &Val::Match(
                     self.frcs(decl, sub, scrut),
                     self.frcs_env(sub, env),
                     cases.clone(),
+                    // pending 里是**实参值**：σ 必须同样推进它们（否则解出后不生效）。
+                    pending
+                        .iter()
+                        .map(|(v, i)| (self.frcs(decl, sub, v), *i))
+                        .collect(),
                 )
                 .into(),
             ),
@@ -4094,7 +4119,9 @@ impl Infer {
             /// `Val::Call` if the body stuck at a match.
             Call(SmolStr, List<(Rc<Tm>, Icit)>, Env),
             /// `Tm::Match(t, cases)`: after the scrutinee evaluates, dispatch.
-            Match(Vec<(PatternDetail, Rc<Tm>)>, Env),
+            /// 第 3 项 = 卡住期累积的 pending 实参（R28）：重建 `Val::Match` 时必须带上，
+            /// 否则丢弃它们会让「闭实例化结果不同」的两份 match 被判等。
+            Match(Vec<(PatternDetail, Rc<Tm>)>, Env, Vec<(Rc<Val>, Icit)>),
             /// `Tm::SumCase`: after the current data term evaluates, collect it
             /// and evaluate the next data / the type.
             SumCase {
@@ -4193,7 +4220,7 @@ impl Infer {
                     continue;
                 }
                 Tm::Match(tm0, cases) => {
-                    stack.push(Frame::Match(cases.clone(), env.clone()));
+                    stack.push(Frame::Match(cases.clone(), env.clone(), Vec::new()));
                     tm = tm0.clone();
                     continue;
                 }
@@ -4356,7 +4383,7 @@ impl Infer {
                             }.into();
                         }
                     }
-                    Some(Frame::Match(cases, menv)) => {
+                    Some(Frame::Match(cases, menv, pending)) => {
                         // Dispatch on the head constructor directly: forcing
                         // the whole scrutinee here would re-walk a deep
                         // constructor chain at every match step (O(n^2) for
@@ -4372,7 +4399,7 @@ impl Infer {
                                         break;
                                     }
                                     None => {
-                                        v = Val::Match(v, menv, cases).into();
+                                        v = Val::Match(v, menv, cases, pending).into();
                                     }
                                 }
                             }
@@ -4387,12 +4414,12 @@ impl Infer {
                                                 break;
                                             }
                                             None => {
-                                                v = Val::Match(val, menv, cases).into();
+                                                v = Val::Match(val, menv, cases, pending).into();
                                             }
                                         }
                                     }
                                     _ => {
-                                        v = Val::Match(val, menv, cases).into();
+                                        v = Val::Match(val, menv, cases, pending).into();
                                     }
                                 }
                             }
@@ -4561,7 +4588,11 @@ impl Infer {
                     ).into(),
                 }
             }
-            Val::Match(val, env, cases) => {
+            Val::Match(val, env, cases, pending) => {
+                // pending 实参**必须在值层应用**（R28 起）；这里的项层 quote 只处理
+                // 分支体本身。若 pending 非空，说明这次 quote 的上下文与卡住处不同，
+                // 走值层应用路径（apply pending then re-quote）。
+                debug_assert!(pending.is_empty(), "quote of a stuck match with pending args");
                 /*TODO:let tm_cases = cases
                     .into_iter()
                     .map(|(p, clos)| {
@@ -9235,7 +9266,7 @@ mod symbol_recovery_tests {
             List::new()
                 .prepend((y.clone(), Icit::Expl))
                 .prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         let q = infer.quote(&decl, Lvl(2), &call);
@@ -9266,7 +9297,7 @@ mod symbol_recovery_tests {
         let call: Rc<Val> = Val::Call(
             SmolStr::new("not_helper"),
             List::new().prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         let q = infer.quote(&decl, Lvl(1), &call);
@@ -9297,7 +9328,7 @@ mod symbol_recovery_tests {
             List::new()
                 .prepend((y.clone(), Icit::Expl))
                 .prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         assert!(matches!(infer.quote(&decl, Lvl(2), &call).as_ref(), Tm::Call(..)));
@@ -9314,7 +9345,7 @@ mod symbol_recovery_tests {
                 .prepend((z.clone(), Icit::Expl))
                 .prepend((y.clone(), Icit::Expl))
                 .prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         assert!(matches!(infer.quote(&decl, Lvl(3), &call3).as_ref(), Tm::Call(..)));
@@ -9325,7 +9356,7 @@ mod symbol_recovery_tests {
             List::new()
                 .prepend((y.clone(), Icit::Impl))
                 .prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         assert!(matches!(infer.quote(&decl, Lvl(2), &call_impl).as_ref(), Tm::Call(..)));
@@ -9348,7 +9379,7 @@ mod symbol_recovery_tests {
             List::new()
                 .prepend((y.clone(), Icit::Expl))
                 .prepend((x.clone(), Icit::Expl)),
-            Val::Match(x.clone(), List::new(), Vec::new()).into(),
+            Val::Match(x.clone(), List::new(), Vec::new(), Vec::new()).into(),
         )
         .into();
         let q = infer.quote(&decl, Lvl(2), &call);

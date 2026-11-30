@@ -77,12 +77,14 @@
 #   already broke a round-1 helper once. Keep every byte of this file ASCII.
 #   Logs are UTF-8 and are read with -Encoding UTF8 for the same reason.
 #
-# KNOWN RED UNDER -Full (2026-11-24)
-#   `-Full` (no L13 skip) has exactly ONE failing case today:
+# -Full PARITY IS NOW GREEN (2026-11-27)
+#   Until R21 the only `-Full` failure was
 #     bump_spine_iter::observe::observation_tests::prelude_full_observation_tables_match_reference
-#   It is a real ref<->twin divergence that the seal hid: reference renders the
-#   prelude binder as `(n: Nat) -> Nat`, the twin as `(n': Nat) -> Nat`. Registered in
-#   docs/l07-l13-known-diff.md (#16). The default (skipping) parity run is green.
+#   (reference `(n: Nat) -> Nat` vs twin `(n': Nat) -> Nat`, docs/l07-l13-known-diff.md #16).
+#   Fixed by making the twin render `typ_pretty` unconditionally, same as the
+#   reference's `vtyp_pretty`. Full parity: 641/641. Measured cost of that change
+#   on `l13bench --workload prelude-core`: none above run-to-run noise.
+#   The default (skipping) parity run stays green as before.
 #
 # NOTE ON ExitCode (why this file does not use Start-Process)
 #   A PowerShell 5.1 `Start-Process -PassThru` object with redirected streams
