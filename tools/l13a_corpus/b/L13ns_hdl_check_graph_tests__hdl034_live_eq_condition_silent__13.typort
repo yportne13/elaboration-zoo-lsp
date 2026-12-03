@@ -1,0 +1,15 @@
+
+module deadOk {
+    input sel = UInt[2]
+    input a = UInt[4]
+    input b = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    when (sel == 0) {
+        s := a
+    } otherwise {
+        s := b
+    }
+    q := s
+}
+println(moduleTreeVL(deadOk.create.tree))

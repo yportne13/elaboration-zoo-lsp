@@ -1,0 +1,9 @@
+{}
+module crossCmp {{
+    input fire = Bool
+    output bad = Bool
+    let st = FsmState.craft
+    when fire {{ st := FsmState.IDLE }}
+    bad := st === Cmd.NOP
+}}
+println(moduleTreeVL(crossCmp.create.tree))

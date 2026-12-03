@@ -1,0 +1,25 @@
+
+def b1: Boolean = match not_not_neg true { case refl(a) => a }
+def b2: Boolean = match not_not_neg false { case refl(a) => a }
+def b3: Boolean = match eq_self_true true { case refl(a) => a }
+def b4: Boolean = match nat_eq_refl 4 { case refl(a) => a }
+def b5: Boolean = match nat_lte_refl 4 { case refl(a) => a }
+def b6: Boolean = match nat_lt_irrefl 4 { case refl(a) => a }
+def b7: Boolean = match nat_lte_succ 4 { case refl(a) => a }
+def b8: Boolean = match nat_lt_succ 4 { case refl(a) => a }
+println (bool_to_nat b1)
+println (bool_to_nat b2)
+println (bool_to_nat b3)
+println (bool_to_nat b4)
+println (bool_to_nat b5)
+println (bool_to_nat b6)
+println (bool_to_nat b7)
+println (bool_to_nat b8)
+println (bool_to_nat (nat_eq 3 3))
+println (bool_to_nat (nat_lt 3 4))
+println (bool_to_nat (nat_lte 4 3))
+println (bool_to_nat (false < true))
+println (bool_to_nat (true < false))
+println (bool_to_nat (false <= false))
+println (bool_to_nat (true >= true))
+println (bool_to_nat (true > false))

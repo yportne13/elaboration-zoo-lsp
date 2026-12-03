@@ -1,0 +1,17 @@
+
+module passthru
+    input pin = Bool
+    output pout = Bool
+{
+    pout := !pin
+}
+module crossLoop {
+    input en = Bool
+    let x = Bool
+    let y = Bool
+    let u = passthru.create
+    u.pin := x
+    y := u.pout
+    x := y && en
+}
+println(moduleTreeVL(crossLoop.create.tree))

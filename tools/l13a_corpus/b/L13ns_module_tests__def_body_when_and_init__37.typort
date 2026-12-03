@@ -1,0 +1,15 @@
+
+def gated(a: Bool, d: UInt[8]): UInt[8] = {
+    reg q = UInt[8] init 7
+    when a {
+        q := d
+    }
+    q
+}
+module top {
+    input en = Bool
+    input din = UInt[8]
+    output o = UInt[8]
+    o := gated(en, din)
+}
+println(moduleTreeVL(top.create.tree))

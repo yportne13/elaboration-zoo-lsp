@@ -1,0 +1,11 @@
+
+module m(input [1:0] a, output reg [7:0] y);
+    always @(*) begin
+        case (a)
+            2'b00: y = 8'h01;
+            2'b01: y = 8'h02;
+            default: y = 8'hFF;
+        endcase
+    end
+endmodule
+println (moduleTreeVL(m.create.tree))

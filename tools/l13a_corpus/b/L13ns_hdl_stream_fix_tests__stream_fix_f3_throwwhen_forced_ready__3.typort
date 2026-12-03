@@ -1,0 +1,14 @@
+
+module f3ThrowWhen {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = UInt[8]
+    input drop = Bool
+    input dn_ready = Bool
+    let si = Stream.mk(in_valid, in_ready, in_data)
+    let sd = streamThrowWhenUInt(si, drop)
+    output outValid = Bool
+    outValid := sd.valid
+    sd.ready := dn_ready
+}
+println(moduleTreeVL(f3ThrowWhen.create.tree))

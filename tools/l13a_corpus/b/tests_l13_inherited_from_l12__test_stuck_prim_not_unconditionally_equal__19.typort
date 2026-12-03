@@ -1,0 +1,9 @@
+
+enum Eq[A : Type 0](x : A, y : A) {
+    refl(x : A) -> Eq[A] x x
+}
+
+def bad(x: String, y: String, z: String): Eq[String] (string_concat x y) (string_concat x z) =
+    refl [String] (string_concat x y)
+
+println bad

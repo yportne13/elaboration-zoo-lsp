@@ -1,0 +1,9 @@
+
+module Test {
+    let a = UInt[8]
+    let b = UInt[8]
+    let out = UInt[8]
+    let _a = Area(_u => out := a + b)
+}
+
+println(moduleTreeVL(Test.create.tree))

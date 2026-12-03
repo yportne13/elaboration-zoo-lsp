@@ -1,0 +1,34 @@
+
+#[derive(Bundle)]
+struct InnerBus {
+    value: UInt[8]
+    strobe: Bool
+}
+
+#[derive(Bundle)]
+struct MyBus {
+    inner: InnerBus
+    ready: Bool
+}
+
+impl IMasterSlave for InnerBus {
+    def asMaster: InnerBus =
+        let _ = out(this.value);
+        let _ = out(this.strobe);
+        this
+}
+
+impl IMasterSlave for MyBus {
+    def asMaster: MyBus =
+        let _ = out(this.inner);
+        let _ = in(this.ready);
+        this
+}
+
+module Test {
+    let master = MyBus.create.asMaster
+    let slave  = MyBus.create.asSlave
+    master <> slave
+}
+
+println(moduleTreeVL(Test.create.tree))

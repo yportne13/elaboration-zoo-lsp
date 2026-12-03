@@ -1,0 +1,16 @@
+
+module fsmNextView {
+    input go = Bool
+    output led = Bool
+    output busy = Bool
+    let ctrl = fsmNew[1](2)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    whenIsActive(sIdle) {
+        when go { sRun.goto() }
+    }
+    sRun.noExitCheck()
+    whenIsNext(sIdle) { led := true }
+    busy := ctrl.isState(1)
+}
+println(moduleTreeVL(fsmNextView.create.tree))

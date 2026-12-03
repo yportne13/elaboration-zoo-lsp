@@ -1,0 +1,8 @@
+
+module Test {
+    let a = UInt[8]
+    let bit = Bool
+    bit := a[7]
+}
+
+println(moduleTreeVL(Test.create.tree))

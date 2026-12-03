@@ -1,0 +1,7 @@
+
+module paramMod[w: Nat] {
+    input a = UInt[w]
+    output result = UInt[w + 1]
+    result := a +^ a
+}
+println (moduleTreeVL(paramMod.create[4].tree))

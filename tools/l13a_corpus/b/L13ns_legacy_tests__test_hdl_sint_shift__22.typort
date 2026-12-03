@@ -1,0 +1,8 @@
+
+module Test {
+    let a = SInt[8]
+    let shl = SInt[8]
+    let shr = SInt[8]
+    shl := a << 2
+    shr := a >> 2
+}

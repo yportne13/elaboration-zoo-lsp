@@ -1,0 +1,11 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+struct Point {
+    x: Nat
+}
+
+def bad(p: Point) = p.zzz

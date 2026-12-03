@@ -1,0 +1,12 @@
+
+module twoWhens {
+    let x = UInt[8]
+    let y = UInt[8]
+    let a = UInt[8]
+    let b = UInt[8]
+    let c1 = Bool
+    let c2 = Bool
+    when c1 { x := a }
+    when c2 { y := b }
+}
+println(moduleTreeVL(twoWhens.create.tree))

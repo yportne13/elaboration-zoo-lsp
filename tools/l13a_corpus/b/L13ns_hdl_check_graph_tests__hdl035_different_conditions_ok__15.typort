@@ -1,0 +1,17 @@
+
+module shadowOk {
+    input e1 = Bool
+    input e2 = Bool
+    input a = UInt[4]
+    input b = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    when e1 {
+        s := a
+    }
+    when e2 {
+        s := b
+    }
+    q := s
+}
+println(moduleTreeVL(shadowOk.create.tree))

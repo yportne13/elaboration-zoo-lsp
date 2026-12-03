@@ -1,0 +1,9 @@
+
+def ne: NonEmpty[Nat] = new NonEmpty(1, lcons(2, lcons(3, lnil)))
+def el: List[Nat] = lnil
+println (ne.foldr (x => acc => x + (acc * 10)) 0)
+println (ne.foldl 0 (acc => x => (acc * 10) + x))
+println (ne.find (x => nat_eq x 2)).show
+println (ne.find (x => nat_eq x 9)).is_none.show
+println (nonempty_from_list ne.to_list).is_some.show
+println (nonempty_from_list el).is_none.show

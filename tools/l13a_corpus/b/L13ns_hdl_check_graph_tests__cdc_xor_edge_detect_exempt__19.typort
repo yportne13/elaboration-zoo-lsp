@@ -1,0 +1,17 @@
+
+def cdA: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+def cdB: ClockDomain = ClockDomain.mk "clkB" "rstB" Async RisingEdge ActiveHigh
+module xorExempt[cdA] {
+    input pulse = Bool
+    output pulseOut = Bool
+    let toggle = newBoolRegCdNamed("toggle", cdA)
+    let sync1 = newBoolRegCdNamed("sync1", cdB)
+    let sync2 = newBoolRegCdNamed("sync2", cdB)
+    when pulse {
+        let _ = createSignalExpr("", regAssignCd(toggle.zz_expr, unary("!", toggle.zz_expr), cdA))
+    }
+    let _ = createSignalExpr("", regAssignCd(sync1.zz_expr, toggle.zz_expr, cdB))
+    let _ = createSignalExpr("", regAssignCd(sync2.zz_expr, sync1.zz_expr, cdB))
+    pulseOut := Bool.mk(None, binary(sync1.zz_expr, "^", sync2.zz_expr))
+}
+println(moduleTreeVL(xorExempt.create[cdA].tree))

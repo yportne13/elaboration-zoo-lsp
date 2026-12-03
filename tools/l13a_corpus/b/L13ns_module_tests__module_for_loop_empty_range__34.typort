@@ -1,0 +1,9 @@
+
+module forEmpty {
+    let a = UInt[8]
+    for i in 2 until 2 {
+        let x = UInt[8]
+        x := a
+    }
+}
+println(moduleTreeVL(forEmpty.create.tree))

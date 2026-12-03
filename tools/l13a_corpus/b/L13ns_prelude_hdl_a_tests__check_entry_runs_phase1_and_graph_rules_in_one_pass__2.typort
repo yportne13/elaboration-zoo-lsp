@@ -1,0 +1,11 @@
+
+module liveEntry {
+    input sel = UInt[2]
+    input a = UInt[4]
+    output q = UInt[4]
+    output r = UInt[4]
+    when (sel == 0) {
+        r := a
+    }
+}
+println(moduleTreeVL(liveEntry.create.tree))

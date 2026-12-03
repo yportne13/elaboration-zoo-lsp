@@ -1,0 +1,8 @@
+
+module tAdd8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    output s = UInt[8]
+    s := a + b
+}
+println (moduleTreeVL(tAdd8.create.tree))

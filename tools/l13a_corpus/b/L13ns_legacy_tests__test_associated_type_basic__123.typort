@@ -1,0 +1,19 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait Simple {
+    type Item
+    def get: Item
+}
+
+impl Simple for Bool {
+    type Item = Bool
+    def get: Bool = true
+}
+
+println (true.get)

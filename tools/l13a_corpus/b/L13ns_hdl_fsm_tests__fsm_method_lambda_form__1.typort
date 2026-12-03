@@ -1,0 +1,12 @@
+
+module fsmMethodForm {
+    input go = Bool
+    output st = UInt[2]
+    let ctrl = fsmNew[2](2)
+    let sA = ctrl.state(0)
+    let sB = ctrl.state(1)
+    sA.whenIsActive(u => when go { sB.goto() })
+    sB.whenIsActive({ u => when go { sA.goto() } })
+    st := ctrl.stateReg
+}
+println(moduleTreeVL(fsmMethodForm.create.tree))

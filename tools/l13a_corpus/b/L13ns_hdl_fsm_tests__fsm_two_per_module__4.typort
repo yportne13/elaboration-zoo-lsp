@@ -1,0 +1,28 @@
+
+module fsmTwo {
+    input a = Bool
+    input b = Bool
+    output sa = UInt[1]
+    output sb = UInt[1]
+    let ctrlA = fsmNew[1](2)
+    let ctrlB = fsmNew[1](2)
+    let aIdle = ctrlA.state(0)
+    let aRun = ctrlA.state(1)
+    let bIdle = ctrlB.state(0)
+    let bRun = ctrlB.state(1)
+    whenIsActive(aIdle) {
+        when a { aRun.goto() }
+    }
+    whenIsActive(aRun) {
+        when a { aIdle.goto() }
+    }
+    whenIsActive(bIdle) {
+        when b { bRun.goto() }
+    }
+    whenIsActive(bRun) {
+        when b { bIdle.goto() }
+    }
+    sa := ctrlA.stateReg
+    sb := ctrlB.stateReg
+}
+println(moduleTreeVL(fsmTwo.create.tree))

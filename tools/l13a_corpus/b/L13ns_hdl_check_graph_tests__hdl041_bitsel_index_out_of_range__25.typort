@@ -1,0 +1,7 @@
+
+module bitselOob {
+    input a = UInt[8]
+    output z = Bool
+    z := a[8]
+}
+println(moduleTreeVL(bitselOob.create.tree))

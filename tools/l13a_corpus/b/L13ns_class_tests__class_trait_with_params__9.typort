@@ -1,0 +1,11 @@
+
+trait WithVal[n: Nat] {
+    def val: Nat
+}
+class C impl WithVal[3] {
+    let zz: Nat = 7
+    def val: Nat = this.zz
+}
+def getVal[n: Nat, C2](x: C2): Nat where C2: WithVal[n] = _withval_C2.val x
+println (getVal[3] (C.create))
+println (C.create.val)

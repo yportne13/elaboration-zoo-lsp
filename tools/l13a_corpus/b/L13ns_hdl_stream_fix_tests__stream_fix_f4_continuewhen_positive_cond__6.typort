@@ -1,0 +1,14 @@
+
+module f4ContinueWhen {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = UInt[8]
+    input go = Bool
+    input dn_ready = Bool
+    let si = Stream.mk(in_valid, in_ready, in_data)
+    let sc = streamContinueWhenUInt(si, go)
+    output outValid = Bool
+    outValid := sc.valid
+    sc.ready := dn_ready
+}
+println(moduleTreeVL(f4ContinueWhen.create.tree))

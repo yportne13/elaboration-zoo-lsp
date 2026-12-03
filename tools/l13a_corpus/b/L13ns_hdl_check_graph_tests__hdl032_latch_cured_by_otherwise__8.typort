@@ -1,0 +1,15 @@
+
+module latchOk {
+    input en = Bool
+    input d = UInt[8]
+    input d2 = UInt[8]
+    output q = UInt[8]
+    let l = UInt[8]
+    when en {
+        l := d
+    } otherwise {
+        l := d2
+    }
+    q := l
+}
+println(moduleTreeVL(latchOk.create.tree))

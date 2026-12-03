@@ -1,0 +1,22 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl(a: A) -> Eq a a
+}
+
+def g(x: Nat): Nat =
+    match x {
+        case zero => zero
+        case succ(n) => zero
+    }
+
+def f(x: Nat, y: Nat, e: Eq[Nat] (g x) (g y)): Nat =
+    match e {
+        case refl(a) => a
+    }
+
+println "done"

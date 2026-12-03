@@ -1,0 +1,10 @@
+
+module Test {
+    let rawin = newUIntNamed("data_in", 8)
+    let rawout = newUIntNamed("data_out", 8)
+    let pin = in_u(rawin)
+    let pout = out_u(rawout)
+    pout := pin
+}
+
+println(moduleTreeVL(Test.create.tree))

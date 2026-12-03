@@ -1,0 +1,8 @@
+
+class Point {
+    let x: Nat = 2
+    def double: Nat = this.x * 2
+}
+def p = Point.create
+println (p.x)
+println (p.double)

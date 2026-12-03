@@ -1,0 +1,3 @@
+
+enum Fine [A : Type 0] { mk(x: A) }
+def use : Type 0 = Fine[Nat]

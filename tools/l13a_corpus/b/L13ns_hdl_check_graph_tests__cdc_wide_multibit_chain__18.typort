@@ -1,0 +1,14 @@
+
+def cdA: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+def cdB: ClockDomain = ClockDomain.mk "clkB" "rstB" Async RisingEdge ActiveHigh
+module cdcWide[cdA] {
+    output q = UInt[8]
+    let src = newUIntRegInitCdNamed("src", 8, 0, cdA)
+    let _ = createSignalExpr("", regAssignCd(src.zz_expr, literal(0), cdA))
+    let r1 = newUIntRegCdNamed("w_sync2", 8, cdB)
+    let _ = createSignalExpr("", regAssignCd(r1.zz_expr, src.zz_expr, cdB))
+    let r2 = newUIntRegCdNamed("w_sync1", 8, cdB)
+    let _ = createSignalExpr("", regAssignCd(r2.zz_expr, r1.zz_expr, cdB))
+    q := r2
+}
+println(moduleTreeVL(cdcWide.create[cdA].tree))

@@ -1,0 +1,7 @@
+
+#[derive(Show)]
+class Point {
+    let x: Nat = 1
+    let y: Nat = 2
+}
+println (Point.create.show)

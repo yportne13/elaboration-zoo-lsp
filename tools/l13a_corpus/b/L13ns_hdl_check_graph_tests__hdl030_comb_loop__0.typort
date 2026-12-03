@@ -1,0 +1,13 @@
+
+module combLoop {
+    input en = Bool
+    output ao = Bool
+    output bo = Bool
+    let a = Bool
+    let b = Bool
+    a := b && en
+    b := !a
+    ao := a
+    bo := b
+}
+println(moduleTreeVL(combLoop.create.tree))

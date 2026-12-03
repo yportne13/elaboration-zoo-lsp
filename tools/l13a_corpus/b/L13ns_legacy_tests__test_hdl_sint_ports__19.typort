@@ -1,0 +1,11 @@
+
+module Test {
+    input a = SInt[8]
+    input b = SInt[8]
+    output c = SInt[8]
+    let sum = SInt[8]
+    sum := a + b
+    c := sum
+}
+
+println(moduleTreeVL(Test.create.tree))

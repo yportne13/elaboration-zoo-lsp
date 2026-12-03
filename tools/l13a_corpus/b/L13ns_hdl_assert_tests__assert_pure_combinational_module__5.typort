@@ -1,0 +1,8 @@
+
+module aComb {
+    input a = Bool
+    output y = Bool
+    y := a
+    assert(a, "a asserted")
+}
+println(moduleTreeVL(aComb.create.tree))

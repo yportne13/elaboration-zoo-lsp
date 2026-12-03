@@ -1,0 +1,19 @@
+
+module f5FlowMux {
+    input av = Bool
+    input ad = UInt[8]
+    input bv = Bool
+    input bd = UInt[8]
+    input cv = Bool
+    input cdd = UInt[8]
+    input sel = UInt[2]
+    output mValid = Bool
+    output mData = UInt[8]
+    let fa = Flow.mk(ad, av)
+    let fb = Flow.mk(bd, bv)
+    let fc = Flow.mk(cdd, cv)
+    let m = flowMuxUInt(sel, cons(fa, cons(fb, cons(fc, nil))))
+    mValid := m.valid
+    mData := m.payload
+}
+println(moduleTreeVL(f5FlowMux.create.tree))

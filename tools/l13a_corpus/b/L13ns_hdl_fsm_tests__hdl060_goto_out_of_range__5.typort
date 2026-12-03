@@ -1,0 +1,11 @@
+
+module fsmHdl060 {
+    input fire = Bool
+    let ctrl = fsmNew[2](4)
+    let sIdle = ctrl.state(0)
+    let sBad = ctrl.state(4)
+    whenIsActive(sIdle) {
+        when fire { sBad.goto() }
+    }
+}
+println(moduleTreeVL(fsmHdl060.create.tree))

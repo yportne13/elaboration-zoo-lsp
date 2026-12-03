@@ -1,0 +1,9 @@
+
+module Test {
+    let a = UInt[8]
+    let b = UInt[4]
+    b := 5
+    a.slice[3, 0] := b
+}
+
+println(moduleTreeVL(Test.create.tree))

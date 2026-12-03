@@ -1,0 +1,6 @@
+
+def are(a: Nat, b: Nat, c: Nat, h: Eq a b): Eq (a + c) (b + c) =
+    match c {
+        case zero => h
+        case succ(k) => cong_succ(are(a, b, k, h))
+    }

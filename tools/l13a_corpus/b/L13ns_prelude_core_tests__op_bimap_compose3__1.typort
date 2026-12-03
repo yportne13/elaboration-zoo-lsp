@@ -1,0 +1,8 @@
+
+def p0: Product[Nat, Nat] = new Product(3, 4)
+def p1: Product[Nat, Boolean] = p0.bimap (x => x + 1) (y => y === 3)
+println p1.fst
+println (bool_to_nat p1.snd)
+def p2: Product[Nat, Boolean] = p0.bimap (x => x + 1) (y => y === 4)
+println (bool_to_nat p2.snd)
+println (compose3 (x => x + 1) (x => x * 2) (x => x + 3) 1)

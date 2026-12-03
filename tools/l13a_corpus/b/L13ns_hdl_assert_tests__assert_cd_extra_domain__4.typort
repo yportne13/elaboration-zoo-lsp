@@ -1,0 +1,8 @@
+
+module aCounterCd {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    assertCd(count < 100, "cd2 overflow", ClockDomain.mk "clk2" "reset2" Async RisingEdge ActiveHigh)
+}
+println(moduleTreeVL(aCounterCd.create.tree))

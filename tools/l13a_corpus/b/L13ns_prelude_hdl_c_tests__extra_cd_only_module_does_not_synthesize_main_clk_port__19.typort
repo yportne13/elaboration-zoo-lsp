@@ -1,0 +1,12 @@
+
+def pCdA: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+def pCdB: ClockDomain = ClockDomain.mk "clkB" "rstB" Async RisingEdge ActiveHigh
+module onlyExtra[pCdA] {
+    input d = UInt[4]
+    input en = Bool
+    output q = UInt[4]
+    let r2 = newUIntRegInitCdNamed("pR2", 4, 0, pCdB)
+    let _ = createSignalExpr("", regAssignCd(r2.zz_expr, d.zz_expr, pCdB))
+    q := r2
+}
+println(moduleTreeVL(onlyExtra.create[pCdA].tree))

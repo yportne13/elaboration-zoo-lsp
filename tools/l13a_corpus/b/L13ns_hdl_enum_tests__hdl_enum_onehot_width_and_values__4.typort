@@ -1,0 +1,13 @@
+{}
+module cmdEnc {{
+    input fire = Bool
+    output cmdOut = UInt[3]
+    let c = Cmd.craftAs[encOneHot]
+    when fire {{
+        c := Cmd.READ
+    }} otherwise {{
+        c := Cmd.NOP
+    }}
+    cmdOut := c.asUInt
+}}
+println(moduleTreeVL(cmdEnc.create.tree))

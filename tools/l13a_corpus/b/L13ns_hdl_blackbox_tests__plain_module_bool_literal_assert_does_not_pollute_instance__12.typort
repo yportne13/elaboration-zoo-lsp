@@ -1,0 +1,16 @@
+
+module inv
+    input a = Bool
+    output y = Bool
+{
+    y := !a
+}
+module markerUser {
+    input a = Bool
+    output y = Bool
+    assert(true.into, "sanity")
+    let u = inv.create
+    u.a := a
+    y := u.y
+}
+println(moduleTreeVL(markerUser.create.tree))

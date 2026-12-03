@@ -1,0 +1,6 @@
+
+struct L13PrimSafetyBox2 {
+    v: String
+}
+def d : L13PrimSafetyBox2 = get_global_default "L13PrimSafetyBox2" (new L13PrimSafetyBox2("fallback"))
+println d.v

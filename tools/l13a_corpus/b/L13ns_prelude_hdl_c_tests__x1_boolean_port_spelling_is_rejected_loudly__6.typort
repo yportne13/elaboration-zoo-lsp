@@ -1,0 +1,7 @@
+
+module plainPortB {
+    input sel = Bool
+    output y = Bool
+    y := sel
+}
+println(moduleTreeVL(plainPortB.create.tree))

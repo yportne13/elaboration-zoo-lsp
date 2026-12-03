@@ -1,0 +1,11 @@
+
+module Test {
+    let a = Bits[8]
+    let sh = UInt[3]
+    let rl = Bits[8]
+    let rr = Bits[8]
+    rl := a.rotateLeft(sh)
+    rr := a.rotateRight(sh)
+}
+
+println(moduleTreeVL(Test.create.tree))

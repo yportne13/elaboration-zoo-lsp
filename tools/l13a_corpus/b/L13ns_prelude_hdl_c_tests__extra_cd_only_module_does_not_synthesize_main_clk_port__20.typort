@@ -1,0 +1,13 @@
+
+def pCdA2: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+module pMainSeq[pCdA2] {
+    input d = UInt[4]
+    input en = Bool
+    output q = UInt[4]
+    let r1 = newUIntRegInitNatNamed("pR1", 4, 0)
+    when (en) {
+        r1 := d
+    }
+    q := r1
+}
+println(moduleTreeVL(pMainSeq.create[pCdA2].tree))

@@ -1,0 +1,20 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl(a: A) -> Eq a a
+}
+
+def rfl[A][a: A]: Eq a a =
+    refl a
+
+def f(x: Nat): Nat =
+    match x {
+        case zero => succ(zero)
+        case succ(n) => zero
+    }
+
+def bad(x: Nat): Eq (f x) x = rfl

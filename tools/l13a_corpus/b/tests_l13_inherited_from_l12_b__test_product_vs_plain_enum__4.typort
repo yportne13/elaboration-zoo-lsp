@@ -1,0 +1,11 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Wrap {
+    only(x: Nat)
+}
+
+def bad(w: Wrap) = w.x

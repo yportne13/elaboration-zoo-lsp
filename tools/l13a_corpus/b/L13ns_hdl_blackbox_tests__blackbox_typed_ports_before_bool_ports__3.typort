@@ -1,0 +1,9 @@
+
+blackbox TypedFirst[w: Nat]
+    generic W = w
+    input data = UInt[w]
+    output q = UInt[w]
+    input clk = Bool
+{
+}
+println(moduleTreeVL(TypedFirst.create[8].tree))

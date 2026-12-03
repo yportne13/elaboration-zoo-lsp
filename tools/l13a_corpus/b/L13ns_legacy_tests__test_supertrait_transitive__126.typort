@@ -1,0 +1,29 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait A {
+    def method_a: String
+}
+
+trait B: A {
+    def method_b: String
+}
+
+trait C: B {
+    def method_c: String
+}
+
+impl C for Bool {
+    def method_a: String = "from_a"
+    def method_b: String = "from_b"
+    def method_c: String = "from_c"
+}
+
+println (true.method_a)
+println (true.method_b)
+println (true.method_c)

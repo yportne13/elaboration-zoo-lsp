@@ -1,0 +1,13 @@
+{}
+module crossEnc {{
+    input fire = Bool
+    output bad = Bool
+    let c = Cmd.craftAs[encOneHot]
+    let d = Cmd.craft
+    when fire {{
+        c := Cmd.READ
+        d := Cmd.NOP
+    }}
+    bad := c === d
+}}
+println(moduleTreeVL(crossEnc.create.tree))

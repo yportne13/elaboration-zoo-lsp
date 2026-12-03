@@ -1,0 +1,15 @@
+
+module f2S2mPipeBool {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = Bool
+    input dn_ready = Bool
+    let si = Stream.mk(in_valid, in_ready, in_data)
+    let so = streamS2mPipeBool(si)
+    output outValid = Bool
+    output outData = Bool
+    outValid := so.valid
+    outData := so.payload
+    so.ready := dn_ready
+}
+println(moduleTreeVL(f2S2mPipeBool.create.tree))

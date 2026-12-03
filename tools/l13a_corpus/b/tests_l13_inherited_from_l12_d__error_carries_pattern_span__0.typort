@@ -1,0 +1,11 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def f(n: Nat): Nat =
+    match n {
+        case x => zero
+        case zero => zero
+    }

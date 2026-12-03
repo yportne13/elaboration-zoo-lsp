@@ -1,0 +1,9 @@
+
+module aSevs {
+    input a = Bool
+    assertInfo(a, "a is high")
+    assertWarning(!a, "a is low")
+    assert(a, "default is error")
+    assertFatal(a, "fatal stop")
+}
+println(moduleTreeVL(aSevs.create.tree))

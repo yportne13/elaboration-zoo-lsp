@@ -1,0 +1,31 @@
+
+struct MyBus {
+    data: UInt[8]
+    valid: Bool
+}
+
+impl Bundle for MyBus {
+    def :=(that: MyBus): Unit =
+        let __b0 = this.data := that.data;
+        let __b1 = this.valid := that.valid;
+        unit
+    def <>(that: MyBus): Unit =
+        let __b0 = this.data := that.data;
+        let __b1 = this.valid := that.valid;
+        let __c0 = that.data := this.data;
+        let __c1 = that.valid := this.valid;
+        unit
+}
+
+module Test {
+    let data1 = UInt[8]
+    let valid1 = Bool
+    let data2 = UInt[8]
+    let valid2 = Bool
+    let bus1 = new MyBus(data1, valid1)
+    let bus2 = new MyBus(data2, valid2)
+    bus1 := bus2
+    bus2 <> bus1
+}
+
+println(moduleTreeVL(Test.create.tree))

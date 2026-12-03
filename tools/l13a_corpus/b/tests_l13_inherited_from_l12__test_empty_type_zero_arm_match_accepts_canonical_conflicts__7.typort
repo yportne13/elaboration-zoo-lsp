@@ -1,0 +1,20 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Bool {
+    true
+    false
+}
+
+enum T(A : Type 0) {
+    c -> T Nat
+}
+
+def ok_bool(e: T Bool): Nat = match e { }
+
+def ok_string(e: T String): Nat = match e { }
+
+println "done"

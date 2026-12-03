@@ -1,0 +1,10 @@
+
+module uintSwitch {
+    input sel = UInt[4]
+    input a = UInt[4]
+    output result = UInt[4]
+    switch sel {
+        is 0 { result := a }
+    }
+}
+println(moduleTreeVL(uintSwitch.create.tree))

@@ -1,0 +1,8 @@
+{}
+module drivesBbOut {{
+    input clk = Bool
+    output x = UInt[8]
+    let ram = SyncRam.create[64, 8]
+    ram.dout := x
+}}
+println("checked")

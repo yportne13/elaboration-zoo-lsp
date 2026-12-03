@@ -1,0 +1,12 @@
+
+module fsmHdl064bare {
+    input go = Bool
+    let ctrl = fsmNew[2](2)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    whenIsActive(sIdle) {
+        when go { sRun.goto() }
+    }
+    let _bare = ctrl.goto(1)
+}
+println(moduleTreeVL(fsmHdl064bare.create.tree))

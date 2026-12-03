@@ -1,0 +1,8 @@
+
+module mixA4 {
+    input a = Boolean
+    input b = Boolean
+    {
+    }
+}
+println(moduleTreeVL(mixA4.create.tree))

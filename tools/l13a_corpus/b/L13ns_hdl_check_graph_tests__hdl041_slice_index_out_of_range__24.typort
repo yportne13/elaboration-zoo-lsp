@@ -1,0 +1,7 @@
+
+module sliceOob {
+    input a = UInt[8]
+    output y = UInt[3]
+    y := a.slice[9, 7]
+}
+println(moduleTreeVL(sliceOob.create.tree))

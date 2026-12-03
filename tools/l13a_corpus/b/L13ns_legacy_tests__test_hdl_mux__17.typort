@@ -1,0 +1,8 @@
+
+module Test[w: Nat] {
+    let cond = Bool
+    let a = UInt[w]
+    let b = UInt[w]
+    let result = UInt[w]
+    result := cond.mux(a, b)
+}

@@ -1,0 +1,75 @@
+
+enum Bool {
+    true
+    false
+}
+
+enum Nat {
+    zero
+    succ(n: Nat)
+}
+
+enum Vec[A](len: Nat) {
+    nil -> Vec[A] zero
+    cons[l: Nat](x: A, xs: Vec[A] l) -> Vec[A] (succ l)
+}
+
+// Struct wrapping Vec - this tests struct field matching
+struct WrapVec[A, len: Nat] {
+    inner: Vec[A] len
+}
+
+// Test 1: Extract from struct, match field separately
+def extract_head[A, l: Nat](w: WrapVec[A, succ(l)]): A =
+    match w {
+        case WrapVec { v } =>
+            match v {
+                case cons(x, _) => x
+            }
+    }
+
+// Test 2: Direct struct pattern with nested constructor
+def is_nil[A, n: Nat](w: WrapVec[A, n]): Bool =
+    match w {
+        case WrapVec { nil } => true
+        case WrapVec { cons(x, xs) } => false
+    }
+
+// Test 3: Return type depends on struct internal match
+// Each branch refines len, and returns Vec[A] len
+def identity_vec[A, len: Nat](c: WrapVec[A, len]): Vec[A] len =
+    match c {
+        case WrapVec { nil } => nil
+        case WrapVec { cons(x, xs) } => cons(x, xs)
+    }
+
+// Test 4: Basic struct matching
+struct Pair[A, B] {
+    x: A
+    y: B
+}
+
+def swap[A, B](p: Pair[A, B]): Pair[B, A] =
+    match p {
+        case Pair { a, b } => new Pair(b, a)
+    }
+
+	// Test 5: Simple tuple pattern (no nested indexed types)
+	struct Tuple2[A, B] {
+	    _1: A
+	    _2: B
+	}
+	
+	def test_tuple_id[A, B](p: Tuple2[A, B]): Tuple2[A, B] =
+	    match p {
+	        case Tuple2 { a, b } => new Tuple2(a, b)
+	    }
+	
+	println (test_tuple_id (new Tuple2(succ zero, zero)))
+	
+	// Print test results
+	println (extract_head (new WrapVec(cons zero nil)))
+	println (is_nil (new WrapVec(nil)))
+	println (identity_vec (new WrapVec(cons zero nil)))
+	println (swap (new Pair(succ zero, zero)))
+	

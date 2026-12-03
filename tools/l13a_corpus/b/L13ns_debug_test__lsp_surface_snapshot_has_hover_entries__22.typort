@@ -1,0 +1,3 @@
+
+def g(n: Nat): Nat = n
+def h(n: Nat) = g n

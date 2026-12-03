@@ -1,0 +1,14 @@
+
+#[derive(HdlEnum)]
+enum FsmState {
+    IDLE
+    RUN
+    DONE
+}
+
+#[derive(HdlEnum)]
+enum Cmd {
+    NOP
+    READ
+    WRITE
+}

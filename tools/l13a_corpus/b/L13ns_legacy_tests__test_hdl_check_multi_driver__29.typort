@@ -1,0 +1,9 @@
+
+module badDrive[w: Nat]
+    input a = UInt[w]
+    input b = UInt[w]
+    output y = UInt[w]
+{
+    y := a
+    y := b
+}

@@ -1,0 +1,13 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def t(x: Nat): Nat =
+    (match x {
+        case zero => y => y
+        case succ(n) => y => y
+    }) 1
+
+println(t)

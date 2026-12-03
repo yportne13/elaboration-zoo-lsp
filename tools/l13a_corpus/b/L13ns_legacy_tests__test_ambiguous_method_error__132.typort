@@ -1,0 +1,26 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait Foo {
+    def method: String
+}
+
+trait Bar {
+    def method: String
+}
+
+impl Foo for Bool {
+    def method: String = "foo"
+}
+
+impl Bar for Bool {
+    def method: String = "bar"
+}
+
+// Both Foo and Bar have `method` — this should be ambiguous
+println (true.method)

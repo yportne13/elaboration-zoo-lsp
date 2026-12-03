@@ -1,0 +1,37 @@
+
+def q_add_one_right: Nat = match add_one_right 5 { case refl(a) => a }
+def q_add_one_left: Nat = match add_one_left 5 { case refl(a) => a }
+def q_mul_one_right: Nat = match mul_one_right 5 { case refl(a) => a }
+def q_mul_one_left: Nat = match mul_one_left 5 { case refl(a) => a }
+def q_pow_zero: Nat = match pow_zero 7 { case refl(a) => a }
+def q_pow_one: Nat = match pow_one 7 { case refl(a) => a }
+def q_pow_succ: Nat = match pow_succ 2 3 { case refl(a) => a }
+def q_pow_add: Nat = match pow_add 2 3 4 { case refl(a) => a }
+def q_factorial: Nat = nat_factorial 5
+def q_factorial_succ: Nat = match factorial_succ 3 { case refl(a) => a }
+def q_not_not_neg: Boolean = match not_not_neg false { case refl(a) => a }
+def q_nat_eq_refl: Boolean = match nat_eq_refl 3 { case refl(a) => a }
+def q_nat_lt_irrefl: Boolean = match nat_lt_irrefl 4 { case refl(a) => a }
+def q_cmp_bool_lt: Boolean = false < true
+def q_cmp_bool_gte: Boolean = true >= true
+def e33: Eq[Nat] 3 3 = rfl
+def q_trans3: Nat = match trans3 e33 e33 e33 { case refl(a) => a }
+def q_f3(a: Nat, b: Nat, c: Nat): Nat = a + b + c
+def q_cong3: Nat = match cong3 q_f3 e33 e33 e33 { case refl(a) => a }
+println q_add_one_right
+println q_add_one_left
+println q_mul_one_right
+println q_mul_one_left
+println q_pow_zero
+println q_pow_one
+println q_pow_succ
+println q_pow_add
+println q_factorial
+println q_factorial_succ
+println q_not_not_neg.show
+println q_nat_eq_refl.show
+println q_nat_lt_irrefl.show
+println q_cmp_bool_lt.show
+println q_cmp_bool_gte.show
+println q_trans3
+println q_cong3

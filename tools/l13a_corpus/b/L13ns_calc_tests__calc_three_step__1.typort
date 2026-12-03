@@ -1,0 +1,9 @@
+
+def add_permute_calc(a: Nat, b: Nat, c: Nat): Eq ((a + b) + c) ((a + c) + b) =
+    calc {
+        (a + b) + c = a + (b + c) by add_assoc a b c
+        a + (b + c) = a + (c + b) by cong (x => a + x) (add_comm b c)
+        a + (c + b) = (a + c) + b by symm (add_assoc a c b)
+    }
+def r = add_permute_calc 1 2 3
+println (match r { case refl(a) => a })

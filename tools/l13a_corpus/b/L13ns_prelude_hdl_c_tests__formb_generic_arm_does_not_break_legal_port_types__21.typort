@@ -1,0 +1,16 @@
+
+module cxLegal {
+    input b = Bool
+    input u = UInt[4]
+    input s = Bits[4]
+    input si = SInt[4]
+    output y = Bool
+    output uo = UInt[4]
+    output so = Bits[4]
+    output sio = SInt[4]
+    y := b
+    uo := u
+    so := s
+    sio := si
+}
+println(moduleTreeVL(cxLegal.create.tree))

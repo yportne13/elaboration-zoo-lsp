@@ -1,0 +1,23 @@
+
+def bCdA: ClockDomain = ClockDomain.mk "clk_a" "rst_a" Async RisingEdge ActiveHigh
+def bCdB: ClockDomain = ClockDomain.mk "clk_b" "rst_b" Async RisingEdge ActiveHigh
+
+module bCcPulse[inCd] {
+    input pulseIn = Bool
+    output pulseOut = Bool
+    let outCd = bCdB
+    let pl = pulseCCByToggle(pulseIn, inCd, outCd)
+    pulseOut := pl
+}
+module bCcToggle[inCd] {
+    input v = Bool
+    input d = UInt[8]
+    output oValid = Bool
+    output oData = UInt[8]
+    let outCd = bCdB
+    let cc = ccByToggleUInt(v, d, inCd, outCd)
+    oValid := cc.valid
+    oData := cc.payload
+}
+println(moduleTreeVL(bCcPulse.create[bCdA].tree))
+println(moduleTreeVL(bCcToggle.create[bCdA].tree))

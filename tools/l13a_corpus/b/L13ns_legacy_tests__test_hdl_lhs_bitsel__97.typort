@@ -1,0 +1,9 @@
+
+module Test {
+    let t = UInt[8]
+    let x = Bool
+    t[0] := x
+    t[7] := x
+}
+
+	println(moduleTreeVL(Test.create.tree))

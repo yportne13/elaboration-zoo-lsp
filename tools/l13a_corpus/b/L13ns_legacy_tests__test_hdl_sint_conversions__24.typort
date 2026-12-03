@@ -1,0 +1,10 @@
+
+module Test[w: Nat] {
+    let a = SInt[w]
+    let as_bits = Bits[w]
+    let as_uint = UInt[w]
+    let resized = SInt[w + 1]
+    as_bits := a.asBits
+    as_uint := a.asUInt
+    resized := a.resize[w + 1]
+}

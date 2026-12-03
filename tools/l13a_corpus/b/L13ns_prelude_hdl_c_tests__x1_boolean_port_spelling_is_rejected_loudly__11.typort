@@ -1,0 +1,8 @@
+
+module typoA
+    input sel = MyTypo
+    output y = Bool
+{
+    y := sel
+}
+println(moduleTreeVL(typoA.create.tree))

@@ -1,0 +1,6 @@
+
+def bad_nested(x: List[Boolean]): Boolean =
+    match x {
+        case lnil => true
+        case lcons(h, lnil) => h
+    }

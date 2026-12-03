@@ -1,0 +1,17 @@
+
+module Test {
+    let a = UInt[8]
+    let b = Bool
+    let x = Bits[4]
+    let s = SInt[4]
+    let r = regInit(a + 1)
+    let r2 = regInit(!b)
+    let r3 = regInit(x.not)
+    let r4 = regInit(s + 1)
+    r := a
+    r2 := b
+    r3 := x
+    r4 := s
+}
+
+println(moduleTreeVL(Test.create.tree))

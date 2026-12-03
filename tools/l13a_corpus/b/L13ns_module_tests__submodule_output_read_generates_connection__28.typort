@@ -1,0 +1,18 @@
+
+module myAdder[w: Nat]
+    input a = UInt[w]
+    input b = UInt[w]
+    output sum = UInt[w]
+{
+    sum := a + b
+}
+module topWithRead {
+    input a = UInt[8]
+    input b = UInt[8]
+    output sum = UInt[8]
+    let u = myAdder.create[8]
+    u.a := a
+    u.b := b
+    sum := u.sum
+}
+println(moduleTreeVL(topWithRead.create.tree))

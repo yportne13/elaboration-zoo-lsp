@@ -1,0 +1,16 @@
+
+module MyAdder[w: Nat] {
+    input a = UInt[w]
+    input b = UInt[w]
+    output sum = UInt[w + 1]
+    sum := a +^ b
+}
+
+module Top {
+    input a = UInt[8]
+    input b = UInt[8]
+    let _adder = MyAdder.create[8]
+    let inst = mkInstancePorts("myAdder", "MyAdder", ".a(a), .b(b), .sum(adder_sum)")
+}
+
+println(moduleTreeVL(Top.create.tree))

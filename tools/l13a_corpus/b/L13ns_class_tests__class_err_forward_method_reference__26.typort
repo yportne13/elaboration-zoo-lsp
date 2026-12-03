@@ -1,0 +1,5 @@
+
+class Foo {
+    def a: Nat = this.b
+    def b: Nat = 1
+}

@@ -1,0 +1,6 @@
+
+module bad {
+    let a = UInt[8]
+    sum := a + b
+}
+def t = bad.create.tree

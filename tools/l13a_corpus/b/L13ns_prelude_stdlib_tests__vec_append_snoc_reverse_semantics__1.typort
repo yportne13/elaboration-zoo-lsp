@@ -1,0 +1,10 @@
+
+def v1: Vec[Nat] 2 = cons 1 (cons 2 nil)
+def v2: Vec[Nat] 3 = cons 3 (cons 4 (cons 5 nil))
+def v12: Vec[Nat] 5 = v1.append v2
+println v12.len
+println v12.to_list.show
+println (v1.snoc 9).to_list.show
+println v2.reverse.to_list.show
+def w2: Vec[Nat] 2 = cons 10 (cons 20 nil)
+println (v1.map2 w2 (x => y => x + y)).to_list.show

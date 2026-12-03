@@ -1,0 +1,11 @@
+
+#[derive(Bundle)]
+struct EmptyBus {}
+
+module Test {
+    let bus1 = new EmptyBus()
+    let bus2 = new EmptyBus()
+    bus1 := bus2
+}
+
+println(moduleTreeVL(Test.create.tree))

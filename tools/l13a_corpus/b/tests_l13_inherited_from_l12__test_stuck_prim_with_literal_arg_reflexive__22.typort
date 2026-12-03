@@ -1,0 +1,8 @@
+
+enum Eq[A](x: A, y: A) {
+    refl[a: A] -> Eq[A] a a
+}
+
+def p(x: String): String = string_concat x "a"
+
+def ok(x: String): Eq[String] (p x) (p x) = refl

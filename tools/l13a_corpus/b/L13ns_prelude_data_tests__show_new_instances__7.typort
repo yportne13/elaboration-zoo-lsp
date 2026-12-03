@@ -1,0 +1,27 @@
+
+def p1: Product[String, String] = new Product("a", "b")
+def t1: Tuple2[String, String] = new Tuple2("c", "d")
+def en_s: Either[Nat, String] = right "hi"
+def es_b: Either[String, Boolean] = left "bad"
+def r_sb: Result[String, Boolean] = err false
+def ll: List[List[Nat]] = lcons(lcons(1, lcons(2, lnil)), lcons(lnil, lnil))
+def ol: Option[List[Nat]] = Some (lcons(3, lnil))
+def on: Option[List[Nat]] = None
+def lp: List[Product[Nat, Nat]] = lcons(new Product(1, 2), lcons(new Product(3, 4), lnil))
+def ne: NonEmpty[Nat] = new NonEmpty(1, lcons(2, lnil))
+def vn: Vec[Nat] 2 = cons 1 (cons 2 nil)
+def pb: Product[Boolean, Nat] = new Product(true, 3)
+def tn: Tuple2[Nat, Boolean] = new Tuple2(3, true)
+println p1.show
+println t1.show
+println en_s.show
+println es_b.show
+println r_sb.show
+println ll.show
+println ol.show
+println on.show
+println lp.show
+println ne.show
+println vn.show
+println pb.show
+println tn.show

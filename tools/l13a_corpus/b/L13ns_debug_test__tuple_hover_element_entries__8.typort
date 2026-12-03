@@ -1,0 +1,1 @@
+def foo(a: Nat, b: Bool): Tuple2[Nat, Bool] = (a, b)

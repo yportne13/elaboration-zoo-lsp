@@ -1,0 +1,9 @@
+
+def xs: List[Nat] = lcons(1, lcons(2, lcons(3, lnil)))
+println (xs.foldr (x => acc => x + acc) 0)
+println (xs.foldl 0 (acc => x => acc + x))
+println ((lcons(3, lcons(1, lcons(2, lnil)))).sort nat_compare).show
+println (list_replicate 3 7).show
+println (xs.take_while (x => x < 3)).show
+println (xs.split_at 2).fst.show
+println (xs.split_at 2).snd.show

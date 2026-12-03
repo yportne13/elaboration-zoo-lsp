@@ -1,0 +1,12 @@
+
+def f10: Nat -> Nat -> Nat = a => x => (a * 10) + x
+def v3: Vec[Nat] 3 = cons 1 (cons 2 (cons 3 nil))
+def v0: Vec[Nat] 0 = nil
+// 左折从头部累积：((0*10+1)*10+2)*10+3 = 123（修复前误为 321）
+println (v3.foldl 0 f10)
+// 右折从尾部累积：((0*10+3)*10+2)*10+1 = 321
+println (v3.fold 0 f10)
+// reduce = fold 以 head 为初值，故同样从尾部累积：(1*10+3)*10+2 = 132
+println (v3.reduce f10)
+println (v0.foldl 5 f10)
+println (v0.fold 5 f10)

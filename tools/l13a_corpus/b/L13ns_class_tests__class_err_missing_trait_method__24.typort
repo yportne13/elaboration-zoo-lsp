@@ -1,0 +1,7 @@
+
+trait Named {
+    def name: Nat
+}
+class Foo impl Named {
+    let zz: Nat = 1
+}

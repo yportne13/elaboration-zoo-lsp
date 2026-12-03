@@ -1,0 +1,10 @@
+
+trait Named {
+    def name: Nat
+}
+class Tally impl Named {
+    let base: Nat = 5
+    def double: Nat = this.base + this.base
+    def name: Nat = this.double + 1
+}
+println (Tally.create.name)

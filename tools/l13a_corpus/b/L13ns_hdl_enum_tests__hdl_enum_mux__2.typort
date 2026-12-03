@@ -1,0 +1,13 @@
+{}
+module enumMux {{
+    input sel = Bool
+    output q = UInt[2]
+    let a = FsmState.craft
+    let b = FsmState.craft
+    let out = FsmState.craft
+    a := FsmState.RUN
+    b := FsmState.IDLE
+    out := sel.mux(a, b)
+    q := out.asUInt
+}}
+println(moduleTreeVL(enumMux.create.tree))

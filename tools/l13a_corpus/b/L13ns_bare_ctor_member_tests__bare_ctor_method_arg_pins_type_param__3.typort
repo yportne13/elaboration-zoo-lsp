@@ -1,0 +1,3 @@
+
+println (None.unwrap_or 9)
+println ((Some 6).and None).show

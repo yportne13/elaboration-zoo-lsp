@@ -1,0 +1,5 @@
+
+class Foo {
+    let x: Nat = 1
+    def get: Nat = this.unknown
+}

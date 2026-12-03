@@ -1,0 +1,5 @@
+
+def uses_cong_lambda(n: Nat): Eq (n + 0) (n + 0) =
+    cong (x => x + 0) rfl
+def r = uses_cong_lambda 5
+println (match r { case refl(a) => a })

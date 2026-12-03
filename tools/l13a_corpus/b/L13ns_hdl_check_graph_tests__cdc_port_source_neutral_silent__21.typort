@@ -1,0 +1,11 @@
+
+def cdA: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+def cdB: ClockDomain = ClockDomain.mk "clkB" "rstB" Async RisingEdge ActiveHigh
+module portNeutral[cdA] {
+    input din = UInt[8]
+    output q = UInt[8]
+    let r = newUIntRegCdNamed("r", 8, cdB)
+    let _ = createSignalExpr("", regAssignCd(r.zz_expr, din.zz_expr, cdB))
+    q := r
+}
+println(moduleTreeVL(portNeutral.create[cdA].tree))

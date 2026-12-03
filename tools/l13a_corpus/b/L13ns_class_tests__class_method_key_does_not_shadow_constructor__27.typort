@@ -1,0 +1,10 @@
+
+enum Foo {
+    bar
+}
+class Baz {
+    let x: Nat = 1
+    def bar: Nat = this.x
+}
+def t: Foo = bar
+println (Baz.create.bar)

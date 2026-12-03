@@ -1,0 +1,7 @@
+
+def test[n: Nat](a: Vec[Nat] n): Nat = match a {
+    case nil => zero
+    case cons(x, xs) => n
+}
+
+println (test (cons(zero, nil)))

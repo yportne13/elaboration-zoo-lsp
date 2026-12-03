@@ -1,0 +1,17 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait Show {
+    def show: String
+    def other: String
+}
+
+impl Show for Bool {
+    def show: String = "hello"
+    // 缺少 other 且没有默认实现
+}

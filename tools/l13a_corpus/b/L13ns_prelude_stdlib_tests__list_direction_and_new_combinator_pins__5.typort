@@ -1,0 +1,24 @@
+
+def xs: List[Nat] = lcons(1, lcons(2, lcons(3, lnil)))
+def dup: List[Nat] = lcons(2, lcons(2, lcons(1, lnil)))
+def pairs: List[Product[Nat, Nat]] = lcons(new Product(1, 10), lcons(new Product(2, 20), lnil))
+println (xs.take 9).show
+println (xs.drop 9).show
+println (xs.split_at 0).snd.show
+println (xs.split_at 9).fst.show
+println (range 4).show
+println (xs.snoc 4).show
+println (xs.nth 2).show
+println (xs.find_index (x => x === 3)).show
+println (xs.intersperse 0).show
+println ((lcons(3, lcons(1, lcons(2, lcons(1, lnil))))).nub nat_eq).show
+println (dup.partition is_even).fst.show
+println (dup.partition is_even).snd.show
+println dup.sum
+println (xs.zip_with (a => b => a + b) (lcons(9, lnil))).show
+println pairs.keys.show
+println pairs.values.show
+println ((lcons(3, lcons(1, lcons(2, lnil)))).sort nat_compare).show
+println ((lcons(1, lcons(2, lnil))).insert 3 nat_compare).show
+println (list_replicate 3 7).show
+println ((lcons(1, lcons(1, lnil))).nub nat_eq).show

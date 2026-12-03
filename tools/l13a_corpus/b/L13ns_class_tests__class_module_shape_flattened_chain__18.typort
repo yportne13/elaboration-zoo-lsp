@@ -1,0 +1,33 @@
+
+class probeMod[w: Nat] impl Module {
+    let _ = change_mutable_default("ModuleTree", x => x, ModuleTree.mk(0, nil))
+    let _ = create_global("WhenStack", whenStackEmpty)
+    let _prev: ModuleTree = get_global("ModuleTree")
+    let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk("probeMod", defaultClockDomain, 0, nil) :: nil))
+    let a: UInt[w] = UInt.mk(Some("a"), createPortExpr("input", "UInt", w))
+    let b: UInt[w] = UInt.mk(Some("b"), createPortExpr("input", "UInt", w))
+    let sum: UInt[w + 1] = UInt.mk(Some("sum"), createPortExpr("output", "UInt", w + 1))
+    let x: UInt[w] = newUInt(w)
+    let _ = sum := a +^ b
+    let _res: ModuleTree = get_global("ModuleTree")
+    let _ = create_global("ModuleTree", _prev)
+    let _ = mkInstanceIfParent(bn.name, "probeMod")
+    let a: UInt[w] = UInt.mk(None, subSignal(bn.name, "a"))
+    let b: UInt[w] = UInt.mk(None, subSignal(bn.name, "b"))
+    let sum: UInt[w + 1] = UInt.mk(None, subSignal(bn.name, "sum"))
+    def tree: ModuleTree =
+        let _ = change_mutable_default("ModuleTree", x => x, ModuleTree.mk(0, nil));
+        let _ = create_global("WhenStack", whenStackEmpty);
+        let _prev = get_global("ModuleTree");
+        let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk("probeMod", defaultClockDomain, 0, nil) :: nil));
+        let a: UInt[w] = UInt.mk(Some("a"), createPortExpr("input", "UInt", w));
+        let b: UInt[w] = UInt.mk(Some("b"), createPortExpr("input", "UInt", w));
+        let sum: UInt[w + 1] = UInt.mk(Some("sum"), createPortExpr("output", "UInt", w + 1));
+        let x: UInt[w] = newUInt(w);
+        let _ = sum := a +^ b;
+        let _res = get_global("ModuleTree");
+        let _ = create_global("ModuleTree", _prev);
+        _res
+}
+println(moduleTreeVL(probeMod.create[8].tree))
+println(moduleTreeVL(probeMod.create[8].tree))

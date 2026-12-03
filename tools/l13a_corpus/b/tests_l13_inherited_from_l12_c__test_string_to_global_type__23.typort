@@ -1,0 +1,9 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def n : Type 0 = string_to_global_type "Nat"
+def two : Nat = succ (succ zero)
+println two

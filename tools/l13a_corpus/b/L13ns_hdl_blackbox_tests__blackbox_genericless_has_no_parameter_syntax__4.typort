@@ -1,0 +1,7 @@
+
+blackbox ToyLock
+    input clk = Bool
+    input key = UInt[8]
+{
+}
+println(moduleTreeVL(ToyLock.create.tree))

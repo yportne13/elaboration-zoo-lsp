@@ -1,0 +1,23 @@
+
+module loopExempt {
+    input sel = Bool
+    input x = UInt[8]
+    input y = UInt[8]
+    output ao = UInt[8]
+    output bo = UInt[8]
+    let a = UInt[8]
+    let b = UInt[8]
+    when sel {
+        a := b
+    } otherwise {
+        a := x
+    }
+    when sel {
+        b := y
+    } otherwise {
+        b := a
+    }
+    ao := a
+    bo := b
+}
+println(moduleTreeVL(loopExempt.create.tree))

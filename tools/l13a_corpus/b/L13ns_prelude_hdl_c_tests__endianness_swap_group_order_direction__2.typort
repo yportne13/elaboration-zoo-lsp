@@ -1,0 +1,15 @@
+
+module esEx {
+    input es16 = Bits[16]
+    output sw16 = Bits[16]
+    input es24 = Bits[24]
+    output sw24 = Bits[24]
+    input es32 = Bits[32]
+    output sw32 = Bits[32]
+    output swu16 = UInt[16]
+    sw16 := endiannessSwap(es16, 8)
+    sw24 := endiannessSwap(es24, 8)
+    sw32 := endiannessSwap(es32, 8)
+    swu16 := endiannessSwapUInt(es16.asUInt, 8)
+}
+println(moduleTreeVL(esEx.create.tree))

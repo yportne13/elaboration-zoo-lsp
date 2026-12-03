@@ -1,0 +1,15 @@
+{}
+module enumBasics {{
+    input hit = Bool
+    output isRun = Bool
+    output code = UInt[2]
+    let cur = FsmState.craft
+    when hit {{
+        cur := FsmState.RUN
+    }} otherwise {{
+        cur := FsmState.IDLE
+    }}
+    isRun := cur === FsmState.RUN
+    code := cur.asUInt
+}}
+println(moduleTreeVL(enumBasics.create.tree))

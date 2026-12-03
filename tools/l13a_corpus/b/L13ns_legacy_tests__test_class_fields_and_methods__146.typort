@@ -1,0 +1,9 @@
+
+class Point {
+    let x: Nat = succ zero
+    let y: Nat = succ (succ zero)
+    def sum: Nat = this.x + this.y
+}
+
+println (Point.create.sum)
+println (Point.create.x)

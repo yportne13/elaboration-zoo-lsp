@@ -1,0 +1,6 @@
+
+module afEx {
+    input en = Bool
+    assertFatal(en, "fatal stop")
+}
+println(moduleTreeVL(afEx.create.tree))

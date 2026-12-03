@@ -1,0 +1,20 @@
+
+#[derive(Bundle)]
+struct InnerBus {
+    value: UInt[8]
+    strobe: Bool
+}
+
+#[derive(Bundle)]
+struct OuterBus {
+    inner: InnerBus
+    ready: Bool
+}
+
+module Test {
+    let outer1 = OuterBus.create
+    let outer2 = OuterBus.create
+    outer1 := outer2
+}
+
+println(moduleTreeVL(Test.create.tree))

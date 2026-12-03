@@ -1,0 +1,14 @@
+{}
+module ramWrapMissing[w: Nat] {{
+    input clk = Bool
+    input we = Bool
+    input addr = UInt[log2Up w]
+    input din = UInt[w]
+    output dout = UInt[w]
+    let ram = SyncRam.create[w, w]
+    ram.clk := clk
+    ram.we := we
+    ram.addr := addr
+    dout := ram.dout
+}}
+println("checked")

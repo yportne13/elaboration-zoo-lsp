@@ -1,0 +1,28 @@
+
+module carryOps {
+    let a = UInt[8]
+    let b = UInt[8]
+    let c = UInt[8]
+    let d = UInt[8]
+    let sum = UInt[9]
+    let diff = UInt[9]
+    let nest = UInt[10]
+    let sa = SInt[8]
+    let sb = SInt[8]
+    let ssum = SInt[9]
+    let sdiff = SInt[9]
+    let out = UInt[8]
+    let w = UInt[9]
+    reg r = UInt[9]
+    sum := a +^ b
+    diff := a -^ b
+    nest := (a +^ b) +^ (c +^ d)
+    ssum := sa +^ sb
+    sdiff := sa -^ sb
+    r := a +^ b
+    w := Bool.mk(None, literal(0)) ## c
+    when (a +^ b) === 0 {
+        out := c
+    }
+}
+println(moduleTreeVL(carryOps.create.tree))

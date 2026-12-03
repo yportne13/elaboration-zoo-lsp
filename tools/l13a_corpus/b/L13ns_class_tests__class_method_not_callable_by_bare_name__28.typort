@@ -1,0 +1,6 @@
+
+class Baz {
+    let x: Nat = 1
+    def bar: Nat = this.x
+}
+def t: Nat = bar

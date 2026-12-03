@@ -1,0 +1,14 @@
+
+module srcMod
+    output o = UInt[8]
+{
+    o := 1
+}
+module dynIdx {
+    input x = UInt[8]
+    output z = Bool
+    let u = srcMod.create
+    z := u.o[9]
+    x := u.o
+}
+println(moduleTreeVL(dynIdx.create.tree))

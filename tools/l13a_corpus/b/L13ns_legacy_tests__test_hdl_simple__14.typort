@@ -1,0 +1,18 @@
+
+module Test[w: Nat] {
+    input a = UInt[w]
+    input b = UInt[w]
+    output result = UInt[w]
+    result := a + b
+}
+
+println(moduleTreeVL(Test.create[8].tree))
+
+module adderNat {
+    input a = UInt[8]
+    output result = UInt[8]
+    result := a + 42
+}
+
+println(moduleTreeVL(adderNat.create.tree))
+

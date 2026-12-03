@@ -1,0 +1,16 @@
+
+module f12PipeCascade {
+    input push_valid = Bool
+    output push_ready = Bool
+    input push_data = UInt[8]
+    input dn_ready = Bool
+    let push = Stream.mk(push_valid, push_ready, push_data)
+    let p1 = streamM2sPipeUInt(push)
+    let p2 = streamS2mPipeUInt(p1)
+    output outValid = Bool
+    output outData = UInt[8]
+    outValid := p2.valid
+    outData := p2.payload
+    p2.ready := dn_ready
+}
+println(moduleTreeVL(f12PipeCascade.create.tree))

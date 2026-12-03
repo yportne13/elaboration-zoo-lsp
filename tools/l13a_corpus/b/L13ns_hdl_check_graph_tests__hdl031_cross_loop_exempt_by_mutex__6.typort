@@ -1,0 +1,21 @@
+
+module passthruM
+    input pin = Bool
+    output pout = Bool
+{
+    pout := !pin
+}
+module crossLoopM {
+    input sel = Bool
+    let x = Bool
+    let y = Bool
+    let u = passthruM.create
+    when sel {
+        u.pin := x
+    }
+    y := u.pout
+    when !sel {
+        x := y
+    }
+}
+println(moduleTreeVL(crossLoopM.create.tree))

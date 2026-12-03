@@ -1,0 +1,15 @@
+
+module Test[w: Nat] {
+    let a = Bits[w]
+    let b = Bits[w]
+    let and_result = Bits[w]
+    let or_result = Bits[w]
+    let xor_result = Bits[w]
+    let not_result = Bits[w]
+    and_result := a & b
+    or_result := a | b
+    xor_result := a ^ b
+    not_result := ~a
+}
+
+println(moduleTreeVL(Test.create[8].tree))

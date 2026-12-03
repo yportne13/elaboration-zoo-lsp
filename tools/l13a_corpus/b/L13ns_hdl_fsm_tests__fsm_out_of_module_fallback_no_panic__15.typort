@@ -1,0 +1,7 @@
+
+def fsmOutsideProbe(): Unit =
+    let sm = fsmNew[2](4);
+    let s1 = sm.state(1);
+    let _g = s1.goto();
+    unit
+println("fsm-fallback-ok")

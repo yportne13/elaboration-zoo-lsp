@@ -1,0 +1,3 @@
+
+def pr(m: Nat, n: Nat, e: Eq m n): Eq (m + 0) (n + 0) =
+    cong2 nat_add e rfl

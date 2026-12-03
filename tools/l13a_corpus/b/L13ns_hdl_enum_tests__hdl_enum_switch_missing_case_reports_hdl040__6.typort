@@ -1,0 +1,13 @@
+{}
+module fsmMissing {{
+    input adv = Bool
+    let st = FsmState.regInit(FsmState.IDLE)
+    when adv {{ st := FsmState.DONE }}
+    let last = FsmState.craft
+    switch st {{
+        is FsmState.IDLE {{ last := FsmState.RUN }}
+    }}
+    let _ = switchFinalEnum(st,
+        scCons (shEnum ("FsmState", "IDLE", FsmState.hdlEnumElems)) scEmpty, false)
+}}
+println(moduleTreeVL(fsmMissing.create.tree))

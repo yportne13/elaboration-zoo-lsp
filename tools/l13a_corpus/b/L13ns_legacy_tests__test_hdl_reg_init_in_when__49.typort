@@ -1,0 +1,10 @@
+
+module Test {
+    let cond = Bool
+    let a = newSIntRegInitNatNamed("myreg", 8, 0)
+    when(cond) {
+        a := a + 1
+    }
+}
+
+println(moduleTreeVL(Test.create.tree))

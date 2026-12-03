@@ -1,0 +1,12 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Foo {
+    c1(x: Nat)
+    c2
+}
+
+def pick(Foo: Nat) = Foo.c2

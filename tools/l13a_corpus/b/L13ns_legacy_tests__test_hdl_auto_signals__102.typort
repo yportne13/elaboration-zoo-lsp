@@ -1,0 +1,13 @@
+
+module Test {
+    let mywire = autoUInt(8)
+    let myinput = autoUIntInput(8)
+    let myreg = autoUIntReg(8)
+    let myinit = autoUIntRegInit(8, 7)
+    let mybool = autoBool
+    let myoutput = autoUIntOutput(8)
+    myreg := mywire + myinput
+    myoutput := mybool.mux(myreg, myinit)
+}
+
+println(moduleTreeVL(Test.create.tree))

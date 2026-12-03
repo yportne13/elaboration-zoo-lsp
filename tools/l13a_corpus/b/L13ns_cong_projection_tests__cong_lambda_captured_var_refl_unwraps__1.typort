@@ -1,0 +1,5 @@
+
+def pq(n: Nat): Eq (n + n) (n + n) =
+    cong (x => x + n) rfl
+def r = pq 4
+println (match r { case refl(a) => a })

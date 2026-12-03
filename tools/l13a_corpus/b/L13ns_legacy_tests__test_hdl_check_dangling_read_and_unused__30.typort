@@ -1,0 +1,9 @@
+
+module dangling[w: Nat]
+    input a = UInt[w]
+    output y = UInt[w]
+{
+    let ghost = UInt[w]
+    let dead = UInt[w]
+    y := ghost
+}

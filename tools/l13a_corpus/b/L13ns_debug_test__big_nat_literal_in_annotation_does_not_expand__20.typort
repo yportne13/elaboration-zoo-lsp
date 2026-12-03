@@ -1,0 +1,3 @@
+
+def Box(n: Nat): Type 0 = Nat
+def big(n: Nat): Box 100000 = n

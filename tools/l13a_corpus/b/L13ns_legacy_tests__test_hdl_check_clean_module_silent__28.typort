@@ -1,0 +1,7 @@
+
+module good[w: Nat]
+    input a = UInt[w]
+    output y = UInt[w]
+{
+    y := a
+}

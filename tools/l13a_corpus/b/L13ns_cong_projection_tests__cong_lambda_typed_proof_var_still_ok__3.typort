@@ -1,0 +1,5 @@
+
+def pw(m: Nat, n: Nat, e: Eq m n): Eq (m + 0) (n + 0) =
+    cong (x => x + 0) e
+def r = pw 3 3 (rfl)
+println (match r { case refl(a) => a })

@@ -1,0 +1,9 @@
+
+def drive(en: Bool): Unit = when en { }
+module top {
+    input en = Bool
+    output out = UInt[8]
+    let u = drive(en)
+    out := 0
+}
+println(moduleTreeVL(top.create.tree))

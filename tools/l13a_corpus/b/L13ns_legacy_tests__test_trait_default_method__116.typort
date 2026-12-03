@@ -1,0 +1,24 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait Show {
+    def show: String = "default"
+    def custom_show: String
+}
+
+impl Show for Bool {
+    def custom_show: String =
+        match this {
+            case true => "custom:true"
+            case false => "custom:false"
+        }
+    // show 使用默认实现
+}
+
+println (true.show)
+println (true.custom_show)

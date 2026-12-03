@@ -1,0 +1,5 @@
+
+def bad_unreach(v: Vec[Boolean] 0): Boolean =
+    match v {
+        case cons(_, _) => true
+    }

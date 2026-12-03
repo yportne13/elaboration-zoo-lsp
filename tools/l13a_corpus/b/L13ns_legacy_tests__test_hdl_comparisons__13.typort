@@ -1,0 +1,11 @@
+
+module Test[w: Nat] {
+    let a = UInt[w]
+    let b = UInt[w]
+    let lt = Bool
+    let eq = Bool
+    lt := a < b
+    eq := a === b
+}
+
+println(moduleTreeVL(Test.create[8].tree))

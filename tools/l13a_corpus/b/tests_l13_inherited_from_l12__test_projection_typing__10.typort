@@ -1,0 +1,18 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Vec[A](len: Nat) {
+    nil -> Vec[A] zero
+    cons[l: Nat](x: A, xs: Vec[A] l) -> Vec[A] (succ l)
+}
+
+def two = succ (succ zero)
+
+def t = cons zero (cons two nil)
+
+def n: Nat = t.len
+
+def m: Nat = (cons two nil).len

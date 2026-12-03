@@ -1,0 +1,17 @@
+
+#[derive(Bundle)]
+struct MyBus {
+    data: UInt[8]
+}
+
+impl IMasterSlave for MyBus {
+    def asMaster: MyBus =
+        let _ = out(this.data);
+        this
+}
+
+module Test {
+    let master = MyBus.create.asMaster.asSlave
+}
+
+println(moduleTreeVL(Test.create.tree))

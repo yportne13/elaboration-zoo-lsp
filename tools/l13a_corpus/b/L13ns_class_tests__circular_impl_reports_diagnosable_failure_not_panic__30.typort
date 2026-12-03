@@ -1,0 +1,10 @@
+
+trait Circ[T] {
+    def circ: Nat
+}
+
+impl[T] Circ[T] for T {
+    def circ: Nat = this.circ
+}
+
+def c[N: Circ[N]](x: N): Nat = x.circ

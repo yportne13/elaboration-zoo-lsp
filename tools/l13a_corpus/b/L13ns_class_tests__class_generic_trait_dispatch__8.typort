@@ -1,0 +1,10 @@
+
+trait Named {
+    def name: Nat
+}
+class Foo impl Named {
+    let zz: Nat = 5
+    def name: Nat = this.zz
+}
+def getName[N](x: N): Nat where N: Named = _named_N.name x
+println (getName (Foo.create))

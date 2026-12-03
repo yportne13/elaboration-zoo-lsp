@@ -1,0 +1,9 @@
+
+module Test[w: Nat] {
+    let a = SInt[w]
+    let b = SInt[w]
+    let lt = Bool
+    let eq = Bool
+    lt := a < b
+    eq := a === b
+}

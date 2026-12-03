@@ -1,0 +1,13 @@
+
+#[derive(HdlEnum)]
+enum Bad {
+    A
+    B(n: Nat)
+}
+
+module usesBad {
+    input fire = Bool
+    let x = Bad.craft
+    when fire { x := Bad.A }
+}
+println(moduleTreeVL(usesBad.create.tree))

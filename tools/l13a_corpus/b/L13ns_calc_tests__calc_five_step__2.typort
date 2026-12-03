@@ -1,0 +1,18 @@
+
+def add_right_eq(a: Nat, b: Nat, c: Nat, h: Eq a b): Eq (a + c) (b + c) =
+    match c { case zero =>
+        trans(add_zero_right(a), trans(h, symm(add_zero_right(b))))
+    case succ(k) => let ih = add_right_eq(a, b, k, h);
+        trans(add_succ_right(a, k), trans(cong_succ(ih), symm(add_succ_right(b, k)))) }
+def add_left_eq(a: Nat, b: Nat, c: Nat, h: Eq a b): Eq (c + a) (c + b) =
+    trans(add_comm(c, a), trans(add_right_eq(a, b, c, h), symm(add_comm(c, b))))
+def double_distrib_calc(x: Nat, y: Nat): Eq (double (x + y)) (double(x) + double(y)) =
+    calc {
+        double (x + y) = ((x + y) + x) + y by symm(add_assoc(x + y, x, y))
+        ((x + y) + x) + y = (x + (y + x)) + y by add_right_eq((x + y) + x, x + (y + x), y, add_assoc(x, y, x))
+        (x + (y + x)) + y = (x + (x + y)) + y by add_right_eq(x + (y + x), x + (x + y), y, add_left_eq(y + x, x + y, x, add_comm(y, x)))
+        (x + (x + y)) + y = ((x + x) + y) + y by add_right_eq(x + (x + y), (x + x) + y, y, symm(add_assoc(x, x, y)))
+        ((x + x) + y) + y = (x + x) + (y + y) by add_assoc(x + x, y, y)
+    }
+def r = double_distrib_calc 3 4
+println (match r { case refl(a) => a })

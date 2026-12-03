@@ -1,0 +1,6 @@
+
+def neg_g: Eq (7 + 0) (0 + 7) =
+    calc {
+        7 + 0 = 7 by add_zero_right 7
+        garbage1 = garbage2 by symm (add_zero_left 7)
+    }

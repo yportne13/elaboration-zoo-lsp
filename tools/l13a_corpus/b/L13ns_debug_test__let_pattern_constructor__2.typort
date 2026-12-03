@@ -1,0 +1,1 @@
+println(let Product { a, b } = new Product(1, 2); a)

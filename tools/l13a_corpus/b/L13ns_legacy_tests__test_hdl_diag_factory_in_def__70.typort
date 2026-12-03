@@ -1,0 +1,11 @@
+
+#[derive(Bundle)]
+struct MyBus {
+    data: UInt[8]
+}
+
+def buildBus = MyBus.create
+
+module Test {
+    let m = buildBus
+}

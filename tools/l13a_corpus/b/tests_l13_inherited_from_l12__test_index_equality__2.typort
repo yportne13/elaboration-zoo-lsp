@@ -1,0 +1,15 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl[a: A] -> Eq[A] a a
+}
+
+def two = succ (succ zero)
+
+def three = succ (succ (succ zero))
+
+def bad: Eq two three = refl

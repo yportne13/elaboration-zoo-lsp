@@ -1,0 +1,16 @@
+
+module bGpio {
+    input pinRead = Bits[4]
+    input clr = Bits[4]
+    input g_out = Bits[4]
+    input g_oe = Bits[4]
+    output pinWrite = Bits[4]
+    output pinWE = Bits[4]
+    output sampled = Bits[4]
+    output irq = Bits[4]
+    let io = GpioIO.mk(pinRead, pinWrite, pinWE, newBitsNamed("b_g_in", 4), g_out, g_oe, newBitsNamed("b_g_int", 4))
+    let _d = gpioCtrl(io, clr)
+    sampled := io.input
+    irq := io.interrupts
+}
+println(moduleTreeVL(bGpio.create.tree))

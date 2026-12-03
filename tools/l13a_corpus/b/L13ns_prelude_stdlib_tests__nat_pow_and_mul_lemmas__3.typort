@@ -1,0 +1,18 @@
+
+println (nat_pow 2 10)
+println (nat_pow 3 0)
+def c: Nat =
+    match mul_comm 3 4 {
+        case refl(a) => a
+    }
+println c
+def d: Nat =
+    match mul_assoc 2 3 4 {
+        case refl(a) => a
+    }
+println d
+def e: Nat =
+    match mul_distrib_left 2 3 4 {
+        case refl(a) => a
+    }
+println e

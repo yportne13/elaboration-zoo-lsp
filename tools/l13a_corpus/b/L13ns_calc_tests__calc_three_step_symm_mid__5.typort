@@ -1,0 +1,9 @@
+
+def three_symm_mid(n: Nat): Eq ((n + 0) + 0) (0 + n) =
+    calc {
+        (n + 0) + 0 = n + 0 by add_zero_right(n + 0)
+        n + 0 = n by symm(add_zero_right(n))
+        n = 0 + n by symm(add_zero_left(n))
+    }
+def r = three_symm_mid 5
+println (match r { case refl(a) => a })

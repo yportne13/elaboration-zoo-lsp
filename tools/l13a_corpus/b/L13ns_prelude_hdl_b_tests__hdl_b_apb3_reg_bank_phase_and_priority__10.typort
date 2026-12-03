@@ -1,0 +1,16 @@
+
+module bApb3Bank {
+    output r0v = UInt[32]
+    let bus = Apb3.mk(newUIntNamed("PADDR", 32), newBitsNamed("PSEL", 1), newBoolNamed("PENABLE"),
+                      newBoolNamed("PREADY"), newBoolNamed("PWRITE"), newBitsNamed("PWDATA", 32),
+                      newBitsNamed("PRDATA", 32), newBoolNamed("PSLVERROR"))
+    let sbus = apb3AsSlave(bus)
+    sbus.PREADY := true
+    sbus.PSLVERROR := false
+    let r0 = newUIntRegNamed("r0", 32)
+    let bank = Apb3RegBank.mk(sbus)
+    let _d = bank.regReadWrite(0, r0)
+    let _d2 = bank.readDefault()
+    r0v := r0
+}
+println(moduleTreeVL(bApb3Bank.create.tree))

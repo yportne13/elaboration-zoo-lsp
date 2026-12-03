@@ -1,0 +1,6 @@
+
+def mkSig = autoUInt(8)
+
+module Test {
+    let a = mkSig
+}

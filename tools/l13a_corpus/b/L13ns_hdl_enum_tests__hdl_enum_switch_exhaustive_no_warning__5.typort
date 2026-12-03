@@ -1,0 +1,13 @@
+{}
+module fsmDecode {{
+    input adv = Bool
+    let st = FsmState.regInit(FsmState.IDLE)
+    when adv {{ st := FsmState.DONE }}
+    let last = FsmState.craft
+    switch st {{
+        is FsmState.IDLE {{ last := FsmState.RUN  }}
+        is FsmState.RUN  {{ last := FsmState.DONE }}
+        is FsmState.DONE {{ last := FsmState.IDLE }}
+    }}
+}}
+println(moduleTreeVL(fsmDecode.create.tree))

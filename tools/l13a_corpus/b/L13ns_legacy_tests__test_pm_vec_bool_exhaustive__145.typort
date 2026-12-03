@@ -1,0 +1,7 @@
+
+def test[l: Nat](x: Vec[Boolean] l): Boolean = match (l, x) {
+    case (zero, nil) => true
+    case (succ(m), cons(_, _)) => false
+}
+
+println (test (cons(true, nil)))

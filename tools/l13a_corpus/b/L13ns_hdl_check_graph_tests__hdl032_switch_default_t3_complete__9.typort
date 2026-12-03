@@ -1,0 +1,16 @@
+
+module switchCov {
+    input sel = UInt[2]
+    input a = UInt[4]
+    input b = UInt[4]
+    input c = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    switch sel {
+        is 0 { s := a }
+        is 1 { s := b }
+        default { s := c }
+    }
+    q := s
+}
+println(moduleTreeVL(switchCov.create.tree))

@@ -1,0 +1,20 @@
+
+def t16wCdA: ClockDomain = ClockDomain.mk "clk_a" "rst_a" Async RisingEdge ActiveHigh
+def t16wCdB: ClockDomain = ClockDomain.mk "clk_b" "rst_b" Async RisingEdge ActiveHigh
+module t16WriteChain[cdA] {
+    input pushValid = Bool
+    input pushData = UInt[4]
+    output q = UInt[4]
+    let mem = newMemUIntNamed("m", 4, 4)
+    let wr = newUIntRegInitNatNamed("wr", 3, 0)
+    let s1 = newUIntRegCdNamed("s1", 4, t16wCdB)
+    let _ = createSignalExpr("", regAssignCd(s1.zz_expr, wr.zz_expr, t16wCdB))
+    let s2 = newUIntRegCdNamed("s2", 4, t16wCdB)
+    let _ = createSignalExpr("", regAssignCd(s2.zz_expr, s1.zz_expr, t16wCdB))
+    let _ = whenBegin(pushValid.zz_expr)
+    let _ = createSignalExpr("", memWrite(mem.zz_expr, wr.zz_expr, pushData.zz_expr, literal(1)))
+    let _ = createSignalExpr("", regAssign(wr.zz_expr, binary(wr.zz_expr, "+", literal(1))))
+    let _ = whenEnd(unit)
+    q := s2
+}
+println(moduleTreeVL(t16WriteChain.create[t16wCdA].tree))

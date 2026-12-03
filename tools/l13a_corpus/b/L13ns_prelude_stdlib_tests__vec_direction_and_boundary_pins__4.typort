@@ -1,0 +1,21 @@
+
+def v0: Vec[Nat] 0 = nil
+def v1: Vec[Nat] 1 = cons 7 nil
+def v2: Vec[Nat] 2 = cons 1 (cons 2 nil)
+def v3: Vec[Nat] 3 = cons 1 (cons 2 (cons 3 nil))
+println (v1.append v2).to_list.show
+println (v2.append v1).to_list.show
+println (v0.append v3).to_list.show
+println (v3.append v0).to_list.show
+println (v3.snoc 9).to_list.show
+println (v0.snoc 5).to_list.show
+println v3.reverse.to_list.show
+println v3.head
+println v3.tail.to_list.show
+println v3.at (2, 99)
+println v3.at (5, 99)
+println v0.at (0, 99)
+println ((v3.map (x => x + 1)).to_list).show
+println ((v3.zip v3).to_list.map (p => p.snd)).show
+println (v3.foldl 0 (a => x => a * 10 + x))
+println (v3.fold 0 (a => x => a * 10 + x))

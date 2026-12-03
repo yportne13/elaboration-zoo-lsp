@@ -1,0 +1,12 @@
+
+module Test {
+    let a = newSIntRegInitNatNamed("reg_a", 8, 0)
+    let b = newUIntRegInitNatNamed("reg_b", 16, 3)
+    let c = newBitsRegInitNatNamed("reg_c", 32, 5)
+    a := a + 1
+    b := b - 1
+    let d = Bits[32]
+    c := c ^ d
+}
+
+println(moduleTreeVL(Test.create.tree))

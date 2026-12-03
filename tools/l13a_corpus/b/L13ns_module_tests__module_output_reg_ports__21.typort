@@ -1,0 +1,11 @@
+
+module pulseGen {
+    output reg count = UInt[8] init 0
+    output reg flag = Bool
+    input en = Bool
+    when (en) {
+        count := count + 1
+        flag := !flag
+    }
+}
+println(moduleTreeVL(pulseGen.create.tree))

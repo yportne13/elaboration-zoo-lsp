@@ -1,0 +1,33 @@
+
+module myAdder[w: Nat]
+    input a = UInt[w]
+    input b = UInt[w]
+    output sum = UInt[w]
+    input en = Bool
+{
+    sum := en.mux(a + b, a)
+}
+module top8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input en = Bool
+    output sum = UInt[8]
+    let u = myAdder.create[8]
+    u.a := a
+    u.b := b
+    u.en := en
+    sum := u.sum
+}
+module top16 {
+    input a = UInt[16]
+    input b = UInt[16]
+    input en = Bool
+    output sum = UInt[16]
+    let u = myAdder.create[16]
+    u.a := a
+    u.b := b
+    u.en := en
+    sum := u.sum
+}
+println(moduleTreeVL(top8.create.tree))
+println(moduleTreeVL(top16.create.tree))

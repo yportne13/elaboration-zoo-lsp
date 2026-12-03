@@ -1,0 +1,9 @@
+
+def myCd: ClockDomain = ClockDomain.mk "myclk" "myrst" Async RisingEdge ActiveHigh
+module foo[myCd] {
+    let a = UInt[8]
+    let b = UInt[8]
+    let s = UInt[8]
+    s := a + b
+}
+println(moduleTreeVL(foo.create[myCd].tree))

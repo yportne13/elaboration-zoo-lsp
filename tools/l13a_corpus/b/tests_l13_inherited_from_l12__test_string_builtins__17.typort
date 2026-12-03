@@ -1,0 +1,7 @@
+
+def c : String = string_concat "foo" "bar"
+println c
+println (str_eq "foo" "foo")
+println (str_eq "foo" "bar")
+println (str_indent2 "a
+b")

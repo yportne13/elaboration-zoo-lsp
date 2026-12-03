@@ -1,0 +1,9 @@
+
+class Point {
+    let x: Nat = 1
+    def get: Nat = this.x
+    static def make: Point = Point.create
+    static def doubleX(p: Point): Nat = p.x * 2
+}
+println (Point.make.get)
+println (Point.doubleX (Point.make))

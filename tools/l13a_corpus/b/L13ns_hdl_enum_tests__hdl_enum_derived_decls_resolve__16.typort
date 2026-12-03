@@ -1,0 +1,5 @@
+{}
+def cnt: Nat = FsmState.count
+def ord: Nat = FsmState.hdlEnumOrdinal(FsmState.RUN)
+println(nat_to_dec(cnt))
+println(nat_to_dec(ord))

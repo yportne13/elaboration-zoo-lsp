@@ -1,0 +1,8 @@
+{}
+module enumDelay {{
+    input tick = Bool
+    let st = FsmState.regInit(FsmState.IDLE)
+    when tick {{ st := FsmState.RUN }}
+    let n = regNext(st)
+}}
+println(moduleTreeVL(enumDelay.create.tree))

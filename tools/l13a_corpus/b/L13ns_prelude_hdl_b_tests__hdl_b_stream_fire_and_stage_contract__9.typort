@@ -1,0 +1,9 @@
+
+module bStreamFire {
+    input v = Bool
+    input r = Bool
+    output f = Bool
+    let s = Stream.mk(v, r, newUIntNamed("s_payload", 4))
+    f := s.fire
+}
+println(moduleTreeVL(bStreamFire.create.tree))

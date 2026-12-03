@@ -1,0 +1,15 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+trait Say {
+    def say(x: Nat): String
+}
+
+impl[T] Say for T {
+    def say(x: Nat): String = "hello"
+}
+
+println (zero.say zero)

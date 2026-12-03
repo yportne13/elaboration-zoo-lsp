@@ -1,0 +1,8 @@
+
+def zero_add_comm_calc(n: Nat): Eq (0 + n) (n + 0) =
+    calc {
+        0 + n = n by add_zero_left n
+        n = n + 0 by symm (add_zero_right n)
+    }
+def r = zero_add_comm_calc 5
+println (match r { case refl(a) => a })

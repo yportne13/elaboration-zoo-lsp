@@ -1,0 +1,7 @@
+
+module typoB {
+    input sel = MyTypo
+    output y = Bool
+    y := sel
+}
+println(moduleTreeVL(typoB.create.tree))

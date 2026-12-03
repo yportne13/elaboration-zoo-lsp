@@ -1,0 +1,16 @@
+
+module ftwFragmentThrow {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = UInt[8]
+    input drop = Bool
+    input dn_ready = Bool
+    let si = Stream.mk(in_valid, in_ready, in_data)
+    let frag = streamToFragmentUInt(si)
+    let fd = fragmentThrowWhenUInt(frag, drop)
+    let so = fragmentToStreamUInt(fd)
+    output outValid = Bool
+    outValid := so.valid
+    so.ready := dn_ready
+}
+println(moduleTreeVL(ftwFragmentThrow.create.tree))

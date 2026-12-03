@@ -1,0 +1,4 @@
+
+def U4 : Type 5 = Type 4
+enum Bad [A : U4] { mk }
+def leak : Type 0 = Bad[Type 3]

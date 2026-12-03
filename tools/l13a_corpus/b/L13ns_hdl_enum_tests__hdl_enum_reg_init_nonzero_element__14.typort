@@ -1,0 +1,9 @@
+{}
+module fsmStart {{
+    input tick = Bool
+    output busy = Bool
+    let st = FsmState.regInit(FsmState.RUN)
+    when tick {{ st := FsmState.DONE }}
+    busy := st =/= FsmState.IDLE
+}}
+println(moduleTreeVL(fsmStart.create.tree))

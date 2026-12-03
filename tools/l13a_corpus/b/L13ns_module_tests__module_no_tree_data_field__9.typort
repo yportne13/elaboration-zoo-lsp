@@ -1,0 +1,6 @@
+
+module solo {
+    let a = UInt[8]
+}
+def t = solo.create.tree
+println(solo.create.tree_data)

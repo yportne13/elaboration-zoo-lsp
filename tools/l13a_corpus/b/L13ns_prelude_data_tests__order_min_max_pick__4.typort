@@ -1,0 +1,8 @@
+
+println (ordering_min 3 2 nat_compare)
+println (ordering_max 3 2 nat_compare)
+println (ordering_min 2 2 nat_compare)
+println (ordering_max 2 2 nat_compare)
+println ((nat_compare 1 2).pick 10 20 30)
+println ((nat_compare 2 2).pick 10 20 30)
+println ((nat_compare 3 2).pick 10 20 30)

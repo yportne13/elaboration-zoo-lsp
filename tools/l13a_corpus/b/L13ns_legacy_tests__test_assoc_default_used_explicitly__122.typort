@@ -1,0 +1,20 @@
+
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+trait Container {
+    type Item = Nat
+    def get: Item
+}
+
+impl Container for Nat {
+    // Item defaults to Nat — not specified here
+    def get: Nat = succ zero
+}
+
+def test[c: Container[Nat]](x: Nat): Nat = c.get x
+println (test (succ zero))

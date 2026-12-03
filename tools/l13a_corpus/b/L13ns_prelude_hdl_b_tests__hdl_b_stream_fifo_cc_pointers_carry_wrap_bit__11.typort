@@ -1,0 +1,19 @@
+
+def bCdA: ClockDomain = ClockDomain.mk "clk_a" "rst_a" Async RisingEdge ActiveHigh
+def bCdB: ClockDomain = ClockDomain.mk "clk_b" "rst_b" Async RisingEdge ActiveHigh
+
+module bFifoCC[cdA] {
+    input pushValid = Bool
+    input pushData = UInt[4]
+    output pushReady = Bool
+    output popValid = Bool
+    output popData = UInt[4]
+    let io = StreamFifoCCIO.mk[4, 4](
+        pushValid, newBoolNamed("b_pushReady_i"), pushData,
+        newBoolNamed("b_popValid_i"), newUIntNamed("b_popData_i", 4), newUIntNamed("b_occ", 3))
+    let _d = streamFifoCC[4][4](io, cdA, bCdB)
+    pushReady := io.pushReady
+    popValid := io.popValid
+    popData := io.popData
+}
+println(moduleTreeVL(bFifoCC.create[bCdA].tree))

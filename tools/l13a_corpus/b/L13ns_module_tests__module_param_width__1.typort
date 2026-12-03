@@ -1,0 +1,8 @@
+
+module adder[w: Nat] {
+    let a = UInt[w]
+    let b = UInt[w]
+    let sum = UInt[w + 1]
+    sum := a +^ b
+}
+println(moduleTreeVL(adder.create[8].tree))

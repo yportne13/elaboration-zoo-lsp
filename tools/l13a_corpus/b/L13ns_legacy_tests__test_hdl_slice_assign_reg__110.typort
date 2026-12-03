@@ -1,0 +1,11 @@
+
+module Test {
+    reg a = UInt[8]
+    reg b = UInt[4]
+    let cond = Bool
+    when cond {
+        a.slice[3, 0] := b
+    }
+}
+
+println(moduleTreeVL(Test.create.tree))

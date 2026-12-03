@@ -1,0 +1,5 @@
+
+def g = get_global "l13_prim_safety_ghost_key"
+println "before"
+println g
+println "survived"

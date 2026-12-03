@@ -1,0 +1,6 @@
+
+def neg_f: Eq (7 + 0) (0 + 7) =
+    calc {
+        7 + 0 by add_zero_right 7 = 7
+        7 = 0 + 7
+    }

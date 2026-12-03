@@ -1,0 +1,10 @@
+
+module whenElseWhen {
+    let a = UInt[8]
+    let b = UInt[8]
+    let c = UInt[8]
+    let sel = UInt[2]
+    let out = UInt[8]
+    when sel === 0 { out := a } elsewhen sel === 1 { out := b } otherwise { out := c }
+}
+println(moduleTreeVL(whenElseWhen.create.tree))

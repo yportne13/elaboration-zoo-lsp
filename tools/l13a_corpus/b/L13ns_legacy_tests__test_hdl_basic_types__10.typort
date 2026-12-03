@@ -1,0 +1,10 @@
+
+module Test {
+    let a = UInt[8]
+    let b = UInt[8]
+    let c = SInt[16]
+    let d = Bits[32]
+    let e = Bool
+    let f = Bits[33]
+    f := e ## d
+}

@@ -1,0 +1,7 @@
+
+module Test[cd] {
+    reg r = UInt[8] init 5
+    let a = UInt[8]
+    r := a
+}
+println(moduleTreeVL(Test.create[ClockDomain.mk "clk_i" "rst_n" Sync RisingEdge ActiveLow].tree))

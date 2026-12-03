@@ -1,0 +1,12 @@
+
+module fsmBareBlock {
+    input go = Bool
+    output st = UInt[1]
+    let ctrl = fsmNew[1](2)
+    let sA = ctrl.state(0)
+    let sB = ctrl.state(1)
+    sA.whenIsActive { u => when go { sB.goto() } }
+    sB.noExitCheck()
+    st := ctrl.stateReg
+}
+println(moduleTreeVL(fsmBareBlock.create.tree))

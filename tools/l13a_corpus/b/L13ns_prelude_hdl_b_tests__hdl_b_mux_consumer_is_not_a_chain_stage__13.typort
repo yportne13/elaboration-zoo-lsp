@@ -1,0 +1,21 @@
+
+def t16CdA: ClockDomain = ClockDomain.mk "clk_a" "rst_a" Async RisingEdge ActiveHigh
+def t16CdB: ClockDomain = ClockDomain.mk "clk_b" "rst_b" Async RisingEdge ActiveHigh
+module t16MuxConsumer[cdA] {
+    input d = UInt[4]
+    input en = Bool
+    output q = UInt[4]
+    output held = UInt[4]
+    let src = newUIntRegCdNamed("src", 4, cdA)
+    let _ = createSignalExpr("", regAssignCd(src.zz_expr, d.zz_expr, cdA))
+    let s1 = newUIntRegCdNamed("s1", 4, t16CdB)
+    let _ = createSignalExpr("", regAssignCd(s1.zz_expr, src.zz_expr, t16CdB))
+    let s2 = newUIntRegCdNamed("s2", 4, t16CdB)
+    let _ = createSignalExpr("", regAssignCd(s2.zz_expr, s1.zz_expr, t16CdB))
+    q := s2
+    let cons = newUIntRegCdNamed("cons", 4, t16CdB)
+    let next = Expr.mux(en.zz_expr, s2.zz_expr, cons.zz_expr)
+    let _ = createSignalExpr("", regAssignCd(cons.zz_expr, next, t16CdB))
+    held := cons
+}
+println(moduleTreeVL(t16MuxConsumer.create[t16CdA].tree))

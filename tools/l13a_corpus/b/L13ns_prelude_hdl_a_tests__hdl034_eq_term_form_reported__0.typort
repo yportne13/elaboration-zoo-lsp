@@ -1,0 +1,12 @@
+
+module eqTermDead {
+    input sel = UInt[2]
+    input a = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    when (sel == 0) && (sel == 1) {
+        s := a
+    }
+    q := s
+}
+println(moduleTreeVL(eqTermDead.create.tree))

@@ -1,0 +1,9 @@
+
+def store : Type 0 = create_global "k" "v"
+def upd : Type 0 = change_mutable "k" (s => string_concat s "!")
+def g1 : String = get_global "k"
+println g1
+def g2 : String = get_global_default "k" "fb"
+println g2
+def g3 : String = get_global_default "nope" "fb"
+println g3

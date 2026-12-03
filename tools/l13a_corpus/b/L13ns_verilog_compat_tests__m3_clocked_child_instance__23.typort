@@ -1,0 +1,12 @@
+
+module vCount2(input clk, input [7:0] d, output reg [7:0] q);
+    always @(posedge clk) begin
+        q <= d;
+    end
+endmodule
+module vTop(input clk, input [7:0] din, output [7:0] dout);
+    wire [7:0] w;
+    vCount2 u1 (.clk(clk), .d(din), .q(w));
+    assign dout = w;
+endmodule
+println (moduleTreeVL(vTop.create.tree))

@@ -1,0 +1,20 @@
+
+def o1: Option[Nat] = Some 3
+def o0: Option[Nat] = None
+def r1: Result[Nat, Boolean] = err true
+def r0: Result[Nat, Boolean] = ok 4
+def e0: Either[Nat, Boolean] = left 5
+def e1: Either[Nat, Boolean] = right true
+println (o1.unwrap_or_else (u => 9))
+println (o0.unwrap_or_else (u => 9))
+println (o1.map_or_else (u => 8) (x => x + 1))
+println (o0.map_or_else (u => 8) (x => x + 1))
+println ((o1.ok_or false).elim (x => x) (b => 9))
+println ((o0.ok_or false).elim (x => x) (b => 9))
+println (r1.unwrap_or_else (b => 7))
+println (r0.unwrap_or_else (b => 7))
+println (r1.map_or_else (b => 7) (x => x * 2))
+println (r0.map_or_else (b => 7) (x => x * 2))
+println e1.right_to_option.show
+println e0.right_to_option.is_none.show
+println (either_right_to_option e0).show

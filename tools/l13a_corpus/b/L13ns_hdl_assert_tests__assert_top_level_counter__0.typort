@@ -1,0 +1,13 @@
+
+module aCounter {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en {
+        count := count + 1
+    }
+    assert(count < 100, "count overflow")
+    when (count >= 50) {
+        assert(count < 100, "half-way guard")
+    }
+}
+println(moduleTreeVL(aCounter.create.tree))

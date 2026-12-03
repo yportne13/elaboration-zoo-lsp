@@ -1,0 +1,9 @@
+
+class Tally {
+    let n: Nat = 2
+    def add(dx: Nat): Tally = Tally.mk (this.n + dx)
+    def get: Nat = this.n
+    def add2: Nat = this.add(2).get
+}
+println (Tally.create.add(3).get)
+println (Tally.create.add2)

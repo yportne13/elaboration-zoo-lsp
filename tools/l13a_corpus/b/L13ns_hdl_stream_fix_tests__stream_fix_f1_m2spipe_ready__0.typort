@@ -1,0 +1,15 @@
+
+module f1M2sPipe {
+    input push_valid = Bool
+    output push_ready = Bool
+    input push_data = UInt[8]
+    input dn_ready = Bool
+    let push = Stream.mk(push_valid, push_ready, push_data)
+    let p1 = streamM2sPipeUInt(push)
+    output outValid = Bool
+    output outData = UInt[8]
+    outValid := p1.valid
+    outData := p1.payload
+    p1.ready := dn_ready
+}
+println(moduleTreeVL(f1M2sPipe.create.tree))

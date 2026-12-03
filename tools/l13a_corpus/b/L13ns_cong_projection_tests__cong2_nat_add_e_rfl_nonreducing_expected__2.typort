@@ -1,0 +1,5 @@
+
+def ps(m: Nat, n: Nat, k: Nat, e: Eq m n): Eq (m + k) (n + k) =
+    cong2 nat_add e rfl
+def r = ps 2 2 3 (rfl)
+println (match r { case refl(a) => a })

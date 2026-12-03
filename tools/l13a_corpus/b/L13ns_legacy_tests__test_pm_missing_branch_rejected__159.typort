@@ -1,0 +1,5 @@
+
+def bad_missing(x: Boolean): Boolean =
+    match x {
+        case true => false
+    }

@@ -1,0 +1,4 @@
+
+struct S[w: Nat] { f: _ }
+def mkk[w: Nat]: S[w] = S.mk 5
+println (mkk[3].f)

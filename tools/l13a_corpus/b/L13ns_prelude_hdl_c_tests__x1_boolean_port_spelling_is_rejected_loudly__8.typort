@@ -1,0 +1,7 @@
+
+module aliasB {
+    input sel = Boolean
+    output y = Bool
+    y := sel
+}
+println(moduleTreeVL(aliasB.create.tree))

@@ -1,0 +1,85 @@
+
+#[derive(Bundle)]
+struct InnerBus {
+    value: UInt[8]
+    strobe: Bool
+}
+
+#[derive(Bundle)]
+struct OuterBus {
+    inner: InnerBus
+    ready: Bool
+}
+
+#[derive(Bundle)]
+struct MyBus[w: Nat] {
+    data: UInt[w]
+    valid: Bool
+}
+
+impl IMasterSlave for InnerBus {
+    def asMaster: InnerBus =
+        let _ = out(this.value);
+        let _ = in(this.strobe);
+        this
+}
+
+impl IMasterSlave for OuterBus {
+    def asMaster: OuterBus =
+        let _ = out(this.inner);
+        let _ = in(this.ready);
+        this
+}
+
+impl[w: Nat] IMasterSlave for MyBus[w] {
+    def asMaster: MyBus[w] =
+        let _ = out(this.data);
+        let _ = in(this.valid);
+        this
+}
+
+module FlatConn {
+    let master = OuterBus.create.asMaster
+    let slave = OuterBus.create.asSlave
+    master <> slave
+}
+
+module FlatTwoAssigns {
+    let master = OuterBus.create.asMaster
+    let slave = OuterBus.create.asSlave
+    master := slave
+    slave := master
+}
+
+module ParamConn {
+    let master = MyBus.create[8].asMaster
+    let slave = MyBus.create[8].asSlave
+    master <> slave
+}
+
+module ParamTwoAssigns {
+    let master = MyBus.create[8].asMaster
+    let slave = MyBus.create[8].asSlave
+    master := slave
+    slave := master
+}
+
+module NestedConn {
+    let master = OuterBus.create.asMaster
+    let slave = OuterBus.create.asSlave
+    master <> slave
+}
+
+module NestedTwoAssigns {
+    let master = OuterBus.create.asMaster
+    let slave = OuterBus.create.asSlave
+    master := slave
+    slave := master
+}
+
+println(moduleTreeVL(FlatConn.create.tree))
+println(moduleTreeVL(FlatTwoAssigns.create.tree))
+println(moduleTreeVL(ParamConn.create.tree))
+println(moduleTreeVL(ParamTwoAssigns.create.tree))
+println(moduleTreeVL(NestedConn.create.tree))
+println(moduleTreeVL(NestedTwoAssigns.create.tree))

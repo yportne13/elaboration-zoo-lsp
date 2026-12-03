@@ -1,0 +1,6 @@
+
+def ok_wild(x: Boolean): Boolean =
+    match x {
+        case true => false
+        case _ => true
+    }

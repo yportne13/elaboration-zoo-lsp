@@ -1,0 +1,10 @@
+
+module aOnlyRead {
+    input a = Bool
+    output y = Bool
+    let only = Bool
+    only := a
+    y := a
+    assert(only, "only is high")
+}
+println(moduleTreeVL(aOnlyRead.create.tree))

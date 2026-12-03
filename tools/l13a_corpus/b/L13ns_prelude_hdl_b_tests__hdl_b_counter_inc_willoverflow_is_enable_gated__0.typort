@@ -1,0 +1,18 @@
+
+module bCounterInc {
+    input en = Bool
+    output ovf = Bool
+    output val = UInt[4]
+    let c = counterInc(4, en)
+    ovf := c.willOverflow
+    val := c.value
+}
+module bCounterFree {
+    output ovf = Bool
+    output val = UInt[4]
+    let c = counter(4)
+    ovf := c.willOverflow
+    val := c.value
+}
+println(moduleTreeVL(bCounterInc.create.tree))
+println(moduleTreeVL(bCounterFree.create.tree))

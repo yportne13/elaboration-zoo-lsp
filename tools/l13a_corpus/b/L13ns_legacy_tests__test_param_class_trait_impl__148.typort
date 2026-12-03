@@ -1,0 +1,11 @@
+
+trait Named {
+    def name: Nat
+}
+
+class Adder[w: Nat] impl Named {
+    let zz_name: Nat = w + 1
+    def name: Nat = this.zz_name
+}
+
+println (Adder.create[5].name)

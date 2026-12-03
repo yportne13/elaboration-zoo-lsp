@@ -1,0 +1,14 @@
+
+module ctrl {
+    let a = UInt[8]
+    let b = UInt[8]
+    let out = UInt[8]
+    when a === 0 {
+        out := b
+    } otherwise {
+        out := a
+    }
+}
+def u = ctrl.create
+println(u.out)
+println(u.a)

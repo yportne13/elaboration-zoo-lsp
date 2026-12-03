@@ -1,0 +1,13 @@
+
+module sliceOk {
+    input a = UInt[8]
+    input b = UInt[3]
+    output y = UInt[3]
+    output z = Bool
+    let t = UInt[8]
+    t.slice[2, 0] := b
+    t[7] := a[7]
+    y := a.slice[4, 2]
+    z := t[3]
+}
+println(moduleTreeVL(sliceOk.create.tree))

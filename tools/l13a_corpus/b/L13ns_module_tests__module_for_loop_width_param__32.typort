@@ -1,0 +1,7 @@
+
+module forWidthDemo {
+    for i in 0 until 3 {
+        let x = UInt[i + 2]
+    }
+}
+println(moduleTreeVL(forWidthDemo.create.tree))

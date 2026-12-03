@@ -1,0 +1,14 @@
+
+module Test {
+    let b = Bits[7]
+    let s = SInt[15]
+    let c = Bool
+    let r1 = Bits[8]
+    let r2 = SInt[16]
+    let r3 = SInt[16]
+    r1 := b ## c
+    r2 := s ## c
+    r3 := c ## s
+}
+
+println(moduleTreeVL(Test.create.tree))

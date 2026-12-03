@@ -1,0 +1,3 @@
+
+def bad(n: Nat): Eq n n =
+    cong (x => x + 1) rfl

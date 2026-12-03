@@ -1,0 +1,3 @@
+{}
+println(moduleTreeVL(SyncRam.create[64, 8].tree))
+println(moduleJsonFull(headModuleDef(SyncRam.create[64, 8].tree.data)))

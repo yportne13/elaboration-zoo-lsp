@@ -1,0 +1,16 @@
+
+module shadowCond {
+    input en = Bool
+    input a = UInt[4]
+    input b = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    when en {
+        s := a
+    }
+    when en {
+        s := b
+    }
+    q := s
+}
+println(moduleTreeVL(shadowCond.create.tree))

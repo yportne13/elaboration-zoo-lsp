@@ -1,0 +1,8 @@
+
+module Test {
+    let a = SInt[4]
+    let b = SInt[8]
+    b := a.resize[8]
+}
+
+println(moduleTreeVL(Test.create.tree))

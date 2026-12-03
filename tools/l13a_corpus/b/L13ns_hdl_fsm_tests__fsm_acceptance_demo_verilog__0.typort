@@ -1,0 +1,27 @@
+
+module fsmDemo {
+    input start = Bool
+    input finish = Bool
+    output done = Bool
+    output st = UInt[2]
+    output isRun = Bool
+    let ctrl = fsmNew[2](4)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    let sDone = ctrl.state(2)
+    sDone.noExitCheck()
+    whenIsActive(sIdle) {
+        when start { sRun.goto() }
+    }
+    whenIsActive(sRun) {
+        when finish { sDone.goto() } otherwise { sIdle.goto() }
+    }
+    whenIsActive(sDone) {
+        done := true
+    }
+    onEntry(sDone) { done := true }
+    onExit(sIdle) { done := false }
+    st := ctrl.stateReg
+    isRun := sRun.isActive
+}
+println(moduleTreeVL(fsmDemo.create.tree))

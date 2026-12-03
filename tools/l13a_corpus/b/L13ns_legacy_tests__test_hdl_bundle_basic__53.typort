@@ -1,0 +1,14 @@
+
+#[derive(Bundle)]
+struct MyBus {
+    data: UInt[8]
+    valid: Bool
+}
+
+module Test {
+    let bus1 = MyBus.create
+    let bus2 = MyBus.create
+    bus1 := bus2
+}
+
+println(moduleTreeVL(Test.create.tree))

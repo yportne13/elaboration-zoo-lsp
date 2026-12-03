@@ -1,0 +1,11 @@
+
+module counterDemo {
+    let a = UInt[8]
+    let b = UInt[8]
+    let sum = UInt[8]
+    sum := a + b
+}
+def u = counterDemo.create
+println(u.a)
+println(u.sum)
+println(moduleTreeVL(u.tree))

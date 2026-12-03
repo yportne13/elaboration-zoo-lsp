@@ -1,0 +1,15 @@
+
+def bCdA: ClockDomain = ClockDomain.mk "clk_a" "rst_a" Async RisingEdge ActiveHigh
+def bCdB: ClockDomain = ClockDomain.mk "clk_b" "rst_b" Async RisingEdge ActiveHigh
+
+module bMemCcd[bCd] {
+    input addr = UInt[3]
+    input wdata = UInt[8]
+    input we = Bool
+    output rd = UInt[8]
+    let ram = memUInt(8, 8)
+    ram.write(addr, wdata, we)
+    let r = ram.readSyncCCD(addr, bCdB)
+    rd := r
+}
+println(moduleTreeVL(bMemCcd.create[bCdA].tree))

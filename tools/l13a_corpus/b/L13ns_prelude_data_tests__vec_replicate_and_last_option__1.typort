@@ -1,0 +1,14 @@
+
+def vr: Vec[Nat] 3 = vec_replicate 3 7
+def v0: Vec[Nat] 0 = nil
+def v2: Vec[Nat] 2 = cons 1 (cons 2 nil)
+def v3: Vec[Nat] 3 = vec_replicate 3 7
+println vr.len
+println vr.to_list.show
+println (vec_last_option vr).show
+println (vec_last_option v0).show
+println (vec_last_option (vec_replicate 1 5)).show
+// append 方向钉：[1, 2] ++ [7, 7, 7]（不是反过来）
+println (v2.append v3).to_list.show
+// snoc 方向钉：[1, 2].snoc 3 -> [1, 2, 3]
+println (v2.snoc 3).to_list.show

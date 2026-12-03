@@ -1,0 +1,8 @@
+
+module Test {
+    let a = UInt[8]
+    let en = Bool
+    let r = regNextWhen(a, en)
+}
+
+println(moduleTreeVL(Test.create.tree))

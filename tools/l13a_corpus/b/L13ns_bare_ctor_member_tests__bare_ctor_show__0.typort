@@ -1,0 +1,5 @@
+
+def a: String = lnil.show
+println a
+println lnil.show
+println None.show

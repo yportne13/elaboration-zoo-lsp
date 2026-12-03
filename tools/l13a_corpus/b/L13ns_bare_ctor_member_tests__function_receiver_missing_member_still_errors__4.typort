@@ -1,0 +1,3 @@
+
+def f(x: Nat): Nat = x
+println f.nosuchmethod

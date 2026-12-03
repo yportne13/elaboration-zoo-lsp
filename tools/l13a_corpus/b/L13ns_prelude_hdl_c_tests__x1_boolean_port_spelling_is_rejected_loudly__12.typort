@@ -1,0 +1,5 @@
+
+module outRegBad {
+    output reg q = Boolean
+}
+println(moduleTreeVL(outRegBad.create.tree))

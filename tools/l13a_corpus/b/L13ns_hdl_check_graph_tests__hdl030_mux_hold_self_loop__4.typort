@@ -1,0 +1,14 @@
+
+module muxHold {
+    input sel = Bool
+    input d = UInt[8]
+    output qo = UInt[8]
+    let y = UInt[8]
+    when sel {
+        y := y
+    } otherwise {
+        y := d
+    }
+    qo := y
+}
+println(moduleTreeVL(muxHold.create.tree))

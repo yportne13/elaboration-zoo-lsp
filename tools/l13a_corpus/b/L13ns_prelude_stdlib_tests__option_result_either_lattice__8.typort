@@ -1,0 +1,12 @@
+
+def o: Option[Nat] = Some 5
+def oz: Option[Nat] = None
+println o.to_list.show
+// option_to_either 把 Option 值放右边：Some 5 → right 5，None → left if_none
+println (option_to_either o true).elim (b => 0) (x => x + 1)
+println (option_to_either oz true).elim (b => 0) (x => x + 1)
+def e3: Either[Nat, Boolean] = left 1
+println e3.left_to_option.show
+def r: Result[Nat, Boolean] = ok 3
+println (r.elim (x => x * 2) (b => 0))
+println (r.map_or 0 (x => x + 1))

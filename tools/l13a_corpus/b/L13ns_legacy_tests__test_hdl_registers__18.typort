@@ -1,0 +1,5 @@
+
+module Test {
+    let reg_val = UInt[8]
+    let reg_out = regNext(reg_val)
+}

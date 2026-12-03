@@ -1,0 +1,11 @@
+
+class other[w: Nat] {
+    let x = w + 1
+}
+class c[w: Nat] {
+    let u = other.create[w]
+    def getx: Nat = this.u.x
+    def getu: Nat = w
+}
+println (c.create[3].getx)
+println (c.create[3].getu)

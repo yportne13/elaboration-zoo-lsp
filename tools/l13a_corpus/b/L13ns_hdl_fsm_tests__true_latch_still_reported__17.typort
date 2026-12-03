@@ -1,0 +1,9 @@
+
+module latchDemo {
+    input en = Bool
+    input d = UInt[8]
+    output q = UInt[8]
+    when en {
+        q := d
+    }
+}

@@ -1,0 +1,3 @@
+
+def v : String = get_global "missing"
+println v

@@ -1,0 +1,9 @@
+
+module Test[w: Nat] {
+    let a = UInt[w]
+    let b = UInt[w]
+    let sum = UInt[w]
+    let carry = UInt[w + 1]
+    sum := a + b
+    carry := a +^ b
+}

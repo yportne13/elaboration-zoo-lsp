@@ -1,0 +1,16 @@
+
+module mixedOut {
+    input a = UInt[8]
+    output reg s = SInt[8] init 0
+    output reg b = Bits[8]
+    s := a.asSInt
+    b := s.asBits
+}
+module bodyOutReg2 {
+    output reg r = UInt[8] init 3
+    output reg en = Bool init 1
+    r := 7
+    en := true
+}
+println(moduleTreeVL(mixedOut.create.tree))
+println(moduleTreeVL(bodyOutReg2.create.tree))

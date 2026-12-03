@@ -1,0 +1,9 @@
+
+module selfLoop {
+    input d = UInt[8]
+    output q = UInt[8]
+    let t = UInt[8]
+    t := t + 1
+    q := t
+}
+println(moduleTreeVL(selfLoop.create.tree))

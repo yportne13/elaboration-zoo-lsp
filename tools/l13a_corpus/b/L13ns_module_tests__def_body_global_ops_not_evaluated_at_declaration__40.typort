@@ -1,0 +1,9 @@
+
+def neverCalled = get_global("ModuleTree")
+def mkReg(): UInt[8] = { reg r2 = UInt[8] }
+module top {
+    output out = UInt[8]
+    let u = mkReg()
+    out := u
+}
+println(moduleTreeVL(top.create.tree))

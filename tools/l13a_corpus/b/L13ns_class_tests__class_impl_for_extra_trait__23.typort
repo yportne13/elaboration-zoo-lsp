@@ -1,0 +1,13 @@
+
+class Point {
+    let x: Nat = 1
+    def get: Nat = this.x
+}
+trait Desc {
+    def desc: Nat
+}
+impl Desc for Point {
+    def desc: Nat = 99
+}
+println (Point.create.get)
+println (Point.create.desc)

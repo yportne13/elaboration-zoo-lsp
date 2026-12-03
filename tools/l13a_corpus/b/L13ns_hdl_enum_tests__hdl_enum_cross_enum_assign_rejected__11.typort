@@ -1,0 +1,7 @@
+{}
+module crossAssign {{
+    input fire = Bool
+    let x = FsmState.craft
+    when fire {{ x := Cmd.NOP }}
+}}
+println(moduleTreeVL(crossAssign.create.tree))

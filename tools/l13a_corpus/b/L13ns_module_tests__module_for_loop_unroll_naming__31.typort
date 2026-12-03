@@ -1,0 +1,9 @@
+
+module forDemo {
+    let a = UInt[8]
+    for i in 0 until 4 {
+        let x = UInt[8]
+        x := a
+    }
+}
+println(moduleTreeVL(forDemo.create.tree))

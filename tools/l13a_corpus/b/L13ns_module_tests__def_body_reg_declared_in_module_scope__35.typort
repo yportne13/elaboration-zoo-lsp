@@ -1,0 +1,12 @@
+
+def delay(x: UInt[8]): UInt[8] = {
+    reg d = UInt[8]
+    d := x
+    d
+}
+module top {
+    input a = UInt[8]
+    output out = UInt[8]
+    out := delay(a)
+}
+println(moduleTreeVL(top.create.tree))

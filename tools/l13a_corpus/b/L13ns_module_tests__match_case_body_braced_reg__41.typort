@@ -1,0 +1,23 @@
+
+enum Opt {
+    none
+    some(v: UInt[8])
+}
+module top {
+    input sel = UInt[8]
+    output out = UInt[8]
+    let o = Opt.some(sel)
+    match o {
+        case some(v) => {
+            reg r = UInt[8]
+            r := v
+            r
+        }
+        case none => {
+            let z = UInt[8]
+            z := 0
+            z
+        }
+    }
+}
+println(moduleTreeVL(top.create.tree))

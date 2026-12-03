@@ -1,0 +1,25 @@
+
+module fsmDemo {
+    input start = Bool
+    input finish = Bool
+    output done = Bool
+    output st = UInt[2]
+    let ctrl = fsmNew[2](4)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    let sDone = ctrl.state(2)
+    sDone.noExitCheck()
+    whenIsActive(sIdle) {
+        when start { sRun.goto() }
+    }
+    whenIsActive(sRun) {
+        when finish { sDone.goto() } otherwise { sIdle.goto() }
+    }
+    // done 有无条件 default：本钉只验证 when(1) default 不误报，
+    // done 缺 default 的真 latch 语义由 true_latch_still_reported 覆盖。
+    done := false
+    whenIsActive(sDone) {
+        done := true
+    }
+    st := ctrl.stateReg
+}

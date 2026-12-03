@@ -1,0 +1,6 @@
+
+module Test {
+    let a = UInt[8]
+    let b = UInt[16]
+    a := b
+}

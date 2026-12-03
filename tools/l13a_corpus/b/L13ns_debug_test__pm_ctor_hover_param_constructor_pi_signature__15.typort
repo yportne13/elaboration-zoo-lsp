@@ -1,0 +1,10 @@
+
+enum Tree {
+    leaf
+    node(l: Tree, r: Tree)
+}
+def depth(t: Tree): Nat =
+    match t {
+        case leaf => 0
+        case node(l, r) => 1
+    }

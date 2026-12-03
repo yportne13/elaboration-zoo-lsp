@@ -1,0 +1,15 @@
+
+module fsmHdl064Covered {
+    input go = Bool
+    let ctrl = fsmNew[2](2)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    when go { ctrl.goto(1) }
+    whenIsActive(sIdle) {
+        when go { sRun.goto() }
+    }
+    whenIsActive(sRun) {
+        when go { sIdle.goto() }
+    }
+}
+println(moduleTreeVL(fsmHdl064Covered.create.tree))

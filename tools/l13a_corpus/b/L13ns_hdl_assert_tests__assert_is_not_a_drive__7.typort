@@ -1,0 +1,10 @@
+
+module aNotDrive {
+    input a = Bool
+    output y = Bool
+    let sig = Bool
+    y := a
+    let undriven = Bool
+    assert(undriven, "undriven cond")
+}
+println(moduleTreeVL(aNotDrive.create.tree))

@@ -1,0 +1,19 @@
+
+module fsmHdl061 {
+    input go = Bool
+    let ctrl = fsmNew[2](4)
+    let sIdle = ctrl.state(0)
+    let sRun = ctrl.state(1)
+    let sWait = ctrl.state(2)
+    let sErr = ctrl.state(3)
+    whenIsActive(sIdle) {
+        when go { sRun.goto() }
+    }
+    whenIsActive(sRun) {
+        when go { sIdle.goto() }
+    }
+    whenIsActive(sWait) {
+        sWait.noExitCheck()
+    }
+}
+println(moduleTreeVL(fsmHdl061.create.tree))

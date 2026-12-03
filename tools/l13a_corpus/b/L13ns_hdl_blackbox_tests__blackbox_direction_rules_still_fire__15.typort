@@ -1,0 +1,10 @@
+{}
+module readsBbIn {{
+    input clk = Bool
+    input we = Bool
+    input addr = UInt[6]
+    let y = UInt[6]
+    let ram = SyncRam.create[64, 8]
+    y := ram.addr
+}}
+println("checked")

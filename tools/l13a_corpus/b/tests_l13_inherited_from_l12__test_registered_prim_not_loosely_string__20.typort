@@ -1,0 +1,3 @@
+
+def bad : String = get_global "file_delete"
+println bad

@@ -1,0 +1,19 @@
+
+def b: Boolean = true
+def o1: Option[Nat] = Some 5
+def o2: Option[Nat] = None
+def r1: Result[Nat, Boolean] = err false
+def e1: Either[Nat, Boolean] = left 1
+println b.show
+println ((1 < 2) && (3 === 3) && !false).show
+println (true =/= false).show
+println (nat_compare 1 2).show
+println (nat_compare 3 1).reverse.show
+println o1.show
+println o2.show
+println (o1.and (Some 6)).show
+println (o2.and (Some 6)).show
+println ((Some (Some 3)).flatten).show
+println r1.show
+println e1.show
+println ((e1.bimap (x => x * 10) (x => x)).show)

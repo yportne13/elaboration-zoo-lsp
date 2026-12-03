@@ -1,0 +1,18 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait A: B {
+    def ma: String
+}
+trait B: A {
+    def mb: String
+}
+
+impl A for Bool {
+    def ma: String = "a"
+}

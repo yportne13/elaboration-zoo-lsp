@@ -1,0 +1,3 @@
+
+def dyn(x : String) : String = get_global x
+println (dyn "a")

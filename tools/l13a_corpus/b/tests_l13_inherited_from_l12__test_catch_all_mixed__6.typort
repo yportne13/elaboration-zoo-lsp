@@ -1,0 +1,20 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Bool {
+    true
+    false
+}
+
+def is_zero(x: Nat): Bool =
+    match x {
+        case zero => true
+        case other => false
+    }
+
+println (is_zero zero)
+println (is_zero (succ zero))
+

@@ -1,0 +1,18 @@
+
+module holdMix {
+    input c = Bool
+    input en = Bool
+    output xo = Bool
+    output yo = Bool
+    let x = Bool
+    let y = Bool
+    when c {
+        x := y
+    } otherwise {
+        x := x
+    }
+    y := x && en
+    xo := x
+    yo := y
+}
+println(moduleTreeVL(holdMix.create.tree))

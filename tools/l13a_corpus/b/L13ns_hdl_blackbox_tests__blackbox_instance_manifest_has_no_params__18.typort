@@ -1,0 +1,15 @@
+{}
+module ramWrapM {{
+    input clk = Bool
+    input we = Bool
+    input addr = UInt[6]
+    input din = UInt[8]
+    output dout = UInt[8]
+    let ram = SyncRam.create[64, 8]
+    ram.clk := clk
+    ram.we := we
+    ram.addr := addr
+    ram.din := din
+    dout := ram.dout
+}}
+println(moduleJsonFull(headModuleDef(ramWrapM.create.tree.data)))

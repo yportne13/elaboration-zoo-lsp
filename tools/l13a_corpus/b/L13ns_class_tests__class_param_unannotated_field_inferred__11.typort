@@ -1,0 +1,7 @@
+
+class c[w: Nat] {
+    let f = 5
+    def get: Nat = w + this.f
+}
+println (c.create[3].get)
+println (c.create[3].f)

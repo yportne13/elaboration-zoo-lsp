@@ -1,0 +1,7 @@
+
+module uM {
+    let a = UInt[8]
+    let _ = unit
+    a := a
+}
+println(moduleTreeVL(uM.create.tree))

@@ -1,0 +1,4 @@
+
+def neg_c: Eq (7 + 0) (0 + 7) = calc
+    7 + 0 = 7 := add_zero_right 7
+    7 = 0 + 7 := symm (add_zero_left 7)

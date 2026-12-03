@@ -1,0 +1,7 @@
+
+class probeReent {
+    let _ = change_mutable_default("ModuleTree", x => x, ModuleTree.mk(0, nil))
+    let _ = change_mutable("ModuleTree", x => get_global("ModuleTree"))
+    let _res: ModuleTree = get_global("ModuleTree")
+}
+println (moduleTreeVL(probeReent.create._res))

@@ -1,0 +1,10 @@
+
+module vSub(input [7:0] x, output [7:0] y);
+    assign y = x;
+endmodule
+module vTop(input [7:0] a, output [7:0] b);
+    wire [7:0] w;
+    vSub u1 (.x(a), .y(w));
+    assign b = w;
+endmodule
+println (moduleTreeVL(vTop.create.tree))

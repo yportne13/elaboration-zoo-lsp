@@ -1,0 +1,16 @@
+
+#[derive(Bundle)]
+struct InnerBus {
+    value: UInt[8]
+}
+
+#[derive(Bundle)]
+struct OuterBus {
+    inner: InnerBus
+}
+
+impl IMasterSlave for OuterBus {
+    def asMaster: OuterBus =
+        let _ = inout(this.inner);
+        this
+}

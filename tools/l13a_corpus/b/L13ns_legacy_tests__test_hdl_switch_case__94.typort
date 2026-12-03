@@ -1,0 +1,9 @@
+
+module Test {
+    let sel = UInt[4]
+    let a = UInt[4]
+    let c = UInt[4]
+    let result = UInt[4]
+    switch sel { is a { result := a } default { result := c } }
+}
+println(moduleTreeVL(Test.create.tree))

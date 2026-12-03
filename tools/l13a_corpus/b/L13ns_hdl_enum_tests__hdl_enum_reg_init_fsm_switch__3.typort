@@ -1,0 +1,16 @@
+{}
+module fsm {{
+    input start = Bool
+    input doneIn = Bool
+    output busy = Bool
+    output outState = UInt[2]
+    let st = FsmState.regInit(FsmState.IDLE)
+    switch st {{
+        is FsmState.IDLE {{ when start  {{ st := FsmState.RUN  }} }}
+        is FsmState.RUN  {{ when doneIn {{ st := FsmState.DONE }} }}
+        is FsmState.DONE {{ st := FsmState.IDLE }}
+    }}
+    busy := st === FsmState.RUN
+    outState := st.asUInt
+}}
+println(moduleTreeVL(fsm.create.tree))

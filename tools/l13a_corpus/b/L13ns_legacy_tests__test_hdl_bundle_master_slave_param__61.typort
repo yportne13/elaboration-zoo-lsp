@@ -1,0 +1,21 @@
+
+#[derive(Bundle)]
+struct MyBus[w: Nat] {
+    data: UInt[w]
+    valid: Bool
+}
+
+impl[w: Nat] IMasterSlave for MyBus[w] {
+    def asMaster: MyBus[w] =
+        let _ = out(this.data);
+        let _ = out(this.valid);
+        this
+}
+
+module Test {
+    let master = MyBus.create[8].asMaster
+    let slave  = MyBus.create[8].asSlave
+    master := slave
+}
+
+println(moduleTreeVL(Test.create.tree))

@@ -1,0 +1,18 @@
+
+#[derive(Bundle)]
+struct InnerBus[w: Nat] {
+    data: UInt[w]
+    valid: Bool
+}
+
+#[derive(Bundle)]
+struct OuterBus[w: Nat] {
+    inner: InnerBus[w]
+    ready: Bool
+}
+
+module Test {
+    let outer = OuterBus.create[8]
+}
+
+println(moduleTreeVL(Test.create.tree))

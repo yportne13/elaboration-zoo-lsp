@@ -1,0 +1,6 @@
+
+struct Point {
+    x: Nat
+    y: Nat
+}
+def f(p: Point): Nat = p.

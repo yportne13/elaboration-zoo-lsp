@@ -1,0 +1,14 @@
+
+trait Named {
+    def name: Nat
+}
+trait Sized {
+    def size: Nat
+}
+class Foo impl Named, Sized {
+    let zz: Nat = 2
+    def name: Nat = this.zz
+    def size: Nat = this.zz + 1
+}
+println (Foo.create.name)
+println (Foo.create.size)

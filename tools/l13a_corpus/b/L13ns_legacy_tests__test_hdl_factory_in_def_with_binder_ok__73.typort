@@ -1,0 +1,6 @@
+
+def mkSig = let x = autoUInt(8);
+    x
+
+def mkReg = let r = newUIntReg(8);
+    r

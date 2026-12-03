@@ -1,0 +1,20 @@
+
+def outParam[A](a: A): A = a
+
+enum Bool {
+    true
+    false
+}
+
+trait Base {
+    def base_method: String
+}
+
+trait Sub: Base {
+    def sub_method: String
+}
+
+impl Sub for Bool {
+    def sub_method: String = "sub_impl"
+    // 缺少 base_method 且没有默认
+}

@@ -1,0 +1,11 @@
+
+def test[n: Nat](a: Vec[Nat] n, b: Vec[Nat] n): Vec[Nat] 0 = match a {
+    case nil => match b {
+        case nil => nil
+    }
+    case cons(aa, at) => match b {
+        case cons(bb, bt) => test at bt
+    }
+}
+
+	println (test (cons(zero, cons(zero, nil))) (cons(succ(zero), cons(succ(zero), nil))))

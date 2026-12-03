@@ -1,0 +1,11 @@
+
+struct Multi {
+    val: Nat
+}
+
+impl Multi {
+    def apply(x: Nat, y: Nat): Nat = this.val + x + y
+}
+
+def m = new Multi(succ (succ (succ zero)))
+println (m (succ (succ zero), succ (succ zero)))

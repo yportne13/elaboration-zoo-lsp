@@ -1,0 +1,23 @@
+
+blackbox PbRam[depth: Nat, w: Nat]
+    generic WIDTH = w
+    generic DEPTH = depth
+    input  clk  = Bool
+    input  addr = UInt[log2Up depth]
+    input  din  = UInt[w]
+    output dout = UInt[w]
+{
+}
+module pbWrap {
+    input clk = Bool
+    input a = UInt[4]
+    input d = UInt[8]
+    output q = UInt[8]
+    let ram = PbRam.create[16, 8]
+    ram.clk := clk
+    ram.addr := a
+    ram.din := d
+    q := ram.dout
+}
+println(moduleTreeVL(PbRam.create[16, 8].tree))
+println(moduleTreeVL(pbWrap.create.tree))

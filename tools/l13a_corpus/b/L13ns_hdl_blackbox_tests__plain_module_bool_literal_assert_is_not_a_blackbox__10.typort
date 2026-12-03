@@ -1,0 +1,8 @@
+
+module plainMarker {
+    input a = Bool
+    output y = Bool
+    y := a
+    assert(false.into, "parameter X = 1")
+}
+println(moduleTreeVL(plainMarker.create.tree))

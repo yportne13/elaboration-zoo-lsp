@@ -1,0 +1,10 @@
+
+macro_rules optm {
+    ($a: ident $( [ $b: ident ] )? ) => {
+        def $a $( [ $b: Nat ] )? : Nat = 5
+    }
+}
+optm foo [x]
+optm bar
+println (foo[1])
+println (bar)

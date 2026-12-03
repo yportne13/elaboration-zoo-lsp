@@ -1,0 +1,11 @@
+
+module Test[w: Nat] {
+    let a = SInt[w]
+    let b = SInt[w]
+    let sum = SInt[w]
+    let diff = SInt[w]
+    let carry = SInt[w + 1]
+    sum := a + b
+    diff := a - b
+    carry := a +^ b
+}

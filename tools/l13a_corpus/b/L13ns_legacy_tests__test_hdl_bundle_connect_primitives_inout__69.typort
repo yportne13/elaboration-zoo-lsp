@@ -1,0 +1,13 @@
+
+module Test {
+    let a = UInt[8]
+    let b = UInt[8]
+    reg r = UInt[8]
+    a <> b
+    r <> a
+    let c = UInt[8]
+    input p = UInt[8]
+    c <> p
+}
+
+println(moduleTreeVL(Test.create.tree))

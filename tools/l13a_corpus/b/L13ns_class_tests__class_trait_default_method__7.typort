@@ -1,0 +1,10 @@
+
+trait Named {
+    def name: Nat
+    def label: Nat = this.name + 100
+}
+class Foo impl Named {
+    let zz: Nat = 1
+    def name: Nat = this.zz
+}
+println (Foo.create.label)

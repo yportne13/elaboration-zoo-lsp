@@ -1,0 +1,13 @@
+
+module bareLeafDead {
+    input sel = UInt[2]
+    input a = UInt[4]
+    output q = UInt[4]
+    let s = UInt[4]
+    let c = (sel == 0)
+    when c && !c {
+        s := a
+    }
+    q := s
+}
+println(moduleTreeVL(bareLeafDead.create.tree))

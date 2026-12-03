@@ -1,0 +1,10 @@
+
+module aNotDrive2 {
+    input a = Bool
+    output y = Bool
+    let sig = Bool
+    sig := a
+    y := sig
+    assert(sig, "sig high")
+}
+println(moduleTreeVL(aNotDrive2.create.tree))

@@ -1,0 +1,10 @@
+
+module bPlru {
+    input st = UInt[3]
+    input way = UInt[2]
+    output victim = UInt[3]
+    output nextSt = UInt[3]
+    victim := plruEvict(st, 2)
+    nextSt := plruUpdate(st, way, 2)
+}
+println(moduleTreeVL(bPlru.create.tree))

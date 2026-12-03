@@ -1,0 +1,6 @@
+
+module aBareCd {
+    assertCd(Bool.mk(None, literal(1)), "never fires", ClockDomain.mk "clk2" "reset2" Async RisingEdge ActiveHigh)
+}
+println(moduleTreeVL(aBareCd.create.tree))
+println(moduleJsonFull(headModuleDef(aBareCd.create.tree.data)))

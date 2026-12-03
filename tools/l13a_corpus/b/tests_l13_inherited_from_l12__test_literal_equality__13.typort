@@ -1,0 +1,6 @@
+
+enum Eq[A](x: A, y: A) {
+    refl[a: A] -> Eq[A] a a
+}
+
+def ok: Eq[String] "ab" "ab" = refl

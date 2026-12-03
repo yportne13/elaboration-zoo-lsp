@@ -1,0 +1,9 @@
+
+def via_let(n: Nat): Nat =
+    let h : Eq (0 + n) (n + 0) = calc {
+        0 + n = n by add_zero_left n
+        n = n + 0 by symm (add_zero_right n)
+    };
+    n + 1
+def r = via_let 3
+println r

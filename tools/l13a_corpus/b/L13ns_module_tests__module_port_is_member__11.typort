@@ -1,0 +1,10 @@
+
+module portmod
+    input a = UInt[8]
+    output sum = UInt[9]
+{
+    sum := a +^ a
+}
+def u = portmod.create
+println(u.a)
+println(u.sum)

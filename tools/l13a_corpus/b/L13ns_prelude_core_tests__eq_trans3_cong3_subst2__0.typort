@@ -1,0 +1,12 @@
+
+def add3(x: Nat, y: Nat, z: Nat): Nat = x + y + z
+def p1: Eq (add3 1 2 3) (add3 1 2 3) = cong3[Nat, Nat, Nat, Nat, 1, 1, 2, 2, 3, 3] add3 rfl rfl rfl
+def q1: Nat = match p1 { case refl(a) => a }
+println q1
+def p2: Eq (1 + 2) (2 + 1) = trans3 (add_comm 1 2) (add_comm 2 1) (symm (add_comm 2 1))
+def q2: Nat = match p2 { case refl(a) => a }
+println q2
+def eqfam(x: Nat, y: Nat): Type 0 = Eq x y
+def p3: eqfam (1 + 2) (3 + 0) = subst2[Nat, Nat, eqfam, 1 + 2, 1 + 2, 3 + 0, 3 + 0] rfl rfl rfl
+def q3: Nat = match p3 { case refl(a) => a }
+println q3

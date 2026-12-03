@@ -1,0 +1,7 @@
+
+module Test {
+    let a = newSIntRegInitNatNamed("myreg", 8, 0)
+    a := a + 1
+}
+
+println(moduleTreeVL(Test.create.tree))

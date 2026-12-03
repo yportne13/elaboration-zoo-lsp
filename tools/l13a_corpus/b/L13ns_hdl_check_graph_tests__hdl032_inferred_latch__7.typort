@@ -1,0 +1,12 @@
+
+module latchDemo {
+    input en = Bool
+    input d = UInt[8]
+    output q = UInt[8]
+    let l = UInt[8]
+    when en {
+        l := d
+    }
+    q := l
+}
+println(moduleTreeVL(latchDemo.create.tree))

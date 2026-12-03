@@ -1,0 +1,7 @@
+
+class Tally {
+    let n: Nat = 1
+    1 + 1
+    def get: Nat = this.n
+}
+println (Tally.create.get)

@@ -1,0 +1,8 @@
+
+module Test {
+    let a = newBitsRegInitNatNamed("myreg", 8, 1)
+    let b = Bits[8]
+    a := a ^ b
+}
+
+println(moduleTreeVL(Test.create.tree))

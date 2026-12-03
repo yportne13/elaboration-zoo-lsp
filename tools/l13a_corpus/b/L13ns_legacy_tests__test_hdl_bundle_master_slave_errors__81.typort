@@ -1,0 +1,11 @@
+
+#[derive(Bundle)]
+struct MyBus {
+    data: UInt[8]
+}
+
+impl IMasterSlave for MyBus {
+    def asSlave: MyBus =
+        let _ = in(this.data);
+        this
+}

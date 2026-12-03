@@ -1,0 +1,2 @@
+{}
+println(moduleTreeVL(SyncRam.create[64, 8].tree))

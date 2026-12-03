@@ -1,0 +1,20 @@
+
+module Test {
+    let a = UInt[8]
+    let b = Bits[16]
+    let s = SInt[16]
+    let bit0 = Bool
+    let bit7 = Bool
+    let bit15 = Bool
+    let low4 = UInt[4]
+    let hi8 = Bits[8]
+    let s_hi = SInt[8]
+    bit0 := a.apply[0]
+    bit7 := a.apply[7]
+    low4 := a.slice[3, 0]
+    bit15 := b.apply[15]
+    hi8 := b.slice[15, 8]
+    s_hi := s.slice[15, 8]
+}
+
+println(moduleTreeVL(Test.create.tree))

@@ -1,0 +1,17 @@
+
+trait MyAdd[T, O: outParam(Type 0)] {
+    def +++(that: T): O
+}
+
+def my_add_helper(x: Nat, y: Nat): Nat =
+    match y {
+        case zero => x
+        case succ(n) => succ (my_add_helper x n)
+    }
+
+impl MyAdd[Nat, Nat] for Nat {
+    def +++(that: Nat): Nat =
+        my_add_helper this that
+}
+
+def bad_custom(x: Nat, y: Nat): Eq (x +++ y) (y +++ x) = refl(x)

@@ -1,0 +1,11 @@
+
+struct Wrapper {
+    val: Nat
+}
+
+impl Wrapper {
+    def apply(x: Nat): Nat = this.val + x
+}
+
+def w = new Wrapper(succ zero)
+println (w (succ (succ zero)))

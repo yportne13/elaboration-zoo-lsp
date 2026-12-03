@@ -1,0 +1,10 @@
+
+module Test {
+    let a = SInt[8]
+    let b = SInt[8]
+    reg c = SInt[16]
+    let sum = SInt[8]
+    sum := a + b
+}
+
+println(moduleTreeVL(Test.create.tree))

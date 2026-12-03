@@ -1,0 +1,17 @@
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Foo(f: Nat -> Nat) {
+    mk -> Foo (n => n)
+}
+
+def refl_e[A : Type 0, x: A]: (P : A -> Type 0) -> P x -> P x =
+    P => px => px
+
+def t(g: Nat -> Nat, w: Foo g): (P : Nat -> Type 0) -> P (g zero) -> P zero =
+    match w {
+        case mk => refl_e
+    }

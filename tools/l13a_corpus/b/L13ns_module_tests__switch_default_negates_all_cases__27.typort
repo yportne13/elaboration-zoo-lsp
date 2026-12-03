@@ -1,0 +1,14 @@
+
+module switchExample {
+    let sel = UInt[4]
+    let a = UInt[4]
+    let b = UInt[4]
+    let c = UInt[4]
+    let result = UInt[4]
+    switch sel {
+        is 0 { result := a }
+        is 1 { result := b }
+        default { result := c }
+    }
+}
+println(moduleTreeVL(switchExample.create.tree))

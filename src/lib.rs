@@ -68,6 +68,13 @@ pub mod L12_canonical;
 #[allow(non_snake_case)]
 pub mod L13_namespace;
 
+/// L13a 混合层（实验）：L13 的 parser + L12 的编译器，宏感知解析、无 prelude。
+/// feature 门控，默认构建不编译（见 Cargo.toml `l13a`）。
+#[allow(non_snake_case)]
+#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(feature = "l13a")]
+pub mod L13a_hybrid;
+
 /// Whitespace-only document formatter (`textDocument/formatting`).
 pub mod format;
 

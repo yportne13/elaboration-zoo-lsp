@@ -1,0 +1,43 @@
+
+module csU {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = UInt[8]
+    input down_ready = Bool
+    output out_valid = Bool
+    output out_data = UInt[8]
+    let s = Stream.mk(in_valid, in_ready, in_data)
+    let out = streamCombStageUInt(s)
+    out_valid := out.valid
+    out_data := out.payload
+    out.ready := down_ready
+}
+module csB {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = Bits[4]
+    input down_ready = Bool
+    output out_valid = Bool
+    output out_data = Bits[4]
+    let s = Stream.mk(in_valid, in_ready, in_data)
+    let out = streamCombStageBits(s)
+    out_valid := out.valid
+    out_data := out.payload
+    out.ready := down_ready
+}
+module csBool {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = Bool
+    input down_ready = Bool
+    output out_valid = Bool
+    output out_data = Bool
+    let s = Stream.mk(in_valid, in_ready, in_data)
+    let out = streamCombStageBool(s)
+    out_valid := out.valid
+    out_data := out.payload
+    out.ready := down_ready
+}
+println(moduleTreeVL(csU.create.tree))
+println(moduleTreeVL(csB.create.tree))
+println(moduleTreeVL(csBool.create.tree))

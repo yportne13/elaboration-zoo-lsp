@@ -1,0 +1,4 @@
+
+println lnil[Nat].show
+println (lcons(1, lnil)).show
+println (Some 6).show

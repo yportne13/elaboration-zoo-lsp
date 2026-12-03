@@ -1,0 +1,12 @@
+
+def dn: Dec[Nat] = yes 5
+def dn2: Dec[Nat] = yes 7
+def dpp: Dec[Product[Nat, Nat]] = dec_and dn dn2
+def pp: Product[Nat, Nat] = dpp.get_or_else (new Product(0, 0))
+def dv: Dec[Void] = no (v => v)
+println (dn.get_or_else 0)
+println pp.fst
+println pp.snd
+println dv.is_no.show
+println dv.to_option.is_none.show
+println dn.is_yes.show

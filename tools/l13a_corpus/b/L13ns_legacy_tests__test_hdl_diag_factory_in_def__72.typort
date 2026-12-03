@@ -1,0 +1,6 @@
+
+def mkMem = memUInt(8, 64)
+
+module Test {
+    let m = mkMem
+}

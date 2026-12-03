@@ -1,0 +1,9 @@
+
+module mixA3 {
+    input en = Bool
+    input d = UInt[4]
+    output q = UInt[4]
+    output y = Boolean
+    q := d
+}
+println(moduleTreeVL(mixA3.create.tree))

@@ -1,0 +1,30 @@
+
+#[derive(Bundle)]
+struct AxiLite {
+    awaddr:  UInt[16]
+    awvalid: Bool
+    awready: Bool
+    wdata:   UInt[16]
+    wvalid:  Bool
+    wready:  Bool
+}
+
+impl IMasterSlave for AxiLite {
+    def asMaster: AxiLite =
+        let _ = out(this.awaddr);
+        let _ = out(this.awvalid);
+        let _ = in(this.awready);
+        let _ = out(this.wdata);
+        let _ = out(this.wvalid);
+        let _ = in(this.wready);
+        this
+}
+
+module Test {
+    let master = AxiLite.create.asMaster
+    let slave  = AxiLite.create.asSlave
+    master := slave
+    slave := master
+}
+
+println(moduleTreeVL(Test.create.tree))

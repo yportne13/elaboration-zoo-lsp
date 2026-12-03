@@ -1,0 +1,3 @@
+
+enum Bad2 [A : Type 4] { mk }
+def leak2 : Type 0 = Bad2[Type 3]

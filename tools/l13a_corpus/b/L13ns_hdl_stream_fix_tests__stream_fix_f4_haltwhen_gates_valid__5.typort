@@ -1,0 +1,14 @@
+
+module f4HaltWhen {
+    input in_valid = Bool
+    output in_ready = Bool
+    input in_data = UInt[8]
+    input halt = Bool
+    input dn_ready = Bool
+    let si = Stream.mk(in_valid, in_ready, in_data)
+    let sh = streamHaltWhenUInt(si, halt)
+    output outValid = Bool
+    outValid := sh.valid
+    sh.ready := dn_ready
+}
+println(moduleTreeVL(f4HaltWhen.create.tree))

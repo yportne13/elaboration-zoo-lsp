@@ -1,0 +1,38 @@
+
+blackbox SyncRamC
+    generic WIDTH = 8
+    generic DEPTH = 64
+    input  clk  = Bool
+    input  we   = Bool
+    input  addr = UInt[6]
+    input  din  = UInt[8]
+    output dout = UInt[8]
+{
+}
+module inverter
+    input a = Bool
+    output y = Bool
+{
+    y := !a
+}
+module mixedTop {
+    input clk = Bool
+    input a = Bool
+    input we = Bool
+    input addr = UInt[6]
+    input din = UInt[8]
+    output dout = UInt[8]
+    output inv = Bool
+    let uInv = inverter.create
+    uInv.a := a
+    inv := uInv.y
+    let uRam = SyncRamC.create
+    uRam.clk := clk
+    uRam.we := we
+    uRam.addr := addr
+    uRam.din := din
+    dout := uRam.dout
+}
+println(moduleTreeVL(mixedTop.create.tree))
+println(moduleTreeVL(inverter.create.tree))
+println(moduleTreeVL(SyncRamC.create.tree))

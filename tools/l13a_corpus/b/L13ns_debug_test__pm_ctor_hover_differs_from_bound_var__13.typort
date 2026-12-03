@@ -1,0 +1,5 @@
+def g(b: Boolean): Nat =
+    match b {
+        case true => 1
+        case x => 0
+    }

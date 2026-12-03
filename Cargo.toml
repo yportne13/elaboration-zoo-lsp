@@ -171,6 +171,14 @@ path = "src/bin/l06l13mem.rs"
 required-features = ["twins"]
 test = false
 
+# L13a 混合层（L13 parser + L12 编译器）：宏感知解析 + L12 精化循环。
+# 只在 `--features l13a` 下构建；默认构建完全不受影响。
+[[bin]]
+name = "l13a"
+path = "src/bin/l13a.rs"
+required-features = ["l13a"]
+test = false
+
 
 
 [dependencies]
@@ -222,6 +230,9 @@ l11-twin = []
 l12-twin = []
 # L13 孪生封印（2026-11-23，与 L07-L12 一致）：ref↔孪生逐字节 parity 不再作默认门禁。
 l13-twin = []
+# L13a 混合层（L13 parser + L12 编译器）的实验开关：默认不编译；
+# `cargo build --features l13a --bin l13a` 产出判定矩阵用的入口。
+l13a = []
 
 # Umbrella for the hard-sealed twin engines (L06–L12).  Twins are **not compiled**
 # unless the matching `lNN-twin` is on; every twin-dependent bin/test declares

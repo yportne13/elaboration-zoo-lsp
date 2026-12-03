@@ -1,0 +1,8 @@
+{}
+def decode(s: FsmState): Nat = match s {{
+    case IDLE => 0
+    case RUN => 1
+    case DONE => 2
+}}
+def enc2: Nat = encValueOf(encOneHot, 2)
+println(nat_to_dec(enc2))

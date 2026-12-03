@@ -1,0 +1,8 @@
+
+module Test[w: Nat] {
+    let a = Bits[w]
+    let all_ones = Bool
+    let any_one = Bool
+    all_ones := a.andR
+    any_one := a.orR
+}

@@ -1,0 +1,12 @@
+
+module srcMod[w: Nat]
+    output o = UInt[w]
+{
+    o := 1
+}
+module badConn
+    input x = UInt[8]
+{
+    let u = srcMod.create[8]
+    u.o := x
+}

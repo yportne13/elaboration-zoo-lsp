@@ -1,0 +1,6 @@
+
+def test: Nat =
+    let val: Option[Nat] = None;
+    let Some(x) = val;
+    x
+println(test)

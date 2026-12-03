@@ -1,0 +1,13 @@
+
+module whenCdRepro {
+    input en = Bool
+    input a = UInt[8]
+    output q = UInt[8]
+    let cd2 = ClockDomain.mk "clk2" "rst2" Async RisingEdge ActiveHigh
+    let r2 = newUIntRegInitCdNamed("r2", 8, 0, cd2)
+    when en {
+        let _ = createSignalExpr("r2", regAssignCd(r2.zz_expr, a.zz_expr, cd2))
+    }
+    q := r2
+}
+println(moduleTreeVL(whenCdRepro.create.tree))

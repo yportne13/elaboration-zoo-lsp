@@ -1,0 +1,6 @@
+
+def o: Option[Nat] = None
+println (o.and (Some 6)).show
+println (None.and (Some 6)).show
+println (None.or_else (Some 6)).show
+println ((None.and (Some 6)).is_none).show

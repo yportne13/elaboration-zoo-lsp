@@ -1,0 +1,12 @@
+
+def cdA: ClockDomain = ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh
+def cdB: ClockDomain = ClockDomain.mk "clkB" "rstB" Async RisingEdge ActiveHigh
+module domMix[cdA] {
+    output q = UInt[8]
+    let ra = newUIntRegCdNamed("ra", 8, cdA)
+    let rb = newUIntRegCdNamed("rb", 8, cdB)
+    let _ = createSignalExpr("", regAssignCd(ra.zz_expr, literal(0), cdA))
+    let _ = createSignalExpr("", regAssignCd(rb.zz_expr, literal(0), cdB))
+    q := ra + rb
+}
+println(moduleTreeVL(domMix.create[cdA].tree))

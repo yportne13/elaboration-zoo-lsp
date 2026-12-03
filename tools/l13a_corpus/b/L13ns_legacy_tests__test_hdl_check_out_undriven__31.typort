@@ -1,0 +1,7 @@
+
+module noDrive[w: Nat]
+    output z = UInt[w]
+{
+    let a = UInt[w]
+    a := 1
+}

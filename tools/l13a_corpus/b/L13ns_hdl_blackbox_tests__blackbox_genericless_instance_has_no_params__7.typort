@@ -1,0 +1,12 @@
+
+blackbox ToyLock
+    input clk = Bool
+    input key = UInt[8]
+{
+}
+module lockUser {
+    input clk = Bool
+    let u = ToyLock.create
+    u.clk := clk
+}
+println(moduleTreeVL(lockUser.create.tree))

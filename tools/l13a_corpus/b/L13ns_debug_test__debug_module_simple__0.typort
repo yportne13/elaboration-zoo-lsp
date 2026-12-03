@@ -1,0 +1,4 @@
+module Test {
+    let sel = UInt[4]
+}
+println(moduleTreeVL(Test.create.tree))

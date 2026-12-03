@@ -1,0 +1,3 @@
+{}
+let t = SyncRam.create[64, 8]
+println("created")

@@ -1,0 +1,7 @@
+
+println (metaDiv 0 3)
+println (metaDiv 6 3)
+println (metaDiv 9 3)
+println (metaDiv 16 8)
+println (metaDiv 32 8)
+println (metaDiv 5 0)

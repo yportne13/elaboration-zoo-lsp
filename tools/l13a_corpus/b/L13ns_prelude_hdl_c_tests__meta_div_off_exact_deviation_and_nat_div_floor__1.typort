@@ -1,0 +1,9 @@
+
+// ceil（deviation）：1/3 -> 1（floor 应为 0）、7/3 -> 3（应为 2）、8/3 -> 3（应为 2）
+println (metaDiv 1 3)
+println (metaDiv 7 3)
+println (metaDiv 8 3)
+// nat_div 是正确 floor
+println (nat_div 1 3)
+println (nat_div 7 3)
+println (nat_div 8 3)

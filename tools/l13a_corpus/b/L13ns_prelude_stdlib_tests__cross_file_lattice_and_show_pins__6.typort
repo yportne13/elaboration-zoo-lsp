@@ -1,0 +1,44 @@
+
+def v1: Vec[Nat] 1 = cons 7 nil
+def v2: Vec[Nat] 2 = cons 1 (cons 2 nil)
+def v3: Vec[Nat] 3 = cons 1 (cons 2 (cons 3 nil))
+println (v1.append v2).to_list.show
+println ((v3.map2 v3 (x => y => new Product(x, y))).to_list.map (p => p.fst)).show
+def o5: Option[Nat] = Some 5
+def on: Option[Nat] = None
+println o5.to_list.show
+println on.to_list.show
+def ob: Option[Boolean] = Some true
+def obn: Option[Boolean] = None
+println (option_to_either ob 7).show
+println (option_to_either obn 7).show
+println (option_to_result o5 false).show
+println (option_to_result on false).show
+def r7: Result[Nat, Boolean] = ok 7
+def re: Result[Nat, Boolean] = err false
+println (result_to_option r7).show
+println (result_to_option re).show
+def el9: Either[Nat, Boolean] = left 9
+def er: Either[Nat, Boolean] = right true
+println el9.left_to_option.show
+println er.left_to_option.show
+println (either_to_option er).show
+println (el9.bimap (x => x * 10) (b => !b)).show
+println (er.bimap (x => x * 10) (b => !b)).show
+def q_e2r: Nat = (either_to_result el9).elim (b => bool_to_nat b) (n => n + 1)
+println q_e2r
+def ne: NonEmpty[Nat] = new NonEmpty(1, lcons(2, lcons(3, lnil)))
+println ne.to_list.show
+println ne.reverse.to_list.show
+println (ne.foldl 0 (a => x => a * 10 + x))
+println (new Product(true, false)).show
+println (new Product(true, false)).swap.show
+println (new Tuple2(3, 4)).show
+def ol: Option[List[Nat]] = Some v3.to_list
+println ol.show
+println (lcons(v3.to_list, lcons(lcons(1, lnil), lnil))).show
+def b1: Boolean = true
+println b1.show
+def s1: String = "hi"
+println s1.show
+println ((nat_compare 1 1).then_with (u => nat_compare 5 3)).show

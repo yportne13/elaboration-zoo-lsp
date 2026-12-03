@@ -1,0 +1,8 @@
+
+module solo {
+    let a = UInt[8]
+    let b = UInt[8]
+    let s = UInt[8]
+    s := a + b
+}
+println (moduleTreeVL(solo.create.tree))

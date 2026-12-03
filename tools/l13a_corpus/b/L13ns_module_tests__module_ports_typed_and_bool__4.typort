@@ -1,0 +1,10 @@
+
+module portmod
+    input a = UInt[8]
+    output sum = UInt[9]
+    input en = Bool
+{
+    sum := a +^ a
+    en := Bool.mk(Some("en"), createIn("en"))
+}
+println(moduleTreeVL(portmod.create.tree))

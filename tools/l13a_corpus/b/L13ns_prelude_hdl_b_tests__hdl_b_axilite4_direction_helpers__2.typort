@@ -1,0 +1,32 @@
+
+module bAxiLiteMaster {
+    input aw_v = Bool
+    input aw_r = Bool
+    input aw_addr = UInt[32]
+    input aw_prot = Bits[3]
+    input w_v = Bool
+    input w_r = Bool
+    input w_data = Bits[32]
+    input w_strb = Bits[4]
+    input b_v = Bool
+    input b_r = Bool
+    input b_resp = Bits[2]
+    input ar_v = Bool
+    input ar_r = Bool
+    input ar_addr = UInt[32]
+    input ar_prot = Bits[3]
+    input r_v = Bool
+    input r_r = Bool
+    input r_data = Bits[32]
+    input r_resp = Bits[2]
+    let bus = AxiLite4.mk(
+        Stream.mk(aw_v, aw_r, AxiLite4Ax.mk(aw_addr, aw_prot)),
+        Stream.mk(w_v, w_r, AxiLite4W.mk(w_data, w_strb)),
+        Stream.mk(b_v, b_r, AxiLite4B.mk(b_resp)),
+        Stream.mk(ar_v, ar_r, AxiLite4Ax.mk(ar_addr, ar_prot)),
+        Stream.mk(r_v, r_r, AxiLite4R.mk(r_data, r_resp)))
+    let m = axiLite4AsMaster(bus)
+    let _keep = m.aw.valid
+    let _keep2 = m.r.ready
+}
+println(moduleTreeVL(bAxiLiteMaster.create.tree))

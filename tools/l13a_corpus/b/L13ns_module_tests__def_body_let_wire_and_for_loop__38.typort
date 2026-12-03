@@ -1,0 +1,14 @@
+
+def shift3(v: UInt[8]): UInt[8] = {
+    let t = v + 1
+    for i in 0 until 3 {
+        t := t + 1
+    }
+    t
+}
+module top {
+    input din = UInt[8]
+    output o = UInt[8]
+    o := shift3(din)
+}
+println(moduleTreeVL(top.create.tree))

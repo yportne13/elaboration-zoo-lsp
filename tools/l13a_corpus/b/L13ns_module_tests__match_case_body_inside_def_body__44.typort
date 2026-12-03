@@ -1,0 +1,17 @@
+
+enum Opt {
+    none
+    some(v: UInt[8])
+}
+def route(o: Opt): UInt[8] = {
+    match o {
+        case some(v) => { reg r = UInt[8]; r := v; r }
+        case none => { let z = UInt[8]; z := 0; z }
+    }
+}
+module top {
+    input sel = UInt[8]
+    output out = UInt[8]
+    out := route(Opt.some(sel))
+}
+println(moduleTreeVL(top.create.tree))

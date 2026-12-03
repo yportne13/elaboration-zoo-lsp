@@ -1,0 +1,7 @@
+
+module uW {
+    let a = UInt[8]
+    let _ = whenEnd(unit)
+    a := a
+}
+println(moduleTreeVL(uW.create.tree))

@@ -1,0 +1,6 @@
+
+module m(input [7:0] a, output [7:0] y);
+    wire [7:0] w;
+    assign y = w;
+endmodule
+println (moduleTreeVL(m.create.tree))

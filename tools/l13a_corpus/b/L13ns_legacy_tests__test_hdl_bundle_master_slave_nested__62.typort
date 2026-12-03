@@ -1,0 +1,37 @@
+
+#[derive(Bundle)]
+struct Axi4AW {
+    addr: UInt[16]
+    valid: Bool
+}
+
+// the child directs itself (like SpinalHDL's Axi4AW extends Bundle with
+// IMasterSlave); the parent's `out(this.aw)` then recurses into it
+impl IMasterSlave for Axi4AW {
+    def asMaster: Axi4AW =
+        let _ = out(this.addr);
+        let _ = out(this.valid);
+        this
+}
+
+#[derive(Bundle)]
+struct Axi4 {
+    aw: Axi4AW
+    ready: Bool
+}
+
+impl IMasterSlave for Axi4 {
+    def asMaster: Axi4 =
+        let _ = out(this.aw);
+        let _ = in(this.ready);
+        this
+}
+
+module Test {
+    let master = Axi4.create.asMaster
+    let slave  = Axi4.create.asSlave
+    master := slave
+    slave := master
+}
+
+println(moduleTreeVL(Test.create.tree))

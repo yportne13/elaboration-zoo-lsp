@@ -1,0 +1,5 @@
+
+def add_succ_right_test(n: Nat, m: Nat): Eq (n + (succ m)) (succ (n + m)) = rfl
+def add_zero_left_test(n: Nat): Eq (0 + n) n = add_zero_left n
+def mul_one_test(x: Nat): Eq (x * 1) x = rfl
+def mul_succ_test(x: Nat, n: Nat): Eq (x * (succ n)) (x + (x * n)) = rfl

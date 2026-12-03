@@ -1,0 +1,11 @@
+
+module m(input clk, input [1:0] a, output reg [7:0] q);
+    reg [7:0] q = 0;
+    always @(posedge clk) begin
+        case (a)
+            2'b00: q <= 8'h01;
+            default: q <= q;
+        endcase
+    end
+endmodule
+println (moduleTreeVL(m.create.tree))
