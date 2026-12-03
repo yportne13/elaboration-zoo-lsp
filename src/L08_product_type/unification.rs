@@ -1164,6 +1164,38 @@ impl Infer {
                 {
                     return Ok(());
                 }
+
+                // ── 规范形判等（2026-12-03，理论推导给出的修复）──────────────────
+                // 结构快路径失效后，先按**当前层级的规范形**判等，再进慢路径。
+                //
+                // 依据：卡住 match 的捕获 `env` 是表示的实现细节，不是值的身份。
+                // 同一个中性项可以带不同深度的 env（meta 解的 λ 抽象 vs decl 的
+                // 直接 β 归约），长度不同（如 2 vs 3）——`env_eq` 必然失败，而这
+                // 并不说明两个值不同。标准 NbE 的 `conv` 从不比较 env（dpm-nbe
+                // `eval.rs:347-372`：中性按结构、闭包按开体比较）。本仓已有的
+                // `quote` 正是这个规范化器，两侧读回相同 ⇒ 两侧值同义（sound）。
+                //
+                // **有界性**（P2 的硬要求）：该方法在「两个真不同的递归 def 卡住
+                // 值互比」时同样会展开、同样可能发散（只是发散点从慢路径挪到了
+                // quote 里）。故必须：
+                //   1) 只在**两侧 env 长度不同**时尝试（目标缺陷的判别特征；
+                //      env 相同的自比较早已被快路径拦住）；
+                //   2) 尝试前**先烧一次** `MATCH_CMP_BUDGET`——它与慢路径共用
+                //      总预算，所以 P2 场景仍然有界，且在最坏情况下与原来一样
+                //      落到「无法判定」；
+                //   3) 读回不同则**原样回落慢路径**，行为不变。
+                //
+                // 因此本修复只增加「读回相同 ⇒ 判等」这一条 sound 的捷径，
+                // 不改变任何原本判不出来的情形的分档（P2/P3 的回归钉保持）。
+                if env1.len() != env2.len() && self.burn_match_cmp_budget() {
+                    let m1 = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
+                    let m2 = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
+                    let q1 = self.quote(decl, l, m1);
+                    let q2 = self.quote(decl, l, m2);
+                    if super::struct_eq::tm_eq(&q1, &q2) {
+                        return Ok(());
+                    }
+                }
                 // 总次数预算（review R3/R8）：快路径**先试**，只有快路径失效、
                 // 真正逐分支重求值的比较才计入并消耗——与孪生
                 // `bump_spine_iter::MATCH_CMP_BUDGET = 64`（每顶层调用一份）

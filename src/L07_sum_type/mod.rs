@@ -302,6 +302,29 @@ impl PatternDetail {
             PatternDetail::Con(_, subs) => 1 + subs.iter().map(|s| s.bind_count()).sum::<u32>(),
         }
     }
+
+    /// 为 match 的一臂在 cxt 上压入该模式的 binder（`bind_count` 与之同序）。
+    ///
+    /// **为什么需要它**（2026-12-02，L07–L12 同步修复）：`Match vs Match` 的
+    /// 慢路径会把两条分支体各自求值后比较，层级已经推到 `l + count`。若传原
+    /// cxt（其 `lvl == l`），分支体里对 binder 的引用在「层级」与「名字表」之
+    /// 间错位——两侧打印出来完全一样（`ih vs ih`、`@22 vs @22`）却判不等。
+    /// L13 早已用 `p1.bind_cxt(cxt)`，L07–L12 漏了这一步。
+    fn bind_cxt(&self, cxt: &Cxt) -> Cxt {
+        match self {
+            // 通配在运行时也占一个 de Bruijn 槽（见 `bind_count`），压一个
+            // 哑 binder 让 cxt.lvl 与调用点的层级保持一致。
+            PatternDetail::Any(_) => {
+                cxt.bind(empty_span(SmolStr::new("")), Rc::new(Tm::U), Val::U.into())
+            }
+            PatternDetail::Bind(name) => {
+                cxt.bind(name.clone(), Rc::new(Tm::U), Val::U.into())
+            }
+            PatternDetail::Con(_, subs) => {
+                subs.iter().fold(cxt.clone(), |cxt, sub| sub.bind_cxt(&cxt))
+            }
+        }
+    }
 }
 
 /// 已走查臂在某嵌套位置的覆盖贡献（参考版与孪生版共用，保证嵌套覆盖
