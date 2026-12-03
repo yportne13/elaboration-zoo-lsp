@@ -61,6 +61,8 @@ impl Verdict {
 
 struct L13aResult {
     verdict: Verdict,
+    /// 未截断的错误文本（`--full` 诊断用）。
+    full_error: Option<String>,
     /// 输出（Ok 时）或错误附带的部分输出。
     output: String,
     parse_errors: usize,
@@ -77,6 +79,7 @@ fn run_l13a(src: &str) -> L13aResult {
                 Some(e) => Verdict::Err(short(&e.0)),
                 None => Verdict::Ok,
             },
+            full_error: rep.error.as_ref().map(|e| e.0.clone()),
             output: rep.output,
             parse_errors: rep.parse_errors.len(),
             parse_error_samples: rep.parse_error_samples,
@@ -86,6 +89,7 @@ fn run_l13a(src: &str) -> L13aResult {
         },
         Err(p) => L13aResult {
             verdict: Verdict::Err(format!("panic: {}", panic_msg(p))),
+            full_error: None,
             output: String::new(),
             parse_errors: 0,
             parse_error_samples: vec![],
@@ -130,7 +134,7 @@ fn run_ref_noprelude(src: &str, budget_ms: Option<u64>) -> Verdict {
 
 // ── 子命令 ──────────────────────────────────────────────────────────────────
 
-fn cmd_check(files: &[String], json: bool) -> i32 {
+fn cmd_check(files: &[String], json: bool, full: bool) -> i32 {
     let mut code = 0;
     for f in files {
         let src = match std::fs::read_to_string(f) {
@@ -164,7 +168,17 @@ fn cmd_check(files: &[String], json: bool) -> i32 {
             println!("== {f}");
             match &r.verdict {
                 Verdict::Ok => println!("Ok"),
-                Verdict::Err(e) => println!("Err({e})"),
+                Verdict::Err(e) => {
+                    if full {
+                        // 诊断用：完整错误（`short` 会截到 160 字符）
+                        println!("Err(\n{e}\n)");
+                        if let Some(fe) = &r.full_error {
+                            println!("--- full ---\n{fe}");
+                        }
+                    } else {
+                        println!("Err({e})");
+                    }
+                }
             }
             println!(
                 "  decls parsed={} bridged={}  parse_errors={}  bridge: {}",
@@ -284,7 +298,7 @@ fn cmd_matrix(
         } else {
             Verdict::Ok
         };
-        let la = if want_l13a { run_l13a(&src) } else { L13aResult { verdict: Verdict::Ok, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
+        let la = if want_l13a { run_l13a(&src) } else { L13aResult { verdict: Verdict::Ok, full_error: None, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
         let parse_note = la
             .parse_error_samples
             .first()
@@ -345,6 +359,7 @@ fn main() {
 fn run(args: Vec<String>) -> i32 {
     let Some(cmd) = args.first() else { usage() };
     let mut json = false;
+    let mut full = false;
     let mut out: Option<String> = None;
     let mut start = 0usize;
     let mut limit: Option<usize> = None;
@@ -356,6 +371,8 @@ fn run(args: Vec<String>) -> i32 {
         let a = &args[i];
         match a.as_str() {
             "--json" => json = true,
+            // 诊断用：打印未截断的错误文本
+            "--full" => full = true,
             "--out" => {
                 i += 1;
                 out = args.get(i).cloned();
@@ -386,7 +403,7 @@ fn run(args: Vec<String>) -> i32 {
             if files.is_empty() {
                 usage()
             }
-            cmd_check(&files, json)
+            cmd_check(&files, json, full)
         }
         "ref" => {
             if files.is_empty() {
