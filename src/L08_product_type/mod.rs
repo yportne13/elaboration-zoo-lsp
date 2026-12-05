@@ -260,6 +260,30 @@ impl PatternDetail {
             PatternDetail::Con(_, subs) => 1 + subs.iter().map(|s| s.bind_count()).sum::<u32>(),
         }
     }
+
+    /// **α-等价**：忽略 `Bind` 的源码名字，只比模式骨架（构造子身份 + 子模式
+    /// 结构 + 通配位置）。
+    ///
+    /// 为什么必须用它替 `==`：`PatternDetail` 是 derived `PartialEq`，`Bind` 的
+    /// span 会让**源码名字**参与比较——`case x => x` 与 `case y => y` 被当成不同
+    /// 模式。而 binder 名不是值的身份：模式在值层只贡献「骨架 + 槽位数」，名字
+    /// 只进 pretty 的名字表，两臂的 `bind_count()` 由骨架唯一决定。
+    ///
+    /// 方向安全性：`Any` 与 `Bind` 之间**不**判等。二者 `bind_count` 同为 1、
+    /// 分支体上下文同构，理论上可判等；这里从严——只会**拒好程序**，不会把
+    /// 不等的两张 case 树判等。
+    pub fn alpha_eq(&self, other: &PatternDetail) -> bool {
+        match (self, other) {
+            (PatternDetail::Any(_), PatternDetail::Any(_)) => true,
+            (PatternDetail::Bind(_), PatternDetail::Bind(_)) => true,
+            (PatternDetail::Con(n1, s1), PatternDetail::Con(n2, s2)) => {
+                n1.data == n2.data
+                    && s1.len() == s2.len()
+                    && s1.iter().zip(s2.iter()).all(|(a, b)| a.alpha_eq(b))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// 已走查臂在某嵌套位置的覆盖贡献（参考版与孪生版共用，保证嵌套覆盖

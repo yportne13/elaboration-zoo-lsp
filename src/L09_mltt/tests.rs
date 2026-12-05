@@ -37,6 +37,53 @@ fn check_err(input: &str) -> String {
 }
 
 /// P1 回归钉（见 docs/compare-l07-vs-dpm/L07-RISKS.md）：浅 occurs 只挡
+/// 回归钉（2026-12-05，与 L07 同款）：**臂序不同**的卡住 match，其失败必须落
+/// `Undecided` 而不是默认的 `Absurd`。
+///
+/// 为什么：`UnifyKind` 默认 `Absurd`，漏 `note_unify_kind` 的 `Err` 会被覆盖
+/// 检查读成「该构造子不可达」⇒ 静默丢掉缺失构造子的覆盖义务。修复前实测
+/// （`f1`/`f2` 语义相同、只差臂序）：缺 `c1` 分支的 match 被接受，而写全两臂
+/// 反倒报「分支不可达」——两个判定不可能同时为真。
+#[test]
+fn test_arm_order_does_not_fake_absurd() {
+    let hdr = r#"
+enum Nat {
+    zero
+    succ(n: Nat)
+}
+
+def f1(x: Nat): Nat =
+    match x {
+        case zero => zero
+        case succ(n) => succ (f1 n)
+    }
+
+def f2(x: Nat): Nat =
+    match x {
+        case succ(n) => succ (f2 n)
+        case zero => zero
+    }
+
+enum Tag(n: Nat) {
+    c1[m: Nat] -> Tag (f1 m)
+    c2[m: Nat] -> Tag (f2 m)
+}
+"#;
+
+    // ① 缺 c1 分支：必须被抓。
+    let missing = check_err(&[hdr, "\ndef bad(x: Nat, t: Tag (f2 x)): Nat =\n    match t {\n        case c2 => zero\n    }\n"].concat());
+    assert!(
+        missing.contains("缺少构造子 c1"),
+        "臂序不同的非穷尽 match 必须被抓: {missing}"
+    );
+
+    // ② 写全两臂：不得报成「分支不可达」（判不出来 != 矛盾）。
+    let full = check_err(&[hdr, "\ndef ok(x: Nat, t: Tag (f2 x)): Nat =\n    match t {\n        case c1 => zero\n        case c2 => zero\n    }\n"].concat());
+    assert!(
+        !full.contains("分支不可达"),
+        "判不出来不得伪装成确定矛盾: {full}"
+    );
+}
 /// **单步**环（`Id Nat (succ x) x` 直接 `x := succ x`）；经构造子模式槽中转的
 /// 两跳环（`x := a`、`a := succ x`）每一步各自无环，组合出的 σ 却是循环的
 /// ——旧实现接受该子句（实测 81 ms 返回 OK）。传递 occurs 把它判为不可达。

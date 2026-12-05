@@ -1310,12 +1310,22 @@ impl Infer {
                 }
                 self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut())?;
                 if cases1.len() != cases2.len() {
+                    // 分支数不同 = 两张**不同的** case 树，不是结构矛盾：同一个
+                    // 函数可以有「多一个通配臂」与「穷举构造子臂」两种等价写法。
+                    // 不 note 就落回默认档 Absurd（UnifyKind 默认值），而覆盖检查
+                    // 把 Absurd 读成「该构造子不可达」⇒ 静默丢掉覆盖义务。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
                 // P1-2：简化表旁路缓存（同实例只构建一次）
                 let declb = self.simpl_decl_cached(decl);
                 for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
-                    if p1 != p2 {
+                    if !p1.alpha_eq(p2) {
+                        // α-等价仍不等 ⇒ 两张**不同的** case 树（典型是臂顺序不同），
+                        // 不是矛盾：臂序互换的 case 树语义上定义同一个函数。不 note 就
+                        // 落回默认 Absurd ⇒ 覆盖检查把该构造子判不可达 ⇒ 缺失的覆盖
+                        // 义务被静默放过（L07 实测：缺臂的 match 被接受）。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
                     let count = p1.bind_count();
@@ -1328,10 +1338,14 @@ impl Infer {
                     self.unify(decl, l + count, cxt, v1, v2, spec.as_deref_mut())?;
                 }
                 if pending1.len() != pending2.len() {
+                    // 累积实参数不同：判不出相等，不是矛盾。不得落回默认 Absurd 档。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
                 for ((u1, i1), (u2, i2)) in pending1.iter().zip(pending2.iter()) {
                     if i1 != i2 {
+                        // 实参显隐不齐：同上。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
                     self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut())?;
