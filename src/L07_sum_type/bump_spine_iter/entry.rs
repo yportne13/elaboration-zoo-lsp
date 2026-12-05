@@ -4,6 +4,7 @@
 //! 原 bump_spine_iter.rs 的 "export 与对外入口" 节 + 文件尾测试，逐行
 //! 搬运（2026-09-19 拆分）。
 
+use smol_str::SmolStr;
 use std::rc::Rc;
 
 use bumpalo::Bump;
@@ -43,8 +44,10 @@ pub(super) fn export(t: &Tm<'_>) -> CTm {
             datas: &'a [SumDataT<'a>],
         },
     }
-    fn name(x: &str) -> crate::parser_lib::Span<String> {
-        empty_span(x.to_owned())
+    /// `CTm`（= 参考版 `Tm`）的 span 载荷是 `SmolStr`（SmolStr 迁移时孪生
+    /// 的 export 链漏改）。
+    fn name(x: &str) -> crate::parser_lib::Span<SmolStr> {
+        empty_span(SmolStr::new(x))
     }
     let mut tasks: Vec<J<'_>> = vec![J::Do(t)];
     let mut done: Vec<CTm> = Vec::new();
@@ -89,7 +92,7 @@ pub(super) fn export(t: &Tm<'_>) -> CTm {
             }
             J::Do(Tm::Meta(m)) => done.push(CTm::Meta(MetaVar(*m))),
             J::Do(Tm::LiteralType) => done.push(CTm::LiteralType),
-            J::Do(Tm::LiteralIntro(s)) => done.push(CTm::LiteralIntro(name(s))),
+            J::Do(Tm::LiteralIntro(s)) => done.push(CTm::LiteralIntro(empty_span(s.to_string()))),
             J::Do(Tm::Decl(s)) => done.push(CTm::Decl(smol_str::SmolStr::new(s))),
             J::Do(Tm::Prim(s)) => done.push(CTm::Prim(smol_str::SmolStr::new(s))),
             J::Do(Tm::Obj(h, n)) => {
@@ -154,7 +157,7 @@ pub(super) fn export(t: &Tm<'_>) -> CTm {
                 done.push(CTm::Obj(Box::new(h), name(n)));
             }
             J::Sum2 { name: nm, params, cases } => {
-                let mut ps: Vec<(crate::parser_lib::Span<String>, CTm, CTm, Icit)> =
+                let mut ps: Vec<(crate::parser_lib::Span<SmolStr>, CTm, CTm, Icit)> =
                     Vec::with_capacity(params.len());
                 for p in params.iter().rev() {
                     let ty = done.pop().expect("export 栈：Sum 缺参数类型");
@@ -162,12 +165,12 @@ pub(super) fn export(t: &Tm<'_>) -> CTm {
                     ps.push((name(p.name), val, ty, p.icit));
                 }
                 ps.reverse();
-                let cs: Vec<crate::parser_lib::Span<String>> =
+                let cs: Vec<crate::parser_lib::Span<SmolStr>> =
                     cases.iter().map(|c| name(c)).collect();
                 done.push(CTm::Sum(name(nm), ps, cs));
             }
             J::SumCase2 { case_name, datas } => {
-                let mut ds: Vec<(crate::parser_lib::Span<String>, CTm, Icit)> =
+                let mut ds: Vec<(crate::parser_lib::Span<SmolStr>, CTm, Icit)> =
                     Vec::with_capacity(datas.len());
                 for d in datas.iter().rev() {
                     let val = done.pop().expect("export 栈：SumCase 缺字段");

@@ -1593,7 +1593,7 @@ impl Machine {
                 // 不动。struct 脱糖走的也是本臂。（L07 黑盒三轮修复，
                 // 2026-09 连续性审计回移。）
 
-                let params: Vec<(crate::parser_lib::Span<String>, Raw, Icit)> = params
+                let params: Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)> = params
                     .iter()
                     .map(|(n, a, i)| {
                         let a = if *i == Icit::Impl && matches!(a, Raw::Hole) {
@@ -1623,7 +1623,7 @@ impl Machine {
                     }
                 }
                 // enum 类型本体：λ params → Sum(name, [(p, Var p, ?, icit)], cases)
-                let new_params: Vec<(crate::parser_lib::Span<String>, Icit, Raw)> = params
+                let new_params: Vec<(crate::parser_lib::Span<SmolStr>, Icit, Raw)> = params
                     .iter()
                     .map(|x| (x.0.clone(), x.2, Raw::Var(x.0.clone())))
                     .collect();
@@ -1640,7 +1640,7 @@ impl Machine {
                         )
                     });
                 // 构造子类型：Pi(枚举隐式参数 ++ 构造子绑定器) -> (用户 ret || 缺省)
-                let new_cases: Vec<(crate::parser_lib::Span<String>, Raw)> = cases
+                let new_cases: Vec<(crate::parser_lib::Span<SmolStr>, Raw)> = cases
                     .iter()
                     .map(|(case_name, p, bind)| {
                         let ty = params
@@ -1658,7 +1658,7 @@ impl Machine {
                         (case_name.clone(), ty)
                     })
                     .collect::<Vec<_>>();
-                let cases_spanned: Vec<crate::parser_lib::Span<String>> = new_cases
+                let cases_spanned: Vec<crate::parser_lib::Span<SmolStr>> = new_cases
                     .iter()
                     .map(|(n, _)| n.clone())
                     .collect();
@@ -2044,11 +2044,11 @@ pub(super) fn subst_cxt<'a>(bump: &'a Bump, defs: &[V], sub: &Rc<SubstV>, cxt: &
 
 /// types 链 → 参考版 pretty 的名字 List（头 = 最内层；List::prepend 从尾
 /// 起构回，序不变）。
-pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<String> {
-    let mut ns: Vec<String> = Vec::new();
+pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<SmolStr> {
+    let mut ns: Vec<SmolStr> = Vec::new();
     let mut cur = tys;
     while let Some(tc) = cur {
-        ns.push(tc.name.to_owned());
+        ns.push(SmolStr::new(tc.name));
         cur = tc.next;
     }
     let mut list = crate::list::List::new();

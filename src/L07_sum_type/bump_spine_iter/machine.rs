@@ -1437,7 +1437,7 @@ impl Machine {
                 // （形如 `?m A`），使用点解 `?m A := U` 时 invert 无法倒序
                 // Decl 头 spine 而失败——显式提供隐式实参即报 can't unify。
                 // 方括号参数在语言定义上就是类型参数；显式标注与显式索引不动。
-                let params: Vec<(crate::parser_lib::Span<String>, Raw, Icit)> = params
+                let params: Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)> = params
                     .iter()
                     .map(|(n, a, i)| {
                         let a = if *i == Icit::Impl && matches!(a, Raw::Hole) {
@@ -1449,7 +1449,7 @@ impl Machine {
                     })
                     .collect();
                 // enum 类型本体：λ params → Sum(name, [(p, Var p, ?, icit)], cases)
-                let new_params: Vec<(crate::parser_lib::Span<String>, Icit, Raw)> = params
+                let new_params: Vec<(crate::parser_lib::Span<SmolStr>, Icit, Raw)> = params
                     .iter()
                     .map(|x| (x.0.clone(), x.2, Raw::Var(x.0.clone())))
                     .collect();
@@ -1466,7 +1466,7 @@ impl Machine {
                         )
                     });
                 // 构造子类型：Pi(枚举隐式参数 ++ 构造子绑定器) -> (用户 ret || 缺省)
-                let new_cases: Vec<(crate::parser_lib::Span<String>, Raw)> = cases
+                let new_cases: Vec<(crate::parser_lib::Span<SmolStr>, Raw)> = cases
                     .iter()
                     .map(|(case_name, p, bind)| {
                         let ty = params
@@ -1484,7 +1484,7 @@ impl Machine {
                         (case_name.clone(), ty)
                     })
                     .collect::<Vec<_>>();
-                let cases_spanned: Vec<crate::parser_lib::Span<String>> = new_cases
+                let cases_spanned: Vec<crate::parser_lib::Span<SmolStr>> = new_cases
                     .iter()
                     .map(|(n, _)| n.clone())
                     .collect();
@@ -1825,11 +1825,11 @@ pub(super) fn bind_slots(defs: &[V], cxt: &Cxt<'_>) -> Vec<u32> {
 
 /// types 链 → 参考版 pretty 的名字 List（头 = 最内层；List::prepend 从尾
 /// 起构回，序不变）。
-pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<String> {
-    let mut ns: Vec<String> = Vec::new();
+pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<SmolStr> {
+    let mut ns: Vec<SmolStr> = Vec::new();
     let mut cur = tys;
     while let Some(tc) = cur {
-        ns.push(tc.name.to_owned());
+        ns.push(SmolStr::new(tc.name));
         cur = tc.next;
     }
     let mut list = crate::list::List::new();

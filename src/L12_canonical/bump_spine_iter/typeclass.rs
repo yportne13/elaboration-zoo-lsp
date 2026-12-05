@@ -24,20 +24,23 @@ pub(crate) struct TraitState {
     pub(super) definition: HashMap<
         String,
         (
-            Vec<(Span<String>, Raw, Icit)>,
+            Vec<(Span<SmolStr>, Raw, Icit)>,
             Vec<bool>,
-            Vec<(Span<String>, Vec<(Span<String>, Raw, Icit)>, Raw)>,
+            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw)>,
         ),
     >,
     pub(super) out_param: HashMap<String, Vec<bool>>,
 }
 
-fn span_of(name: &str) -> Span<String> {
-    Span { data: name.to_owned(), start_offset: 0, end_offset: 0, path_id: 0 }
+/// 参考版 `Val::LiteralIntro` / `Typ` 的载荷仍是 `Span<String>`（`SmolStr` 迁移
+/// 只覆盖了 `Tm` / `Raw` / `Span` 风格的名字）。故本函数返回 String 载荷。
+fn span_of(name: &str) -> Span<SmolStr> {
+    Span { data: SmolStr::new(name), start_offset: 0, end_offset: 0, path_id: 0 }
 }
 
 fn unmatchable() -> Val {
-    Val::LiteralIntro(vspan(span_of("$unmatchable$")))
+    // 参考版 `Val::LiteralIntro` 的载荷是 `Span<String>`（`SmolStr` 只覆盖 Tm/Raw）。
+    Val::LiteralIntro(Span { data: "$unmatchable$".to_owned(), start_offset: 0, end_offset: 0, path_id: 0 })
 }
 
 /// 打包值 V 深解码成参考 Val（trait 求解器匹配用；不可解码形态 → 永不匹配）。
@@ -62,7 +65,7 @@ pub(crate) fn v_to_val(spine: &Spine, defs: &[V], v: V) -> Val {
         5 => Val::Flex(super::MetaVar(v_meta_of(v)), List::new()),
         6 => Val::LiteralType,
         7 => match v_xcell_of(v) {
-            XCell::Lit(s) => Val::LiteralIntro(vspan(span_of(s))),
+            XCell::Lit(s) => Val::LiteralIntro(Span { data: s.to_string(), start_offset: 0, end_offset: 0, path_id: 0 }),
             XCell::Sum { name, params, cases } => Val::Sum(
                 vspan(span_of(name)),
                 Rc::new(
@@ -78,7 +81,7 @@ pub(crate) fn v_to_val(spine: &Spine, defs: &[V], v: V) -> Val {
                         })
                         .collect(),
                 ),
-                Rc::new(cases.iter().map(|c| vspan(span_of(c))).collect()),
+                Rc::new(cases.iter().map(|c| span_of(c)).collect()),
             ),
             XCell::SumCase { typ, case_name, datas } => Val::SumCase {
                 typ: Rc::new(v_to_val(spine, defs, *typ)),

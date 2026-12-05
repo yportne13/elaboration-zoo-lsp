@@ -1620,17 +1620,17 @@ impl Machine {
         };
         let mut params = trait_params.clone();
         params.push((
-            methods_name.clone().map(|_| "$this".to_owned()),
-            Raw::Var(methods_name.clone().map(|_| "Self".to_owned())),
+            methods_name.clone().map(|_| SmolStr::new("$this")),
+            Raw::Var(methods_name.clone().map(|_| SmolStr::new("Self"))),
             Icit::Expl,
         ));
         params.push((
-            methods_name.clone().map(|_| "$$".to_owned()),
+            methods_name.clone().map(|_| SmolStr::new("$$")),
             trait_params
                 .iter()
                 .map(|x| x.0.clone())
                 .fold(
-                    Raw::Var(methods_name.clone().map(|_| trait_name.clone())),
+                    Raw::Var(methods_name.clone().map(|_| SmolStr::new(&trait_name))),
                     |ret, x| {
                         Raw::App(
                             Box::new(ret),
@@ -1643,19 +1643,19 @@ impl Machine {
         ));
         params.append(&mut methods_params.clone());
         let body = std::iter::once((
-            Raw::Var(methods_name.clone().map(|_| "$this".to_owned())),
+            Raw::Var(methods_name.clone().map(|_| SmolStr::new("$this"))),
             Icit::Expl,
         ))
         .chain(methods_params.iter().map(|x| (Raw::Var(x.0.clone()), x.2)))
         .fold(
             Raw::Obj(
-                Box::new(Raw::Var(methods_name.clone().map(|_| "$$".to_owned()))),
+                Box::new(Raw::Var(methods_name.clone().map(|_| SmolStr::new("$$")))),
                 methods_name.clone(),
             ),
             |ret, (x, icit)| Raw::App(Box::new(ret), Box::new(x), Either::Icit(icit)),
         );
         let decl_raw = Raw::Let(
-            methods_name.clone().map(|x| format!("${x}")),
+            methods_name.clone().map(|x| SmolStr::new(format!("${x}"))),
             Box::new(params.iter().rev().fold(ret_type.clone(), |a, b| {
                 Raw::Pi(b.0.clone(), b.2, Box::new(b.1.clone()), Box::new(a))
             })),
@@ -1663,7 +1663,7 @@ impl Machine {
                 Raw::Lam(b.0.clone(), Either::Icit(b.2), Box::new(a))
             })),
             Box::new(Raw::App(
-                Box::new(Raw::Var(methods_name.clone().map(|x| format!("${x}")))),
+                Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
                 Box::new(x.clone()),
                 Either::Icit(Icit::Expl),
             )),
@@ -1873,7 +1873,7 @@ impl Machine {
                 // 不动。struct 脱糖走的也是本臂。（L07 黑盒三轮修复，
                 // 2026-09 连续性审计回移。）
 
-                let params: Vec<(crate::parser_lib::Span<String>, Raw, Icit)> = params
+                let params: Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)> = params
                     .iter()
                     .map(|(n, a, i)| {
                         let a = if *i == Icit::Impl && matches!(a, Raw::Hole) {
@@ -1903,7 +1903,7 @@ impl Machine {
                     }
                 }
                 // enum 类型本体：λ params → Sum(name, [(p, Var p, ?, icit)], cases)
-                let new_params: Vec<(crate::parser_lib::Span<String>, Icit, Raw)> = params
+                let new_params: Vec<(crate::parser_lib::Span<SmolStr>, Icit, Raw)> = params
                     .iter()
                     .map(|x| (x.0.clone(), x.2, Raw::Var(x.0.clone())))
                     .collect();
@@ -1920,7 +1920,7 @@ impl Machine {
                         )
                     });
                 // 构造子类型：Pi(枚举隐式参数 ++ 构造子绑定器) -> (用户 ret || 缺省)
-                let new_cases: Vec<(crate::parser_lib::Span<String>, Raw)> = cases
+                let new_cases: Vec<(crate::parser_lib::Span<SmolStr>, Raw)> = cases
                     .iter()
                     .map(|(case_name, p, bind)| {
                         let ty = params
@@ -1938,7 +1938,7 @@ impl Machine {
                         (case_name.clone(), ty)
                     })
                     .collect::<Vec<_>>();
-                let cases_spanned: Vec<crate::parser_lib::Span<String>> = new_cases
+                let cases_spanned: Vec<crate::parser_lib::Span<SmolStr>> = new_cases
                     .iter()
                     .map(|(n, _)| n.clone())
                     .collect();
@@ -2032,9 +2032,9 @@ impl Machine {
                 let mut params = params.clone();
                 // trait 声明 = 带 out 掩码/方法表的 enum（Self 作第一个隐式参数，
                 // 方法签名成为构造子字段：this: Self 显式接收者 + 方法参数）。
-                self.tstate.solver.new_trait(name.data.clone());
+                self.tstate.solver.new_trait(name.data.to_string());
                 let mut param = vec![(
-                    name.clone().map(|_| "Self".to_owned()),
+                    name.clone().map(|_| SmolStr::new("Self")),
                     Raw::Hole,
                     Icit::Impl,
                 )];
@@ -2052,18 +2052,18 @@ impl Machine {
                     .collect::<Vec<_>>();
                 self.tstate
                     .definition
-                    .insert(name.data.clone(), (param.clone(), out_param.clone(), methods.clone()));
-                self.tstate.out_param.insert(name.data.clone(), out_param);
+                    .insert(name.data.to_string(), (param.clone(), out_param.clone(), methods.clone()));
+                self.tstate.out_param.insert(name.data.to_string(), out_param);
                 let cases = vec![(
-                    name.clone().map(|x| format!("{x}.mk")),
+                    name.clone().map(|x| SmolStr::new(format!("{x}.mk"))),
                     methods
                         .iter()
                         .map(|x| {
                             (
                                 x.0.clone(),
                                 std::iter::once((
-                                    x.0.clone().map(|_| "this".to_owned()),
-                                    Raw::Var(x.0.clone().map(|_| "Self".to_owned())),
+                                    x.0.clone().map(|_| SmolStr::new("this")),
+                                    Raw::Var(x.0.clone().map(|_| SmolStr::new("Self"))),
                                     Icit::Expl,
                                 ))
                                 .chain(x.1.iter().cloned())
@@ -2184,22 +2184,22 @@ impl Machine {
                 let typ_name = format!("{:?}{:?}", trait_name.data, trait_param);
                 let inst = Instance {
                     assertion: Assertion {
-                        name: trait_name.data.clone(),
+                        name: trait_name.data.to_string(),
                         arguments: trait_param,
                     },
                     dependencies: crate::list::List::new(),
                     lvl: trait_name
                         .clone()
-                        .map(|_| typ_name.clone()),
+                        .map(|_| SmolStr::new(&typ_name)),
                 };
                 self.tstate
                     .solver
-                    .impl_trait_for(trait_name.data.clone(), inst);
+                    .impl_trait_for(trait_name.data.to_string(), inst);
                 // 合成实例值：Trait.mk self traitParams... 方法 λ...
                 let mut ret = std::iter::once(name.clone())
                     .chain(trait_params.iter().cloned())
                     .fold(
-                        Raw::Var(trait_name.clone().map(|x| format!("{x}.mk"))),
+                        Raw::Var(trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
                         |ret, x| {
                             Raw::App(Box::new(ret), Box::new(x), Either::Icit(Icit::Impl))
                         },
@@ -2215,7 +2215,7 @@ impl Machine {
                         ret = Raw::App(
                             Box::new(ret),
                             Box::new(Raw::Lam(
-                                def_name.clone().map(|_| "this".to_owned()),
+                                def_name.clone().map(|_| SmolStr::new("this")),
                                 Either::Icit(Icit::Expl),
                                 Box::new(params.iter().rev().fold(body.clone(), |ret, x| {
                                     Raw::Lam(x.0.clone(), Either::Icit(x.2), Box::new(ret))
@@ -2236,7 +2236,7 @@ impl Machine {
                     },
                 );
                 self.unwind_names(mark0);
-                let synth_name = trait_name.clone().map(|_| typ_name.clone());
+                let synth_name = trait_name.clone().map(|_| SmolStr::new(&typ_name));
                 let decl = Decl::Def {
                     name: synth_name,
                     params: params.clone(),
@@ -2548,11 +2548,11 @@ pub(super) fn subst_cxt<'a>(bump: &'a Bump, defs: &[V], sub: &Rc<SubstV>, cxt: &
 
 /// types 链 → 参考版 pretty 的名字 List（头 = 最内层；List::prepend 从尾
 /// 起构回，序不变）。
-pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<String> {
-    let mut ns: Vec<String> = Vec::new();
+pub(super) fn types_names_list(tys: Option<&TCons<'_>>) -> crate::list::List<SmolStr> {
+    let mut ns: Vec<SmolStr> = Vec::new();
     let mut cur = tys;
     while let Some(tc) = cur {
-        ns.push(tc.name.to_owned());
+        ns.push(SmolStr::new(tc.name));
         cur = tc.next;
     }
     let mut list = crate::list::List::new();

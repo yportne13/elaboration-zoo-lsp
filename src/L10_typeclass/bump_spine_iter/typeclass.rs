@@ -5,6 +5,7 @@
 //! 名字查 `TraitState.out_param`（不设 XCell::Sum 的 is_trait 标记）。
 
 use rustc_hash::FxHashMap as HashMap;
+use smol_str::SmolStr;
 
 use super::parser::syntax::{Icit, Raw};
 use crate::L10_typeclass::typeclass::{Synth, Typ};
@@ -19,11 +20,11 @@ pub(crate) struct TraitState {
     pub(super) definition: HashMap<
         String,
         (
-            Vec<(crate::parser_lib::Span<String>, Raw, Icit)>,
+            Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)>,
             Vec<bool>,
             Vec<(
-                crate::parser_lib::Span<String>,
-                Vec<(crate::parser_lib::Span<String>, Raw, Icit)>,
+                crate::parser_lib::Span<SmolStr>,
+                Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)>,
                 Raw,
             )>,
         ),
@@ -39,7 +40,7 @@ pub(crate) fn val_to_typ(v: V) -> Option<Typ> {
         0 => Some(Typ::Var(v_lvl_of(v))),
         2 => None, // 中性链：非空 spine 的 Rigid/Flex/Obj 头
         3 => Some(Typ::Val(crate::parser_lib::Span {
-            data: format!("Type {}", v_u_of(v)),
+            data: SmolStr::new(format!("Type {}", v_u_of(v))),
             start_offset: 0,
             end_offset: 0,
             path_id: 0,
@@ -47,7 +48,7 @@ pub(crate) fn val_to_typ(v: V) -> Option<Typ> {
         7 => match v_xcell_of(v) {
             XCell::Sum { name, params, .. } => Some(if params.is_empty() {
                 Typ::Val(crate::parser_lib::Span {
-                    data: name.to_string(),
+                    data: SmolStr::new(name),
                     start_offset: 0,
                     end_offset: 0,
                     path_id: 0,
@@ -57,7 +58,7 @@ pub(crate) fn val_to_typ(v: V) -> Option<Typ> {
                 // trait_wrap 接收者路径依赖该剔除。
                 Typ::Construct(
                     crate::parser_lib::Span {
-                        data: name.to_string(),
+                        data: SmolStr::new(name),
                         start_offset: 0,
                         end_offset: 0,
                         path_id: 0,

@@ -4,6 +4,7 @@
 //! 原 bump_spine_iter.rs 的 "模式匹配编译" 节，逐行搬运（2026-09-19 拆分）。
 
 use bumpalo::Bump;
+use smol_str::SmolStr;
 use std::rc::Rc;
 
 use super::parser::syntax::{Icit, Pattern, Raw};
@@ -442,7 +443,7 @@ impl<'a> Compiler<'a> {
         &mut self,
         mach: &mut Machine,
         bump: &'a Bump,
-        name: &crate::parser_lib::Span<String>,
+        name: &crate::parser_lib::Span<SmolStr>,
         subs: &[Pattern],
         head_ty: V,
         head_val: V,
@@ -583,12 +584,12 @@ impl<'a> Compiler<'a> {
                             self.pending_pos.push((
                                 {
                                     let mut p = self.cur_path.clone();
-                                    p.push((name.data.clone(), details.len()));
+                                    p.push((name.data.to_string(), details.len()));
                                     p
                                 },
                                 domf,
                             ));
-                            self.cur_path.push((name.data.clone(), details.len()));
+                            self.cur_path.push((name.data.to_string(), details.len()));
                             let walked = self
                                 .walk_con(mach, bump, cn, csubs, dom, u, &cxt)?
                                 .matched();
