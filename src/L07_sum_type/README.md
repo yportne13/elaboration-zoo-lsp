@@ -388,8 +388,12 @@ def ok (x: Nat, t: Tag (f2 x)) = match t { case c1 … case c2 … }  → 分支
   上下文同构，理论上可判等——从严只会拒好程序。
 - `struct_eq` 的 `EQ_BUDGET = 20_000` 耗尽时静默 `return false`（当作不等），
   属完备性损失；未在本轮改动。
-- 孪生 `bump_spine_iter` **未同步**本轮三条修复（`--features twins` 在干净 HEAD
-  上已有 235 个编译错误，与本次改动无关，需单独立项修复后再做 parity）。
+- **孪生已修好并可跑 parity**（2026-12-05）：`--features twins` 此前有 235 个
+  编译错误（SmolStr 迁移时孪生侧漏改 span 载荷），本轮已全部修掉，六层
+  fast_parity 743 项全绿。但孪生的是**性能镜像**，unify 返回 `bool`、没有
+  `UnifyKind` 三档——本轮的分档修复（Match×Match 三处结构失败记 `Undecided`）
+  只落在参考版；孪生仍按「判不出即 false」处理，与参考版在**健全性**上等价
+  （false 在所有消费点都是失败/不可达），差异仅在诊断分档文案。
 4. **probe 与臂内方程理论上可能不同步**：两者跑同一套代码，但探测用
    scratch 层级、臂内用真槽，极端情形（方程解依赖层级数值本身）判定
    可能不一致——现有测试未触发。
