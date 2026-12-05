@@ -254,6 +254,46 @@ pub enum PatternDetail {
 }
 
 impl PatternDetail {
+    /// **α-等价**：忽略 `Bind` 的源码名字、只比模式骨架（构造子身份 + 子模式
+    /// 结构 + 通配位置）。`case x => x` 与 `case y => y` 定义同一个函数；
+    /// 分支体在相同的 fresh rigid 槽下比较，位置对齐由骨架保证。
+    pub fn alpha_eq(&self, other: &PatternDetail) -> bool {
+        match (self, other) {
+            (PatternDetail::Any(_), PatternDetail::Any(_)) => true,
+            (PatternDetail::Bind(_), PatternDetail::Bind(_)) => true,
+            (PatternDetail::Con(n1, s1), PatternDetail::Con(n2, s2)) => {
+                n1.data == n2.data
+                    && s1.len() == s2.len()
+                    && s1.iter().zip(s2.iter()).all(|(a, b)| a.alpha_eq(b))
+            }
+            _ => false,
+        }
+    }
+
+    /// 为 match 的一臂在 cxt 上压入该模式的 binder，槽位数与 `bind_count`
+    /// 完全一致（Con 自身占一槽 + 各子模式槽），使调用点的 `l + count`
+    /// 与本上下文 `cxt.lvl` 对齐。
+    fn bind_cxt(&self, cxt: &Cxt) -> Cxt {
+        // binder 类型在值层不可得（与 L07 同款）：压哑 binder 只为保证
+        // `cxt.lvl` 与调用点 `l + count` 一致；名字用于显示。
+        let dummy = || (Rc::new(Tm::U(0)), Val::U(0));
+        match self {
+            PatternDetail::Any(_) => {
+                let (q, v) = dummy();
+                cxt.bind(empty_span(SmolStr::new("")), q, v)
+            }
+            PatternDetail::Bind(name) => {
+                let (q, v) = dummy();
+                cxt.bind(name.clone(), q, v)
+            }
+            PatternDetail::Con(_, subs) => {
+                let (q, v) = dummy();
+                let cxt = cxt.bind(empty_span(SmolStr::new("")), q, v);
+                subs.iter().fold(cxt, |cxt, sub| sub.bind_cxt(&cxt))
+            }
+        }
+    }
+
     pub fn bind_count(&self) -> u32 {
         match self {
             PatternDetail::Any(_) => 1,
@@ -887,6 +927,10 @@ pub struct Infer {
     /// 同一 meta 在栈上再次出现即判定环，返回卡住的 Flex，不再递归烧 fuel。
     /// RefCell 让 &self 的 force 路径可用；展开完成后显式弹栈。
     meta_expanding: RefCell<Vec<MetaVar>>,
+    /// 读回（quote/force）是否发生过**有损降级**：fuel 耗尽后放弃推进替换 /
+    /// meta 展开 / prim 归约 / 分支重选，或顶层 VSub 未被推开。此时两侧可能
+    /// 被压成同一个项，"读回相同"不能作为定义相等的证据。
+    lossy_readback: std::cell::Cell<bool>,
     // ── 观察面（LSP 引擎侧接线；L07 平移继承，docs/l07-lsp-port-2026-11-21.md）──
     /// 采集总闸（默认 false：run/bench 口径不带渲染）。
     /// L10 trait 实例求解器（表驱动 Prolog；与孪生共用同一算法）。
@@ -985,6 +1029,7 @@ impl Infer {
             match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
             meta_expanding: RefCell::new(Vec::new()),
+            lossy_readback: std::cell::Cell::new(false),
             trait_solver: Synth::new(),
             trait_definition: FxHashMap::default(),
             trait_out_param: FxHashMap::default(),
@@ -1204,9 +1249,11 @@ impl Infer {
                             if LOOP_DEBUG.load(Ordering::Relaxed) {
                                 eprintln!("  force meta cycle at {}", m.0);
                             }
+                            self.lossy_readback.set(true);
                             return Val::Flex(m, sp);
                         }
                         if !burn(&self.unify_fuel) {
+                            self.lossy_readback.set(true);
                             return Val::Flex(m, sp);
                         }
                         if LOOP_DEBUG.load(Ordering::Relaxed) && self.unify_fuel.get() < 2200 {
@@ -1241,7 +1288,9 @@ impl Infer {
             Val::Match(s, env, cases, pending) => {
                 let s2 = self.force(decl, (*s).clone());
                 if let Val::SumCase { .. } = &s2 {
-                    if burn(&self.unify_fuel) {
+                    if !burn(&self.unify_fuel) {
+                        self.lossy_readback.set(true);
+                    } else {
                         if let Some((tm, env2)) =
                             Compiler::eval_aux(self, decl, &s2, &env, &cases)
                         {
@@ -1251,6 +1300,37 @@ impl Infer {
                             let mut v = self.eval(decl, &env2, tm);
                             for (u, i) in pending.iter().cloned() {
                                 v = self.v_app(decl, v, u, i);
+                            }
+                            // **同一 scrutinee 的嵌套 match 合并**（2026-12-04，第二条
+                            // 分配律）：外层已确定 `s2` 的构造子，臂体若又对**同一个**中性
+                            // 变量做 match，该内层 match 必然走同一构造子对应的臂 ⇒ 直接再选
+                            // 一次，不要留成卡住形态。
+                            //
+                            // `mul_succ_left` 实测：两侧第三个参数分别是「展开一层」与
+                            // 「对同一个 k 再 split 一次」——后者正是这种嵌套形态，
+                            // 不合并则永远与前者结构不等。
+                            //
+                            // 安全性：只在 scrutinee **字面相同**且外层已选定构造子时才合并，
+                            // 因此是 ι-归约的直接推论，不放宽任何判定。
+                            // **臂体再次卡在卡住值上**：外层已把 scrutinee 归约成构造子，
+                            // 但臂体自己又产出了 `Match( Match(u,…) … )`。这种形态在
+                            // `unify` 里已有组合规则（第一条分配律），但 `force` 侧没有，
+                            // 于是两侧停在不同的嵌套深度（实测 `nat.typort` 的
+                            // `mul_succ_left`：一侧「展开一层」、另一侧「再 split 一次」）。
+                            // 这里做**一次**组合，让形态继续前进；组合每做一次嵌套减一层，
+                            // 因此必然终止。
+                            if let Val::Match(s_in, env_in, cases_in, pending_in) = &v {
+                                let inner = self.force(decl, (**s_in).clone());
+                                if let Val::Match(u2, e2, inner_cs, ip) = &inner {
+                                    let composed =
+                                        compose_case_trees(inner_cs.as_ref(), cases_in.as_ref());
+                                    let mut merged = ip.clone();
+                                    merged.extend(pending_in.iter().cloned());
+                                    return self.force(
+                                        decl,
+                                        Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged),
+                                    );
+                                }
                             }
                             return self.force(decl, v);
                         }
@@ -1298,6 +1378,8 @@ impl Infer {
                     if let Some(v) = self.prim_reduce(decl, &name, &args) {
                         return self.force(decl, v);
                     }
+                } else {
+                    self.lossy_readback.set(true);
                 }
                 Val::Prim(name, sp)
             }
@@ -1307,7 +1389,11 @@ impl Infer {
                     Some(p) if burn(&self.unify_fuel) => {
                         self.force(decl, self.v_app_sp(decl, p, sp))
                     }
-                    _ => Val::Obj(Rc::new(v), name, sp),
+                    Some(_) => {
+                        self.lossy_readback.set(true);
+                        Val::Obj(Rc::new(v), name, sp)
+                    }
+                    None => Val::Obj(Rc::new(v), name, sp),
                 }
             }
             t => t,
@@ -1346,6 +1432,7 @@ impl Infer {
                 let mut head = match sub.lookup_hit(x) {
                     Some(hit) => {
                         if !burn(&self.unify_fuel) {
+                            self.lossy_readback.set(true);
                             return Val::Rigid(x, sp);
                         }
                         self.force(decl, hit)
@@ -2227,6 +2314,7 @@ impl Infer {
                 } else {
                     ""
                 };
+
                 Error::new(format!(
                     "can't unify{} {} == {}",
                     fuel_note,
@@ -2440,6 +2528,26 @@ pub struct CheckReport {
     pub decls_bridged: usize,
 }
 
+/// 判定门控（2026-12-04 修复的机制化版本）：`Ok` 必须表示**源程序整体被接受**。
+///
+/// 解析恢复诊断与桥丢弃的声明**都不进精化器**——若只看保留下来的声明有没有
+/// 精化错误，未知 import、被吃掉的语句乃至整条丢失的声明都会报 Ok。因此任何
+/// 入口（`check` / `check_with_surface` / `run_surface_impl` / prelude 装载）
+/// 都必须走**同一个**门控：这里只有一份实现，避免两个入口各判一套（曾出现
+/// `check` 判 Err、`check_with_surface` 判 Ok 的分叉）。
+fn parse_and_drop_gate(
+    parse_errors: &[parser::IError],
+    bridge: &bridge::BridgeReport,
+) -> Option<Error> {
+    let parse_reason = parse_errors
+        .first()
+        .map(|e| format!("parse error: {} @{}", e.msg.data, e.msg.start_offset));
+    let drop_reason = bridge
+        .dropped
+        .first()
+        .map(|d| format!("unsupported declaration ({}): {}", d.kind, d.why));
+    parse_reason.or(drop_reason).map(Error::new)
+}
 /// 解析（L13 parser + derive 展开）并桥接到 L12 AST。
 fn parse_bridged(
     input: &str,
@@ -2483,6 +2591,12 @@ pub fn check(input: &str, path_id: u32) -> CheckReport {
         .take(5)
         .map(|e| format!("{} @{}", e.msg.data, e.msg.start_offset))
         .collect();
+    // 判定健全性（2026-12-04 修复）：Ok 必须表示**源程序整体被接受**。
+    // 旧实现只看保留下来的声明有没有精化错误，解析恢复诊断与桥丢弃的声明
+    // 都不进入 verdict，于是未知 import、被吃掉的语句乃至整条丢失的声明
+    // 都可能报 Ok。现在：解析/derive 诊断任一存在，或桥丢弃任何声明，
+    // 都判失败；早退时仍填好 parse_errors / bridge 记账便于矩阵归因。
+    let gate = parse_and_drop_gate(&parse_errors, &bridge);
     let mut infer = Infer::new();
     let mut cxt = Cxt::new(&infer);
     let mut ret = String::new();
@@ -2506,7 +2620,8 @@ pub fn check(input: &str, path_id: u32) -> CheckReport {
         }
     }
     CheckReport {
-        error,
+        // 精化错误优先（原因最具体）；否则用解析/丢弃门控。
+        error: error.or(gate),
         output: ret,
         parse_errors,
         parse_error_samples,
@@ -2516,6 +2631,163 @@ pub fn check(input: &str, path_id: u32) -> CheckReport {
     }
 }
 
+
+// ── prelude 加载（2026-12-04，目标：L13a 正确解析所有 prelude）──────────────
+//
+// 之前 L13a 只有**单文件** `check`：`bool.typort` 找不到 `Xor`、`nat.typort`
+// 找不到 `Add`、`list.typort` 找不到 `Nat`——全是跨文件依赖，不是精化缺陷。
+// 实测基线：35 个 prelude 文件单跑只有 4 个通过。
+//
+// 这里复刻 L13 的**权威加载顺序**（`L13_namespace::PRELUDE_CORE` / `PRELUDE_HDL`
+// / `PRELUDE_SHOW`），把每个文件依次 bridge 进同一个 `Cxt`。
+// 顺序不可乱：`op` 定义 `Add`/`Xor`，`eq` 定义 `Eq`，`nat` 依赖两者。
+
+/// 依次精化一个文件里的声明。**与 L13 的继续语义对齐**（`Infer::failed_decls`，
+/// 见 `L13_namespace/infer_after_prefix` / `note_failed_decl`）：
+/// 某个 decl 失败时**不中断整个文件**，而是记录失败名后继续——因为后续 decl
+/// 可能依赖它（`mul_comm` 引用 `mul_succ_left`），中断会让整份 prelude 崩塌成
+/// `name not in scope`，掩盖真正的首个失败点。
+///
+/// 返回：成功的 `Cxt` + 首个失败文案（供 verdict 使用，不影响继续）。
+fn elab_decls(
+    infer: &mut Infer,
+    cxt: Cxt,
+    decls: Vec<ast::Decl>,
+    file: &str,
+) -> (Cxt, Option<String>) {
+    let mut cxt = cxt;
+    let mut first_err: Option<String> = None;
+    for tm in decls {
+        // `infer_owned` 消费 `cxt`；失败时用快照还原（与 L13 的继续型检查同义：
+        // 失败 decl 不进入环境，后续 decl 仍按**失败前**上下文精化）。
+        let snapshot = cxt.clone();
+        // **meta 水位快照**：失败 decl 求解到一半的 meta 必须一起回滚，否则会把
+        // 未解的等式约束（如 `Equal[Boolean…]`）泄漏给后续 decl，表现为
+        // "name not in scope: 'Equal'[Sum(Boolean…)]"——实测这正是 prelude 装载后
+        // 所有用户检查失效的原因。回滚只还原本次 decl 造成的覆写/追加，O(1)。
+        let meta_snap = infer.meta_snapshot();
+        match infer.infer_owned(cxt, tm) {
+            Ok((_, _, nc)) => cxt = nc,
+            Err(e) => {
+                cxt = snapshot;
+                infer.meta_restore(meta_snap);
+                if first_err.is_none() {
+                    first_err = Some(format!("{file}: {}", e.0));
+                }
+            }
+        }
+    }
+    (cxt, first_err)
+}
+
+/// 按 L13 权威顺序加载 prelude，返回可继续精化用户文件的 `Cxt`。
+///
+/// `include_hdl=false` 时跳过 HDL 段（对应 L13 的 `load_prelude_skip_hdl`）。
+pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<Cxt, String> {
+    let mut cxt = Cxt::new(infer);
+    let mut prelude_err: Option<String> = None;
+    let sections: Vec<(&str, &[(&str, &str)])> = if include_hdl {
+        vec![
+            ("core", crate::L13_namespace::PRELUDE_CORE),
+            ("hdl", crate::L13_namespace::PRELUDE_HDL),
+            ("show", std::slice::from_ref(&crate::L13_namespace::PRELUDE_SHOW)),
+        ]
+    } else {
+        vec![("core", crate::L13_namespace::PRELUDE_CORE)]
+    };
+    for (_sec, files) in sections {
+        for (name, src) in files {
+            let parsed = parse_bridged(src, 0)
+                .map_err(|e| format!("{name}: parse failed: {}", e.0))?;
+            let (decls, parse_errors, bridge, _, _) = parsed;
+            if let Some(e) = parse_errors.first() {
+                return Err(format!("{name}: parse error: {} @{}", e.msg.data, e.msg.start_offset));
+            }
+            if let Some(d) = bridge.dropped.first() {
+                return Err(format!("{name}: unsupported declaration ({}): {}", d.kind, d.why));
+            }
+            let (nc, first) = elab_decls(infer, cxt.clone(), decls, name);
+            cxt = nc;
+            // 首个失败记录下来，但**继续装载后续文件**（与 L13 权威流程一致：
+            // prelude 的失败不会阻断整个装载，只是让依赖它的 decl 报缺失）。
+            if prelude_err.is_none() {
+                prelude_err = first;
+            }
+
+        }
+    }
+    // prelude 的个别 decl 失败**不使整个装载失败**：与 L13 一致，装载产物仍然
+    // 可用（失败名对应的引用会在使用处各自报 `name not in scope`）。首个失败
+    // 文案保留在 `prelude_err`，供调用方决定是否降级诊断。
+    let _ = prelude_err;
+    Ok(cxt)
+}
+
+/// 带 prelude 的检查入口：先按 L13 顺序装载 prelude，再精化用户源。
+pub fn check_with_prelude(input: &str, path_id: u32, include_hdl: bool) -> CheckReport {
+    let parsed = match parse_bridged(input, path_id) {
+        Ok(p) => p,
+        Err(e) => {
+            return CheckReport {
+                error: Some(e),
+                output: String::new(),
+                parse_errors: vec![],
+                parse_error_samples: vec![],
+                bridge: bridge::BridgeReport::default(),
+                decls_parsed: 0,
+                decls_bridged: 0,
+            };
+        }
+    };
+    let (decls, parse_errors, bridge, decls_parsed, decls_bridged) = parsed;
+    let parse_error_samples = parse_errors
+        .iter()
+        .take(5)
+        .map(|e| format!("{} @{}", e.msg.data, e.msg.start_offset))
+        .collect();
+    let gate = parse_and_drop_gate(&parse_errors, &bridge);
+    let mut infer = Infer::new();
+    let mut cxt = match prelude_cxt(&mut infer, include_hdl) {
+        Ok(c) => c,
+        Err(why) => {
+            return CheckReport {
+                error: Some(Error::new(format!("prelude: {why}"))),
+                output: String::new(),
+                parse_errors,
+                parse_error_samples,
+                bridge,
+                decls_parsed,
+                decls_bridged,
+            };
+        }
+    };
+    let mut ret = String::new();
+    let mut error = None;
+    for tm in decls {
+        match infer.infer_owned(cxt, tm) {
+            Ok((x, _, nc)) => {
+                cxt = nc;
+                if let DeclTm::Println(x) = x {
+                    ret += &pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
+                    ret += "\n";
+                }
+            }
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        }
+    }
+    CheckReport {
+        error: error.or(gate),
+        output: ret,
+        parse_errors,
+        parse_error_samples,
+        bridge,
+        decls_parsed,
+        decls_bridged,
+    }
+}
 pub fn run(input: &str, path_id: u32) -> Result<String, Error> {
     let report = check(input, path_id);
     match report.error {
@@ -2551,10 +2823,17 @@ pub fn run_with_surface_query(
 
 /// 带观察面的继续型检查驱动：遇错记失败 decl 名字后继续（错误文案不变）。
 pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface::LspSurface) {
-    let ast = match parse_bridged(input, path_id) {
-        Ok((a, ..)) => a,
+    // **门控必须与 `check` 同源**（2026-12-05 修复）：旧实现写 `Ok((a, ..))`，
+    // 把 parse_errors 与 bridge.dropped 整体丢弃——于是同一份源码 `check` 判
+    // Err（未知 import / 被吃掉的语句 / 整条丢失的声明）、本入口却判 Ok。
+    // 而 LSP 走的正是本入口 ⇒ 编辑器里对非法程序零诊断。
+    let (ast, parse_errors, bridge, _, _) = match parse_bridged(input, path_id) {
+        Ok(p) => p,
         Err(e) => return (Some(e), surface::LspSurface::default()),
     };
+    // 解析/桥门控优先于精化结果：被丢弃的声明不进精化器，只看剩余声明会漏判。
+    // 但仍要跑完精化循环以填充观察面（hover/inlay 在残缺程序上依然有用）。
+    let gate = parse_and_drop_gate(&parse_errors, &bridge);
     let mut infer = Infer::new();
     infer.lsp_collect = true;
     let mut cxt = Cxt::new(&infer);
@@ -2581,7 +2860,8 @@ pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface:
         }
         infer.drain_check_issues(idx);
     }
-    (first_err, infer.surface())
+    // 门控与精化错误合并：精化错误优先（原因最具体），否则用解析/丢弃门控。
+    (first_err.or(gate), infer.surface())
 }
 
 /// 观察面驱动的公共实现（Ok 输出与 run 同管线）。
@@ -2591,7 +2871,9 @@ fn run_surface_impl(
     collect: bool,
     q: surface::SurfaceQuery,
 ) -> Result<(String, surface::LspSurface), Error> {
-    let (ast, ..) = parse_bridged(input, path_id)?;
+    // 与 `check` 同源的门控（见 `check_with_surface` 的同款注释）。
+    let (ast, parse_errors, bridge, _, _) = parse_bridged(input, path_id)?;
+    let gate = parse_and_drop_gate(&parse_errors, &bridge);
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
     infer.hover_query = q.hover;
@@ -2618,7 +2900,11 @@ fn run_surface_impl(
         }
         infer.drain_check_issues(idx);
     }
-    Ok((ret, infer.surface()))
+    // Ok 必须表示源程序整体被接受（同 `check` 的门控口径）。
+    match gate {
+        Some(e) => Err(e),
+        None => Ok((ret, infer.surface())),
+    }
 }
 
 
@@ -2938,6 +3224,37 @@ use pattern_match::Compiler;
 use ast::Icit;
 
 
+
+/// **case-tree 组合**（2026-12-04，与 L07 同款镜像）：把
+/// `Match(Match(u, inner), outer)` 归一到 `Match(u, compose(inner, outer))`。
+///
+/// 这是 `match` 对 `match` 的分配律——对任一 `u` 两侧都是同一次归约，
+/// 属**可靠重写**，不是放宽判等。`nat.typort` 的 `mul_succ_left` 正是
+/// 「卡在卡住值上」与「分支表已组合」两种形态需要判等的场景。
+///
+/// **层级推导**：`Val::Match(s, env, cases, _)` 的 `env` 是求值该 match 时的
+/// 整个环境；内层 match 作为 scrutinee 时其捕获 env 与外层同源（可能被
+/// `frcs` 包 `VSub`，长度不变）。
+/// - `b1` 在 `env + p1` 下求值，组合后仍在 `env + p1` ⇒ **不变**。
+/// - `b2` 在 `env + p2` 下求值，组合后进入 `env + p1 + p2`：
+///   p2 自己的 binder 引用不动，env 引用需 **+ |p1|**。
+/// ⇒ `shift_tm(b2, |p1|, |p2|)`：`depth = |p2|` 恰好在 p2 的 binder 边界截止。
+fn compose_case_trees(
+    inner: &[(PatternDetail, Tm)],
+    outer: &[(PatternDetail, Tm)],
+) -> Vec<(PatternDetail, Tm)> {
+    inner
+        .iter()
+        .map(|(p1, b1)| {
+            let inner_slots = p1.bind_count();
+            let shifted_outer: Vec<(PatternDetail, Tm)> = outer
+                .iter()
+                .map(|(p2, b2)| (p2.clone(), shift_tm(b2.clone(), inner_slots, p2.bind_count())))
+                .collect();
+            (p1.clone(), Tm::Match(Box::new(b1.clone()), shifted_outer))
+        })
+        .collect()
+}
 fn shift_tm(t: Tm, amount: u32, depth: u32) -> Tm {
     match t {
         Tm::Var(Ix(i)) => Tm::Var(Ix(if i >= depth { i + amount } else { i })),

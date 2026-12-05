@@ -356,6 +356,40 @@ solve / intersect）。在此之上：
    若要产品化，应在理论侧补 without-K 限制（按 "Pattern Matching Without K"
    的"精化不触碰其它假设"条件做检查，而不是靠本层现有机制）；在此之前，
    "被本层接受"不能直接当作数学证明使用。
+
+### 7.1 2026-12-05 修复轮：分档默认值、α-等价、有损读回
+
+前三条是本轮**已复现**的健全性问题，修复后各有一条回归钉：
+
+| # | 缺陷 | 位置 | 修复 | 回归钉 |
+|---|---|---|---|---|
+| 1 | `Match×Match` 慢路径的三处结构失败（分支数不等 / 模式表不同 / pending 不齐）**漏 `note_unify_kind`**，落回默认档 `Absurd` | `unification.rs` 的 Match/Match 臂 | 显式记 `Undecided` | `test_arm_order_does_not_fake_absurd` |
+| 2 | 模式比较用 `p1 != p2`（`PatternDetail` 的 derived `PartialEq` 让 **binder 源码名**参与），`case x` 与 `case y` 被判不同 | `unification.rs` 快/慢路径、`struct_eq.rs` 两处 | 新增 `PatternDetail::alpha_eq`（与 L13a 同构） | 同上 |
+| 3 | 「规范形判等」把 `quote` 的**有损读回**当判等证据；`lossy_readback` 字段全章无 `get()`（死标志），唯一 `set` 在默认关闭的 `L07_COMPOSE` 分支 | `unification.rs` 的 quote 捷径 + `mod.rs` 的 force 降级点 | 6 个降级点补 `set(true)`，quote 前清位、读回后若置位则放弃判等 | 由既有 1275 项套件覆盖 |
+
+**第 1 条的后果链**（这是最严重的一条）：`Absurd` 被覆盖率检查
+读成「该构造子不可达」⇒ `pattern_match.rs` 既跳过「缺少构造子」义务、
+又在臂内把该模式报成「分支不可达」。实测同一份 `Tag` 定义下：
+
+```text
+def bad(x: Nat, t: Tag (f2 x)) = match t { case c2 => zero }        → Ok     ← 漏判
+def ok (x: Nat, t: Tag (f2 x)) = match t { case c1 … case c2 … }  → 分支不可达 ← 自相矛盾
+```
+
+触发条件是 `f1`/`f2` **臂序不同**（只改 binder 名也触发）。修复后两条都报错，
+且不再报成「分支不可达」。
+
+**仍未做**（诚实清单）：
+
+- **臂序不同的卡住 match 仍判不出相等**（`Eq (f1 x) (f2 x)` 报 `Undecided`）。
+  修复只是把这一档**从「假矛盾」纠正为「判不出来」**，判定本身没变强
+  （`refl` 仍证不了它）。这是完备性缺口，不是健全性缺口。
+- `Any` 与 `Bind` 之间**不**判等（`alpha_eq` 从严）。二者 `bind_count` 同为 1、
+  上下文同构，理论上可判等——从严只会拒好程序。
+- `struct_eq` 的 `EQ_BUDGET = 20_000` 耗尽时静默 `return false`（当作不等），
+  属完备性损失；未在本轮改动。
+- 孪生 `bump_spine_iter` **未同步**本轮三条修复（`--features twins` 在干净 HEAD
+  上已有 235 个编译错误，与本次改动无关，需单独立项修复后再做 parity）。
 4. **probe 与臂内方程理论上可能不同步**：两者跑同一套代码，但探测用
    scratch 层级、臂内用真槽，极端情形（方程解依赖层级数值本身）判定
    可能不一致——现有测试未触发。

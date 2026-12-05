@@ -127,6 +127,10 @@ fn class_field_types(
     Some(out)
 }
 
+/// 数字字面量展开用的 `Nat` 枚举名（仓库内稳定契约：
+/// `src/prelude/core/nat.typort` 的 `enum Nat { zero  succ(n: Nat) }`）。
+const NAT_ENUM: &str = "Nat";
+
 fn empty_smol_span() -> Span<SmolStr> {
     Span { data: SmolStr::new(""), start_offset: 0, end_offset: 0, path_id: 0 }
 }
@@ -137,10 +141,25 @@ fn icit(report: &mut BridgeReport, e: s13::Either) -> ast::Icit {
     match e {
         s13::Either::Icit(s13::Icit::Impl) => ast::Icit::Impl,
         s13::Either::Icit(s13::Icit::Expl) => ast::Icit::Expl,
+        // 只在必须给出 Icit 的位置（Pi 头 / 模式 icit）降级：L12 的 AST 那两处
+        // 没有名字槽。App / Lam 的 Either 走 either_to_l12，名字得以保留。
         s13::Either::Name(n) => {
             report.loss("named-arg", format!("Either::Name({}) → Impl", n.data));
             ast::Icit::Impl
         }
+    }
+}
+
+/// Either 的无损桥。L12 的 ast::Either 本来就有 Name 变体，且它的 elaborator
+/// 早已实现按名字查找隐参（insert_until_name，错误文案 no named implicit arg）。
+/// 早期实现把 Name 一律擦成 Impl，于是 id[NoSuchBinder = Nat] zero 这类不存在
+/// 的命名隐参会被当成位置隐参而静默接受；反过来，合法的乱序具名实参也会被
+/// 当成位置顺序误拒。
+fn either_to_l12(e: s13::Either) -> ast::Either {
+    match e {
+        s13::Either::Icit(s13::Icit::Impl) => ast::Either::Icit(ast::Icit::Impl),
+        s13::Either::Icit(s13::Icit::Expl) => ast::Either::Icit(ast::Icit::Expl),
+        s13::Either::Name(n) => ast::Either::Name(n),
     }
 }
 
@@ -412,14 +431,12 @@ pub fn raw(report: &mut BridgeReport, r: s13::Raw) -> Option<ast::Raw> {
             }
         }
         s13::Raw::Lam(n, e, b) => {
-            let ic = icit(report, e);
-            ast::Raw::Lam(n, ast::Either::Icit(ic), Box::new(raw(report, *b)?))
+            ast::Raw::Lam(n, either_to_l12(e), Box::new(raw(report, *b)?))
         }
         s13::Raw::App(f, a, e) => {
             let f = Box::new(raw(report, *f)?);
             let a = Box::new(raw(report, *a)?);
-            let ic = icit(report, e);
-            ast::Raw::App(f, a, ast::Either::Icit(ic))
+            ast::Raw::App(f, a, either_to_l12(e))
         }
         // 宇宙层级：L12 的 U 不带 span（只影响诊断定位）。
         s13::Raw::U(n, _) => ast::Raw::U(n),
@@ -441,11 +458,33 @@ pub fn raw(report: &mut BridgeReport, r: s13::Raw) -> Option<ast::Raw> {
         s13::Raw::Hole(_) => ast::Raw::Hole,
         s13::Raw::LiteralIntro(s) => ast::Raw::LiteralIntro(s),
         s13::Raw::Nat(n) => {
-            // N13a：本层的 parser 已删除数字字面量原子（L12 口径没有 Raw::Nat），
-            // 正常路径下这个变体不会被产出。仍保留一个记账分支，防止 derive 等
-            // 内部构造路径漏进来时静默丢声明。
-            report.loss("nat", format!("Nat literal {}", n.data));
-            return report.unsupported("ast-loss:nat");
+            // **数字字面量：展开为限定名 `Nat.zero` / `Nat.succ`**。
+            //
+            // 早期实现把 `3` 在 parser 期展开成裸名 `succ (succ (succ zero))`，
+            // 会被局部绑定捕获：`def bad(zero: Foo, succ: Foo -> Foo): Foo = 1`
+            // 在 L13 里 `1 : Nat` 应被拒绝，裸名版却把两个参数当成构造子，
+            // 结果类型恰为 `Foo` ⇒ 假接受。
+            //
+            // 限定名 `Nat.zero` / `Nat.succ` 走 `Raw::Obj` 的全限定构造子解析
+            // （elaboration.rs 的 `Raw::Obj` 臂在**局部遮蔽优先**规则下查找
+            // decl 表键），局部 binder 不会占用该键，因此与 L13 的
+            // "`n : Nat` 是全局类型"语义一致；若作用域里根本没有 `Nat`，
+            // 查找失败会变成正常的 "name not in scope" 错误而不是静默丢弃。
+            let q = |ctor: &str| {
+                ast::Raw::Obj(
+                    Box::new(ast::Raw::Var(empty_smol_span().map(|_| SmolStr::new(NAT_ENUM)))),
+                    empty_smol_span().map(|_| SmolStr::new(ctor)),
+                )
+            };
+            let mut acc = q(super::parser::NAT_ZERO_CTOR);
+            for _ in 0..n.data {
+                acc = ast::Raw::App(
+                    Box::new(q(super::parser::NAT_SUCC_CTOR)),
+                    Box::new(acc),
+                    ast::Either::Icit(ast::Icit::Expl),
+                );
+            }
+            acc
         }
         s13::Raw::Match(scrut, arms) => {
             let scrut = Box::new(raw(report, *scrut)?);
@@ -552,10 +591,16 @@ mod tests {
         assert!(rep.loss_counts.is_empty(), "{:?}", rep.loss_counts);
     }
 
-    /// N13a：parser 侧已删除数字原子，这个分支只作为内部路径的兜底；
-    /// 直接构造 `Raw::Nat` 时仍应记账并丢弃声明。
+    /// N13a 口径（2026-12-05 修正）：数字字面量**不再丢弃声明**，而是展开成
+    /// 限定名构造子链 `Nat.zero` / `Nat.succ (Nat.zero) …`。
+    ///
+    /// 旧测试断言 `decl() == None` 且 `loss_counts["nat"] == 1`——那是「桥丢弃
+    /// 整条 decl」的实现的行为。该实现已改为限定名展开（见 `raw()` 的
+    /// `Raw::Nat` 臂：避免裸 `zero`/`succ` 被局部 binder 捕获），于是这条测试
+    /// 断言的是一个已经不存在的路径（桥里也没有任何 `loss("nat", ..)` 调用）。
+    /// 本测试随之改为钉住**当前**契约：能桥过、不记 loss、形状是 succ 链。
     #[test]
-    fn nat_literal_drops_decl() {
+    fn nat_literal_bridges_as_qualified_succ_chain() {
         let mut rep = BridgeReport::default();
         let d = s13::Decl::Def {
             name: span(SmolStr::new("n")),
@@ -563,10 +608,27 @@ mod tests {
             ret_type: var("Nat"),
             body: s13::Raw::Nat(span(3u64)),
         };
-        assert!(decl(&mut rep, d).is_none());
-        assert_eq!(rep.dropped.len(), 1);
-        assert_eq!(rep.dropped[0].why, "ast-loss:nat");
-        assert_eq!(rep.loss_counts.get("nat"), Some(&1));
+        let out = decl(&mut rep, d).expect("def 必须桥过（数字不再丢 decl）");
+        assert!(rep.dropped.is_empty(), "dropped: {:?}", rep.dropped);
+        assert!(
+            !rep.loss_counts.contains_key("nat"),
+            "数字字面量不再是 loss 通道: {:?}",
+            rep.loss_counts
+        );
+        // 形状：succ (succ (succ zero))，且两个名字都是限定 `Obj(Var(Nat), ctor)`。
+        let ast::Decl::Def { body, .. } = out else {
+            panic!("expected Def");
+        };
+        fn peel(r: &ast::Raw, n: usize) -> usize {
+            match r {
+                ast::Raw::App(f, a, _) => {
+                    let _ = f;
+                    peel(a, n + 1)
+                }
+                _ => n,
+            }
+        }
+        assert_eq!(peel(&body, 0), 3, "3 应展开成三层 succ 应用");
     }
 
     #[test]

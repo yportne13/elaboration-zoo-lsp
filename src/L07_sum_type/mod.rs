@@ -303,6 +303,29 @@ impl PatternDetail {
         }
     }
 
+    /// **α-等价**：忽略 `Bind` 的源码名字，只比模式骨架（构造子身份 + 子模式
+    /// 结构 + 通配位置）与 `bind_count` 隐含的槽位布局。
+    ///
+    /// 为什么必须用它替 `==`：`PatternDetail` 是 derived `PartialEq`，`Bind` 的
+    /// `Span<SmolStr>` 会让**源码名字**参与比较——`case x => x` 与 `case y => y`
+    /// 被当成不同模式。而 binder 名不是值的身份：模式在值层只贡献「骨架 + 槽位数」，
+    /// 名字只进 pretty 的名字表，两臂的 `bind_count()` 由骨架唯一决定。
+    ///
+    /// 方向安全性：`Any` 与 `Bind` 之间**不**判等（二者 `bind_count` 同为 1、
+    /// 分支体上下文同构，理论上可判等）。这里从严——只会**拒好程序**（记
+    /// `Undecided`），不会把不等的两张 case 树判等。
+    pub fn alpha_eq(&self, other: &PatternDetail) -> bool {
+        match (self, other) {
+            (PatternDetail::Any(_), PatternDetail::Any(_)) => true,
+            (PatternDetail::Bind(_), PatternDetail::Bind(_)) => true,
+            (PatternDetail::Con(n1, s1), PatternDetail::Con(n2, s2)) => {
+                n1.data == n2.data
+                    && s1.len() == s2.len()
+                    && s1.iter().zip(s2.iter()).all(|(a, b)| a.alpha_eq(b))
+            }
+            _ => false,
+        }
+    }
     /// 为 match 的一臂在 cxt 上压入该模式的 binder（`bind_count` 与之同序）。
     ///
     /// **为什么需要它**（2026-12-02，L07–L12 同步修复）：`Match vs Match` 的
@@ -320,8 +343,13 @@ impl PatternDetail {
             PatternDetail::Bind(name) => {
                 cxt.bind(name.clone(), Rc::new(Tm::U), Val::U.into())
             }
+            // `bind_count(Con) = 1 + Σ子模式`：head 槽（被匹配值本身）必须先压，
+            // 否则 cxt.lvl 比调用点的 `l + count` 少 1，嵌套构造子逐层再少——
+            // 分支体里的引用会在「层级」与「名字表」之间错位（实测表现为
+            // `unbound de Bruijn index`）。
             PatternDetail::Con(_, subs) => {
-                subs.iter().fold(cxt.clone(), |cxt, sub| sub.bind_cxt(&cxt))
+                let cxt = cxt.bind(empty_span(SmolStr::new("")), Rc::new(Tm::U), Val::U.into());
+                subs.iter().fold(cxt, |cxt, sub| sub.bind_cxt(&cxt))
             }
         }
     }
@@ -899,6 +927,11 @@ pub struct Infer {
     /// 同一 meta 在栈上再次出现即判定环，返回卡住的 Flex，不再递归烧 fuel。
     /// RefCell 让 &self 的 force 路径可用；展开完成后显式弹栈。
     meta_expanding: RefCell<Vec<MetaVar>>,
+    /// 读回（`quote`/`force`）是否发生过**有损降级**：fuel 耗尽后放弃推进替换 /
+    /// meta 展开 / prim 归约 / 分支重选，或顶层 `VSub` 未被推开。这种读回会丢掉
+    /// 尚未推进的信息，两侧可能被压成同一个项——因此"读回相同"只有在本标记为
+    /// false 时才可作为定义相等的证据（见 `unification.rs` 的 Match/Match 臂）。
+    lossy_readback: std::cell::Cell<bool>,
     // ── 观察面（LSP 引擎侧接线；docs/l07-lsp-port-2026-11-21.md）──
     /// 采集总闸（默认 false：L07 的 run/bench 口径不带渲染）。
     pub(crate) lsp_collect: bool,
@@ -979,6 +1012,7 @@ impl Infer {
             match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
             meta_expanding: RefCell::new(Vec::new()),
+            lossy_readback: std::cell::Cell::new(false),
             lsp_collect: false,
             hover_table: Vec::new(),
             completion_table: Vec::new(),
@@ -1138,9 +1172,12 @@ impl Infer {
                             if LOOP_DEBUG.load(Ordering::Relaxed) {
                                 eprintln!("  force meta cycle at {}", m.0);
                             }
+                            // 放弃展开 = 读回有损：解还没推进就被压成卡住 Flex。
+                            self.lossy_readback.set(true);
                             return Val::Flex(m, sp);
                         }
                         if !burn(&self.unify_fuel) {
+                            self.lossy_readback.set(true);
                             return Val::Flex(m, sp);
                         }
                         if LOOP_DEBUG.load(Ordering::Relaxed) && self.unify_fuel.get() < 2200 {
@@ -1184,6 +1221,41 @@ impl Infer {
                             }
                             return self.force(decl, v);
                         }
+                    } else {
+                        // fuel 耗尽、分支没选：scrutinee 已是构造子却被压成卡住 match。
+                        self.lossy_readback.set(true);
+                    }
+                }
+                // ★ case-tree 组合（2026-12-04，分配律）：scrutinee 本身是**另一个卡住
+                // 匹配**时，把外层匹配下推进内层分支体：
+                //     match (match u { inner }) { outer } ≡ match u { compose(inner, outer) }
+                // 每组合一次嵌套层数**减少一层**，因此必然终止。
+                // 层级推导见 `compose_case_trees`（env 相同，无需跨 env 重定位）。
+                // 见 docs/l07-stuck-match-case-tree-composition.md。
+                // **默认关闭**（L07_COMPOSE=1 才启用）：本轮实测该重写仍有层级错位
+                // （`unbound de Bruijn index`），说明 `b2` 的 depth 处理还不正确。
+                // 保持关闭 = 行为与修复前一致（健全性不受影响，只是完备性没提升）。
+                // 见 docs/l07-stuck-match-case-tree-composition.md §4。
+                if std::env::var_os("L07_COMPOSE").is_some() {
+                    if let Val::Match(u2, env2, inner_cs, inner_pending) = &s2 {
+                        // **长度必须相同**：`b2` 是在外层 `env` 下书写的，而组合结果
+                        // 将在 `env2` 下求值（内层 match 的捕获环境）。两者的 de Bruijn
+                        // 基准长度不等时，`b2` 的 env 引用会错位。
+                        // 注意**内容**可以不同：`frcs` 精化会给 env 包 `VSub`，长度不变。
+                        if env.len() != env2.len() {
+                            return Val::Match(s, env, cases, pending);
+                        }
+                        if !burn(&self.unify_fuel) {
+                            self.lossy_readback.set(true);
+                            return Val::Match(Rc::new(s2), env, cases, pending);
+                        }
+                        let composed = compose_case_trees(inner_cs.as_ref(), cases.as_ref());
+                        let mut merged = inner_pending.clone();
+                        merged.extend(pending.iter().cloned());
+                        return self.force(
+                            decl,
+                            Val::Match(u2.clone(), env2.clone(), Rc::new(composed), merged),
+                        );
                     }
                 }
                 Val::Match(s, env, cases, pending)
@@ -1198,6 +1270,9 @@ impl Infer {
                         if let Some(v) = (e.prim.as_ref().unwrap().0)(self, decl, &args) {
                             return self.force(decl, v);
                         }
+                    } else {
+                        // fuel 耗尽：prim 未归约就返回卡住形态 = 读回有损。
+                        self.lossy_readback.set(true);
                     }
                     Val::Decl(name, sp)
                 }
@@ -1211,7 +1286,17 @@ impl Infer {
                     self.force(decl, self.v_app_sp(decl, e.val.clone(), sp))
                 }
                 None => Val::Decl(name, sp),
-                _ => Val::Decl(name, sp),
+                // 自引用占位（递归 def 的占位值与 simpl_decl 的中性条目）：
+                // unfold 永无进展，不展开是**正确**的，不算有损。
+                Some(e) if matches!(&e.val, Val::Decl(n2, s2) if *n2 == *name && s2.is_empty()) => {
+                    Val::Decl(name, sp)
+                }
+                // 其余 = guard 里的 burn 落空：本可展开的 def 因 fuel 耗尽没展开
+                // ⇒ 读回有损（丢失的展开可能正是两侧的唯一差别）。
+                _ => {
+                    self.lossy_readback.set(true);
+                    Val::Decl(name, sp)
+                }
             },
             // 卡住的内建：实参按自然序（应用序）交给对应 builtin 体归约
             // （L06 builtin 注册表的全部函数体）；元数不足 / 实参不合 /
@@ -1228,6 +1313,9 @@ impl Infer {
                     if let Some(v) = self.prim_reduce(decl, &name, &args) {
                         return self.force(decl, v);
                     }
+                } else {
+                    // fuel 耗尽：prim 未归约。
+                    self.lossy_readback.set(true);
                 }
                 Val::Prim(name, sp)
             }
@@ -1237,7 +1325,12 @@ impl Infer {
                     Some(p) if burn(&self.unify_fuel) => {
                         self.force(decl, self.v_app_sp(decl, p, sp))
                     }
-                    _ => Val::Obj(Rc::new(v), name, sp),
+                    Some(_) => {
+                        // 投影本可展开，但 fuel 耗尽 ⇒ 卡住 = 有损。
+                        self.lossy_readback.set(true);
+                        Val::Obj(Rc::new(v), name, sp)
+                    }
+                    None => Val::Obj(Rc::new(v), name, sp),
                 }
             }
             t => t,
@@ -2145,6 +2238,7 @@ impl Infer {
                 } else {
                     ""
                 };
+
                 Error::new(format!(
                     "can't unify{} {} == {}",
                     fuel_note,
@@ -2731,6 +2825,48 @@ use parser::syntax::Icit;
 #[cfg(test)]
 mod tests;
 
+
+
+/// **case-tree 组合**（2026-12-04）：把 `Match(Match(u, inner), outer)` 归一到
+/// `Match(u, compose(inner, outer))`。这是 `match` 对 `match` 的分配律——
+/// 对任一 `u` 两侧都是同一次归约，属**可靠重写**，不是放宽判等。
+///
+/// **层级推导**（唯一容易写错的地方，务必读完）：
+///
+/// `Val::Match(s, env, cases, _)` 的 `env` 是**求值该 match 时的整个环境**
+/// （见 `eval` 的 Match 臂：`Val::Match(scrut, env.clone(), cases, …)`）。
+/// 因此内层 match 作为 scrutinee 时，其捕获 env **就是**外层 env。层级不变，
+/// 组合**无需跨 env 重定位**。
+///
+/// 设 env 有 `n` 槽，`|p1| = p1.bind_count()`（组合后 p1 的 binder 位于
+/// `[0, |p1|)`，env 位于 `[|p1|, |p1|+n)`）：
+///
+/// - `b1` 原本在 `env + p1` 下求值，组合后仍在 `env + p1` 下 ⇒ **索引不变**。
+/// - `b2` 原本在 `env + p2` 下求值，组合后进入 `env + p1 + p2`：
+///   - `[0, |p2|)` 是 p2 自己的 binder ⇒ **不动**；
+///   - `[|p2|, ∞)` 是 env 引用 ⇒ **+ |p1|**。
+///
+/// 合起来就是 `shift_tm(b2, |p1|, |p2|)`：`depth = |p2|` 恰好在 p2 的 binder
+/// 边界处截止。写成 `depth = 0` 会把 p2 的 binder 引用也上移（越界 panic）。
+fn compose_case_trees(
+    inner: &[(PatternDetail, Tm)],
+    outer: &[(PatternDetail, Tm)],
+) -> Vec<(PatternDetail, Tm)> {
+    inner
+        .iter()
+        .map(|(p1, b1)| {
+            let inner_slots = p1.bind_count();
+            let shifted_outer: Vec<(PatternDetail, Tm)> = outer
+                .iter()
+                .map(|(p2, b2)| {
+                    // depth = |p2|：p2 binder 的引用保持原位，只把 env 引用上移 |p1|。
+                    (p2.clone(), shift_tm(b2.clone(), inner_slots, p2.bind_count()))
+                })
+                .collect();
+            (p1.clone(), Tm::Match(Box::new(b1.clone()), shifted_outer))
+        })
+        .collect()
+}
 
 fn shift_tm(t: Tm, amount: u32, depth: u32) -> Tm {
     match t {

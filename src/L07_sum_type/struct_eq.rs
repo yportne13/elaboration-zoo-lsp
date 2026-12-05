@@ -188,8 +188,10 @@ fn eq_run(first: EqTask<'_>) -> bool {
                         if xc.len() != yc.len() || xp.len() != yp.len() {
                             return false;
                         }
+                        // 模式比较用 **α-等价**：binder 的源码名字不是值的身份。
+                        // 此前用 `p != q` 会把 `case x` / `case y` 当成不同模式。
                         for ((p, _), (q, _)) in xc.iter().zip(yc.iter()) {
-                            if p != q {
+                            if !p.alpha_eq(q) {
                                 return false;
                             }
                         }
@@ -328,8 +330,9 @@ fn eq_run(first: EqTask<'_>) -> bool {
                         if xc.len() != yc.len() {
                             return false;
                         }
+                        // 同 `Val::Match` 臂：binder 名不参与判等。
                         for ((p, _), (q, _)) in xc.iter().zip(yc.iter()) {
-                            if p != q {
+                            if !p.alpha_eq(q) {
                                 return false;
                             }
                         }

@@ -1020,6 +1020,10 @@ impl Infer {
             }
             // 全局引用：同名比 spine，不同名失败（force 已展开可展开的）
             (Val::Decl(a, sp), Val::Decl(b, sp_prime)) if a == b => {
+                // 注（2026-12-05）：本臂**已经**就是「同名调用只比 spine」。
+                // L13 在 unify 入口另有一条 `Val::Call` 快路径（L13:1313-1340），
+                // 但它是同一判据的**更早位置**，不是更弱的判据——所以「L07 缺
+                // 这条快路径」不足以解释 §6 的差异。详见文档 §6.5。
                 self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
             }
             (Val::Flex(m, sp), Val::Flex(m_prime, sp_prime)) if m == m_prime => {
@@ -1134,16 +1138,71 @@ impl Infer {
             // 卡住的 match vs 卡住的 match：scrutinee 合一 + 分支一一对应
             // + 卡住期累积的实参逐一比较
             (Val::Match(s1, env1, cases1, pending1), Val::Match(s2, env2, cases2, pending2)) => {
+
                 // 快路径：scrutinee、捕获 env、模式与分支体全部结构相同 ⇒ 两个
                 // match 值在所有实例化下行为一致，直接判等。逐分支重求值会把
                 // 递归函数的分支体再展开一层卡住 match（fresh rigid 层级随深度
                 // 递增，永不收敛）——同一 decl 值在合一两侧各展开一份时正是
                 // 这种自比较，必须短路。新架构下层级永不漂移，"同一组变量"
                 // 的两份捕获 env 字面相等，这条快路径即覆盖绝大多数情形。
+                // ── case-tree 组合（2026-12-04，分配律）─────────────────────────
+                // **必须**在比较 scrutinee **之前**：`mul_succ_left` 的两侧分别是
+                //   A = Match( Match(k, cs_mul), cs_add )     -- 外层卡在卡住值上
+                //   B = Match( k, compose(cs_mul, cs_add) )    -- 分支表已组合
+                // 若先递归比较 scrutinee，A 的 scrutinee 是 `Match(…)`、B 的是 `k`，
+                // 立刻判不等，根本没机会走到组合。
+                //
+                // 只归一**恰好一侧**的写法：两侧同为「卡在卡住值上」时无事可做
+                // （形状已一致，交给常规比较）；组合后再走本臂的普通流程。
+                {
+                    let a_inner = matches!(s1.as_ref(), Val::Match(..));
+                    let b_inner = matches!(s2.as_ref(), Val::Match(..));
+
+                    if a_inner != b_inner {
+                        // 外层 env 必须等长（内层 match 的捕获 env 与外层同源；
+                        // 精化后可能被 `frcs` 包 `VSub`，长度不变）。
+                        if env1.len() == env2.len() {
+                            // **内层捕获 env 也必须与外层等长**（2026-12-05 修复）：
+                            // `compose_case_trees` 的移位推导以「内层 match 在自己的
+                            // 捕获 env 下求值、且该 env 与外层同源」为前提。若内层
+                            // 捕获 env 比外层短/长，外层分支体被搬到内层 env 下求值
+                            // 就会 de Bruijn 错位——force 侧同一重写正因实测
+                            // `unbound de Bruijn index` 而默认关闭（见 `force` 同名块），
+                            // 这里漏了那条检查。不做组合 = 行为与修复前一致（只是
+                            // 完备性没提升），是安全的方向。
+                            let inner_env_ok = match (s1.as_ref(), s2.as_ref()) {
+                                (Val::Match(_, e, ..), _) | (_, Val::Match(_, e, ..)) => {
+                                    e.len() == env1.len()
+                                }
+                                _ => true,
+                            };
+                            if inner_env_ok {
+                                // `(scrutinee, 外层分支表)` —— 只有「外层卡在卡住值上」的
+                                // 那侧才有内层；它的外层分支表是**自己的** cases。
+                                let (inner_scrut, outer_cs) = if a_inner {
+                                    (s1.as_ref(), cases1.as_ref())
+                                } else {
+                                    (s2.as_ref(), cases2.as_ref())
+                                };
+                                let is_left = a_inner;
+                                if let Val::Match(u, e2, ics, ip) = inner_scrut {
+                                    let composed = super::compose_case_trees(ics.as_ref(), outer_cs);
+                                    let rewritten = Val::Match(u.clone(), e2.clone(), Rc::new(composed), ip.clone());
+                                    return if is_left {
+                                        self.unify(decl, l, cxt, rewritten, (**s2).clone(), spec.as_deref_mut())
+                                    } else {
+                                        self.unify(decl, l, cxt, (**s1).clone(), rewritten, spec.as_deref_mut())
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let fast_ok = super::struct_eq::val_eq(s1, s2)
                     && super::struct_eq::env_eq(env1, env2)
                     && cases1.len() == cases2.len()
-                    && cases1.iter().zip(cases2.iter()).all(|((p1, b1), (p2, b2))| p1 == p2 && super::struct_eq::tm_eq(b1, b2))
+                    && cases1.iter().zip(cases2.iter()).all(|((p1, b1), (p2, b2))| p1.alpha_eq(p2) && super::struct_eq::tm_eq(b1, b2))
                     && pending1.len() == pending2.len()
                     && pending1.iter().zip(pending2.iter()).all(|((a, i), (b, j))| i == j && super::struct_eq::val_eq(a, b));
                 if fast_ok {
@@ -1172,12 +1231,20 @@ impl Infer {
                 //
                 // 因此本修复只增加「读回相同 ⇒ 判等」这一条 sound 的捷径，
                 // 不改变任何原本判不出来的情形的分档（P2/P3 的回归钉保持）。
+                // **健全性前提（2026-12-05）**：`quote` 只有**完整完成**时才是
+                // 规范形。读回途中 fuel 耗尽 / meta 环守卫命中 / 顶层 VSub 未
+                // 推开时，实现会丢弃尚未推进的精化信息，两侧可能被压成同一个
+                // 项——那样的「读回相同」不能证明定义相等。故先清 `lossy_readback`，
+                // 读回后若被置位则**放弃本次判等**（回落慢路径），不得返回 Ok。
+                // （L13a 有同一护栏；此前 L07 只有字段与一处置位在默认关闭的
+                // compose 分支里，全章无 `get()`——等于没有护栏。）
                 if env1.len() != env2.len() && self.burn_match_cmp_budget() {
+                    self.lossy_readback.set(false);
                     let m1 = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
                     let m2 = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
                     let q1 = self.quote(decl, l, m1);
                     let q2 = self.quote(decl, l, m2);
-                    if super::struct_eq::tm_eq(&q1, &q2) {
+                    if !self.lossy_readback.get() && super::struct_eq::tm_eq(&q1, &q2) {
                         return Ok(());
                     }
                 }
@@ -1187,18 +1254,34 @@ impl Infer {
                 // `bump_spine_iter::MATCH_CMP_BUDGET = 64`（每顶层调用一份）
                 // 同口径。超出按"无法判定为相等"保守失败（P3：Undecided；
                 // 不放过真矛盾——任何 Err 在所有消费点都是失败/不可达）。
+
                 if !self.burn_match_cmp_budget() {
                     self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
                 self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut())?;
                 if cases1.len() != cases2.len() {
+                    // 分支数不同 = 两张**不同的** case 树，不是结构矛盾：同一个
+                    // 函数可以有「多一个通配臂」与「穷举构造子臂」两种等价写法。
+                    // 不 note 就落回默认档 Absurd（UnifyKind 的默认值），而覆盖
+                    // 检查把 Absurd 读成「该构造子不可达」⇒ 静默丢掉覆盖义务
+                    // （pattern_match.rs 的 `k != Absurd` 判定与「match 不完整」
+                    // 循环都依赖这一档）。故显式记 Undecided。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
                 // P1-2：简化表旁路缓存（同实例只构建一次）
+
                 let declb = self.simpl_decl_cached(decl);
                 for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
-                    if p1 != p2 {
+                    if !p1.alpha_eq(p2) {
+                        // 模式表不同（含**臂顺序不同**、以及 binder 源码名不同——
+                        // PatternDetail 的 PartialEq 让 Bind 的名字参与比较）不是
+                        // 矛盾：两张臂序互换的 case 树在语义上定义同一个函数。
+                        // 不 note 就会被覆盖检查读成 Absurd ⇒ 该构造子被判不可达 ⇒
+                        // 缺失的覆盖义务被静默放过（实测：臂序不同时缺 c1 的
+                        // match 被接受，写全两臂反而报「分支不可达」）。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
                     let count = p1.bind_count();
@@ -1213,13 +1296,24 @@ impl Infer {
                     // 层级/名字表之间错位（两侧打印相同却判不等）。对齐 L13
                     // `p1.bind_cxt(cxt)`（unification.rs:1591）。
                     let arm_cxt = p1.bind_cxt(cxt);
+                    // 重入**既展开一层、又把层级推高 `count`**。这一对动作意味着
+                    // 「同一对值」会以「不同层级」的形态被反复重新提出——
+                    // 实测把这里改成保持 `l` 不变并不能让它更早收敛（只是把
+                    // `cxt.lvl` 与 `l` 拉脱，喂给每个 binder 一个不匹配的层级）。
+                    // 见 docs/l07-msl-degree-analysis-2026-12-04.md §17.2。
                     self.unify(decl, l + count, &arm_cxt, v1, v2, spec.as_deref_mut())?;
                 }
                 if pending1.len() != pending2.len() {
+                    // 卡住期累积的实参数不同：两张 match 被应用了不同个数的实参，
+                    // 同样是**判不出相等**而非矛盾（pending 是值的一部分，见
+                    // struct_eq 的同款注释）。不得落回默认的 Absurd 档。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
                 for ((u1, i1), (u2, i2)) in pending1.iter().zip(pending2.iter()) {
                     if i1 != i2 {
+                        // 实参的显隐不齐：同上，判不出而非矛盾。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
                     self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut())?;

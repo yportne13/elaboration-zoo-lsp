@@ -36,6 +36,73 @@ fn check_err(input: &str) -> String {
         .unwrap()
 }
 
+/// 组合规则的层级钉子（2026-12-04）：纯 `Tm` 层面，不跑整机。
+///
+/// `compose_case_trees` 的核心是 `shift_tm(b2, |p1|, |p2|)`。这里直接断言：
+/// 组合后 `b2` 里**指向 env 的索引**恰好加大 `|p1|`，而 `p2` 自带 binder 的
+/// 索引**保持不动**。
+#[test]
+fn compose_shift_only_touches_env_refs() {
+    // 构造 b2：Var(0) 是 p2 的 binder（不动），Var(|p2|+k) 是 env 引用（+p1）。
+    // p1 = succ(n) → bind_count 2；p2 = zero → bind_count 1。
+    let p1 = PatternDetail::Con(
+        super::empty_span(SmolStr::new("succ")),
+        vec![PatternDetail::Bind(super::empty_span(SmolStr::new("n")))],
+    );
+    let p2 = PatternDetail::Con(super::empty_span(SmolStr::new("zero")), vec![]);
+    let slots1 = p1.bind_count(); // 2
+    let slots2 = p2.bind_count(); // 1
+    assert_eq!((slots1, slots2), (2, 1), "bind_count 前提");
+    // b2 里：Var(0)=p2 的 head 槽；Var(1)=env[0]
+    let b2 = Tm::Var(Ix(1));
+    let shifted = shift_tm(b2, slots1, slots2);
+    match shifted {
+        Tm::Var(Ix(i)) => assert_eq!(i, 3, "env 引用应 +|p1|（{slots1}）"),
+        other => panic!("期望 Var，得到 {other:?}"),
+    }
+    // p2 binder 内的引用不动
+    match shift_tm(Tm::Var(Ix(0)), slots1, slots2) {
+        Tm::Var(Ix(i)) => assert_eq!(i, 0, "p2 binder 引用不得移动"),
+        other => panic!("期望 Var，得到 {other:?}"),
+    }
+}
+
+/// 不变式钉子（2026-12-04）：`bind_count` 与 `bind_cxt` 必须压入**同样多的槽**。
+/// 二者不一致时，调用点的 `l + count` 与本上下文 `cxt.lvl` 错位，分支体里的
+/// de Bruijn 引用会越界（实测 panic `unbound de Bruijn index`）。
+///
+/// 这里用 `cxt.lvl` 的增量作可观测量：`bind_cxt` 全部走 `cxt.bind`，每次 +1。
+#[test]
+fn bind_count_matches_bind_cxt_slots() {
+    fn var(n: &str) -> PatternDetail {
+        PatternDetail::Bind(super::empty_span(SmolStr::new(n)))
+    }
+    fn con(n: &str, subs: Vec<PatternDetail>) -> PatternDetail {
+        PatternDetail::Con(super::empty_span(SmolStr::new(n)), subs)
+    }
+    let infer = Infer::new();
+    let root = Cxt::new(&infer);
+    let samples = vec![
+        PatternDetail::Any(super::empty_span(())),
+        var("x"),
+        con("zero", vec![]),
+        con("succ", vec![var("n")]),
+        con("cons", vec![var("h"), var("t")]),
+        con("succ", vec![con("succ", vec![var("n")])]),
+    ];
+    for p in samples {
+        let count = p.bind_count();
+        let c = p.bind_cxt(&root);
+        assert_eq!(
+            c.lvl.0 - root.lvl.0,
+            count,
+            "bind_cxt 压入了 {} 槽，但 bind_count 说 {}（模式 {p:?}）",
+            c.lvl.0 - root.lvl.0,
+            count
+        );
+    }
+}
+
 /// P1 回归钉（见 docs/compare-l07-vs-dpm/L07-RISKS.md）：浅 occurs 只挡
 /// **单步**环（`Id Nat (succ x) x` 直接 `x := succ x`）；经构造子模式槽中转的
 /// 两跳环（`x := a`、`a := succ x`）每一步各自无环，组合出的 σ 却是循环的
@@ -273,6 +340,62 @@ def f(x: Nat, y: Nat, e: Eq[Nat] (add x zero) (add y zero)): Nat =
     assert!(
         dt < std::time::Duration::from_secs(30),
         "耗时 {dt:?}：卡住 match 比较的深度预算失效（修复前为分钟级）"
+    );
+}
+
+
+/// 回归钉（2026-12-05）：**臂序不同 / binder 名不同**的卡住 match，其失败
+/// 必须落 `Undecided` 而不是默认的 `Absurd`。
+///
+/// 为什么需要它：`UnifyKind` 的默认值是 `Absurd`，任何漏 `note_unify_kind`
+/// 的 `Err` 都会被覆盖检查读成「该构造子不可达」⇒ **静默丢掉缺失构造子的
+/// 覆盖义务**。修复前实测（f1/f2 语义相同、只差臂序）：
+///
+/// ```text
+/// def bad(x: Nat, t: Tag (f2 x)) = match t { case c2 => zero }   → Ok    ← 漏判
+/// def ok (x: Nat, t: Tag (f2 x)) = match t { case c1 … case c2 … }
+///                                                       → 分支不可达  ← 自相矛盾
+/// ```
+///
+/// 修复后两条都必须报错，且**不得**报成「分支不可达」（那是矛盾档）。
+#[test]
+fn test_arm_order_does_not_fake_absurd() {
+    let hdr = r#"
+enum Nat {
+    zero
+    succ(n: Nat)
+}
+
+def f1(x: Nat): Nat =
+    match x {
+        case zero => zero
+        case succ(n) => succ (f1 n)
+    }
+
+def f2(x: Nat): Nat =
+    match x {
+        case succ(n) => succ (f2 n)
+        case zero => zero
+    }
+
+enum Tag(n: Nat) {
+    c1[m: Nat] -> Tag (f1 m)
+    c2[m: Nat] -> Tag (f2 m)
+}
+"#;
+
+    // ① 缺 c1 分支：必须被抓（修复前这里是 Ok）。
+    let missing = check_err(&[hdr, "\ndef bad(x: Nat, t: Tag (f2 x)): Nat =\n    match t {\n        case c2 => zero\n    }\n"].concat());
+    assert!(
+        missing.contains("缺少构造子 c1"),
+        "臂序不同的非穷尽 match 必须被抓: {missing}"
+    );
+
+    // ② 写全两臂：不得报成「分支不可达」（修复前报的正是这个）。
+    let full = check_err(&[hdr, "\ndef ok(x: Nat, t: Tag (f2 x)): Nat =\n    match t {\n        case c1 => zero\n        case c2 => zero\n    }\n"].concat());
+    assert!(
+        !full.contains("分支不可达"),
+        "判不出来不得伪装成确定矛盾: {full}"
     );
 }
 
