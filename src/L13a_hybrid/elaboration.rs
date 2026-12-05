@@ -803,8 +803,17 @@ impl Infer {
         // 门槛与原 to_typ 同口径：只有可作类型的接收者才尝试 trait 候选，
         // 其余保留原投影错误（has no field / cannot project field）。
         let recv_typ = self.force_deep(decl, a);
-        let typ_ok = matches!(&recv_typ, Val::Sum(..) | Val::U(_))
-            || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
+        // **门槛放宽**（2026-12-04）：原实现只接受 `Sum` / `U` / 空 spine 的 `Rigid`，
+        // 于是 `String`（`Val::LiteralType`）上的 `+` 投影直接返回 None ⇒ 报
+        // `cannot project field +`。实测 `string.typort` 的 `impl Add[String, String]`
+        // 因此完全不生效，prelude 里 64 条投影失败同源。
+        //
+        // 放宽到「所有**规范类型头**」：字面量类型、Π、和类型头、U 都是合法接收者；
+        // 仍排除 `Flex`（未解 meta 不应据此选实例）与 `Prim`/`Decl`（中性计算）。
+        let typ_ok = matches!(
+            &recv_typ,
+            Val::Sum(..) | Val::U(_) | Val::LiteralType | Val::Pi(..)
+        ) || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
         if !typ_ok {
             return Ok(None);
         }

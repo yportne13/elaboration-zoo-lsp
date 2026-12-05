@@ -145,6 +145,56 @@ def step(n: Nat, k: Nat, ih: Eq (nat_mul (succ n) k) (nat_add (nat_mul n k) k)):
     check(&src);
 }
 
+// ══ 类 2b：模式 binder 的 α-等价（2026-12-04 修复）══════════════════════════
+//
+// `PatternDetail::Bind` 携带源码名字，早期实现直接 `p1 == p2` 比较模式，
+// 于是 `case x => x` 与 `case y => y` 被判成不同分支 ⇒ 同一个函数的两处
+// 定义被反成不相等。模式的名字不是值的身份；两条分支体后续在相同的
+// fresh rigid 槽下比较，位置对齐由模式骨架保证。
+
+#[test]
+fn alpha_equivalent_match_binders_are_accepted() {
+    let src = format!(
+        r#"{BASE}
+def f(n: Nat): Nat =
+    match n {{
+        case x => x
+    }}
+
+def g(n: Nat): Nat =
+    match n {{
+        case y => y
+    }}
+
+def alpha(n: Nat): Eq[Nat] (f n) (g n) =
+    refl (f n)
+"#
+    );
+    check(&src);
+}
+
+/// 反方向仍必须拒绝：构造子不同（`zero` vs `succ`）不是 α-改名。
+#[test]
+fn distinct_constructors_still_rejected() {
+    let src = format!(
+        r#"{BASE}
+def f(n: Nat): Nat =
+    match n {{
+        case zero => zero
+    }}
+
+def g(n: Nat): Nat =
+    match n {{
+        case succ(m) => m
+    }}
+
+def bad(n: Nat): Eq[Nat] (f n) (g n) =
+    refl (f n)
+"#
+    );
+    let _ = check_err(&src);
+}
+
 // ══ 类 3：安全阀（必须永远 Err）══════════════════════════════════════════
 
 #[test]

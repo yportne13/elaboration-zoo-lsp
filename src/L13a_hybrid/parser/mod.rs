@@ -874,7 +874,11 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
                     });
                     Ok((rest, Raw::Hole(span)))
                 }
-                Ok(n) => Ok((rest, nat_succ_chain(n, span))),
+                // 不再脱糖成裸名 `succ^n zero`：裸名会被局部绑定捕获
+                // （`def bad(zero: Foo, succ: Foo -> Foo): Foo = 1`）。保留数字本体；
+                // bridge 在**全局 scope** 下把它展开成 Nat 的 zero/succ 构造子
+                // （限定名 `Nat.zero`/`Nat.succ`，局部同名 binder 无法捕获）。
+                Ok(n) => Ok((rest, Raw::Nat(span.map(|_| n)))),
                 Err(_) => {
                     state.push_error(IError {
                         msg: span.map(|_| ErrMsg::Custom("integer literal does not fit in u64".to_owned())),

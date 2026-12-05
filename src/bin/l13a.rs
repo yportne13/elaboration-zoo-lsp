@@ -1,4 +1,4 @@
-//! `l13a` —— L13a 混合层（L13 parser + L12 编译器）的可执行入口。
+﻿//! `l13a` —— L13a 混合层（L13 parser + L12 编译器）的可执行入口。
 //!
 //! 子命令：
 //! ```text
@@ -72,8 +72,16 @@ struct L13aResult {
     decls_bridged: usize,
 }
 
-fn run_l13a(src: &str) -> L13aResult {
-    match std::panic::catch_unwind(AssertUnwindSafe(|| L13a_hybrid::check(src, 0))) {
+fn run_l13a(src: &str, with_prelude: bool) -> L13aResult {
+    let rep = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if with_prelude {
+            // 带 prelude：按 L13 权威顺序装载后再精化（目标要求）。
+            L13a_hybrid::check_with_prelude(src, 0, true)
+        } else {
+            L13a_hybrid::check(src, 0)
+        }
+    }));
+    match rep {
         Ok(rep) => L13aResult {
             verdict: match &rep.error {
                 Some(e) => Verdict::Err(short(&e.0)),
@@ -134,7 +142,7 @@ fn run_ref_noprelude(src: &str, budget_ms: Option<u64>) -> Verdict {
 
 // ── 子命令 ──────────────────────────────────────────────────────────────────
 
-fn cmd_check(files: &[String], json: bool, full: bool) -> i32 {
+fn cmd_check(files: &[String], json: bool, full: bool, with_prelude: bool) -> i32 {
     let mut code = 0;
     for f in files {
         let src = match std::fs::read_to_string(f) {
@@ -145,7 +153,7 @@ fn cmd_check(files: &[String], json: bool, full: bool) -> i32 {
                 continue;
             }
         };
-        let r = run_l13a(&src);
+        let r = run_l13a(&src, with_prelude);
         if !matches!(r.verdict, Verdict::Ok) {
             code = 1;
         }
@@ -298,7 +306,7 @@ fn cmd_matrix(
         } else {
             Verdict::Ok
         };
-        let la = if want_l13a { run_l13a(&src) } else { L13aResult { verdict: Verdict::Ok, full_error: None, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
+        let la = if want_l13a { run_l13a(&src, false) } else { L13aResult { verdict: Verdict::Ok, full_error: None, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
         let parse_note = la
             .parse_error_samples
             .first()
@@ -360,6 +368,7 @@ fn run(args: Vec<String>) -> i32 {
     let Some(cmd) = args.first() else { usage() };
     let mut json = false;
     let mut full = false;
+    let mut with_prelude = false;
     let mut out: Option<String> = None;
     let mut start = 0usize;
     let mut limit: Option<usize> = None;
@@ -393,6 +402,8 @@ fn run(args: Vec<String>) -> i32 {
                 i += 1;
                 ref_budget = args.get(i).and_then(|s| s.parse().ok());
             }
+            // 带 L13 权威 prelude 顺序装载后再精化（目标要求：L13a 正确解析 prelude）。
+            "--prelude" => with_prelude = true,
             "--no-ref-budget" => ref_budget = None,
             other => files.push(other.to_owned()),
         }
@@ -403,7 +414,7 @@ fn run(args: Vec<String>) -> i32 {
             if files.is_empty() {
                 usage()
             }
-            cmd_check(&files, json, full)
+            cmd_check(&files, json, full, with_prelude)
         }
         "ref" => {
             if files.is_empty() {
