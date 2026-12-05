@@ -385,8 +385,9 @@ pub(super) fn unify_iter<'a>(
                 l,
                 count,
             } => {
-                // 先比模式（参考版逐分支交错：p1 != p2 即败，前序副作用保留）
-                if p1 != p2 {
+                // 先比模式（参考版逐分支交错：模式不等即败，前序副作用保留）。
+                // 用 **α-等价**（与参考版同步）：binder 源码名不是值的身份。
+                if !p1.alpha_eq(p2) {
                     return false;
                 }
                 // 分支体：两侧各自"捕获 env + fresh rigid 槽（count =

@@ -332,8 +332,11 @@ fn seq_run(spine: &Spine, defs: &[V], first: SEqTask<'_>) -> bool {
                             if xc.len() != yc.len() || pending_len(*xp) != pending_len(*yp) {
                                 return false;
                             }
+                            // 模式比较用 **α-等价**（与参考版同步）：binder 的源码
+                            // 名字不是值的身份；`p != q` 会把 `case x` / `case y` 判成
+                            // 不同模式。
                             for ((p, _), (q, _)) in xc.iter().zip(yc.iter()) {
-                                if p != q {
+                                if !p.alpha_eq(q) {
                                     return false;
                                 }
                             }

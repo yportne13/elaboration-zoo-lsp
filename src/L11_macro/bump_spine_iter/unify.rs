@@ -438,7 +438,8 @@ pub(super) fn unify_iter<'a>(
                 continue;
             }
             UItem::MatchPattern(p1, p2) => {
-                if p1 != p2 {
+                // 模式比较用 **α-等价**（与参考版同步）：binder 源码名不是值的身份。
+                if !p1.alpha_eq(p2) {
                     return false;
                 }
                 continue;
