@@ -2546,7 +2546,15 @@ fn parse_and_drop_gate(
         .dropped
         .first()
         .map(|d| format!("unsupported declaration ({}): {}", d.kind, d.why));
-    parse_reason.or(drop_reason).map(Error::new)
+    // **语义级损失也必须阻塞**：只丢 display 信息的不算，但 `impl-static-method`
+    // / `impl-from-class` / `trait-supertraits` / `named-arg` 会让坏程序通过
+    // （判据见 bridge.rs 的 SEMANTIC_LOSS_KINDS）。此前 gate 只看 dropped，
+    // 这几项一直是静默通道。
+    let semantic_reason = bridge
+        .semantic_losses
+        .first()
+        .map(|(kind, detail)| format!("semantic loss in bridge ({kind}): {detail}"));
+    parse_reason.or(drop_reason).or(semantic_reason).map(Error::new)
 }
 /// 解析（L13 parser + derive 展开）并桥接到 L12 AST。
 fn parse_bridged(

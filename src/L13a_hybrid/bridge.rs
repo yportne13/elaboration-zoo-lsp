@@ -29,6 +29,29 @@ pub struct DroppedDecl {
     pub span: Span<()>,
 }
 
+/// 会**改变判定结果**的损失类别（verdict 读 `semantic_losses`）。
+///
+/// 判据只有一条：丢掉这项信息，会不会让一个坏程序被接受？
+///
+/// - `impl-static-method`：L13 的 `static def` 不挂 `this`、挂类型名空间；
+///   L12 的 impl 方法一律按 this 接收者登记 ⇒ static 方法退化成实例方法，
+///   **错误的函数体实现了 trait 方法**。
+/// - `impl-from-class`：class 展开出的 impl 方法序不等于 trait 字段序，而 L12
+///   按声明序位置应用 ⇒ 方法体可能绑到错误的字段（L13 用按 trait 字段序的
+///   `sort_by_key`，桥里没有这一步）。
+/// - `trait-supertraits`：supertrait 整条丢 ⇒ L13 的**环检测**随之消失，
+///   环状 supertrait 从「报错」变成「接受」；supertrait 方法也不并入记录。
+/// - `named-arg`：`Either::Name` 降级为位置隐参 ⇒ 多隐参构造子上
+///   `cons[b=b0](..)` 会绑到第一个隐参（L13 按 pattern 上的名字绑定）。
+///
+/// 不在此列的（`obj-empty-field` / `sum-struct-flag` / `enum-is-trait` 等）
+/// 只影响显示或诊断位置，丢掉不改变判定，故不阻塞 verdict。
+const SEMANTIC_LOSS_KINDS: &[&str] = &[
+    "impl-static-method",
+    "impl-from-class",
+    "trait-supertraits",
+    "named-arg",
+];
 /// 桥的记账。
 #[derive(Clone, Debug, Default)]
 pub struct BridgeReport {
@@ -38,6 +61,17 @@ pub struct BridgeReport {
     pub loss_counts: BTreeMap<String, usize>,
     /// 前若干条损失明细（类别 + 具体内容），避免报告只给总数。
     pub loss_samples: Vec<(String, String)>,
+    /// **语义级**损失：会改变判定结果的损失（不是只影响显示/诊断的那种）。
+    ///
+    /// 为什么单列一张表：`loss_counts` 混着两类完全不同的东西——
+    /// `sum-struct-flag`（只影响渲染）、`obj-empty-field`（诊断位置）丢掉无妨；
+    /// 而 `impl-static-method`（static 退化成实例方法 ⇒ 错误的函数体实现
+    /// trait 方法）、`impl-from-class`（方法序可能与 trait 字段序不符 ⇒ 把 A
+    /// 的方法体绑到 B 字段）、`trait-supertraits`（L13 的环检测随之消失）丢掉
+    /// 会让**坏程序通过**。两类混在一起时，任何「把 loss 纳入 verdict」的
+    /// 做法都会误伤前者，于是此前谁也没纳入——那几项就一直是静默通道。
+    /// 现在按类别分开记，verdict 只读本表。
+    pub semantic_losses: Vec<(String, String)>,
     /// 最近一次导致 `raw` 失败的原因（`decl` 用它给 DroppedDecl 归因）。
     last_unsupported: Option<String>,
     /// class 展开产生的**额外**声明（一条 class 会展开成 struct + create +
@@ -65,8 +99,15 @@ impl BridgeReport {
 
     fn loss(&mut self, kind: &str, detail: impl Into<String>) {
         *self.loss_counts.entry(kind.to_owned()).or_insert(0) += 1;
+        let detail = detail.into();
         if self.loss_samples.len() < 64 {
-            self.loss_samples.push((kind.to_owned(), detail.into()));
+            self.loss_samples.push((kind.to_owned(), detail.clone()));
+        }
+        // 会改变判定的一类额外记进 `semantic_losses`（verdict 只读它）。
+        // 分类依据见字段文档；新增 loss 类别时必须先回答「丢掉它会不会让
+        // 坏程序通过」，会则加进这张白名单。
+        if SEMANTIC_LOSS_KINDS.contains(&kind) {
+            self.semantic_losses.push((kind.to_owned(), detail));
         }
     }
 
@@ -684,6 +725,62 @@ mod tests {
         assert_eq!(rep.loss_counts.get("trait-assoc-defaults"), Some(&1));
     }
 
+
+    /// 回归钉（2026-12-06）：**语义级损失**必须单独记账，且进 verdict。
+    ///
+    /// 此前 `loss_counts` 混着两类东西——`sum-struct-flag`（只影响渲染）与
+    /// `impl-static-method`（static 退化成实例方法 ⇒ 错误的函数体实现 trait
+    /// 方法）。混在一起时任何「把 loss 纳入 verdict」的做法都会误伤前者，于是
+    /// 谁也没纳入，后者一直是**静默通道**（坏程序报 Ok）。
+    ///
+    /// 本钉断言两件事：① 语义类进 `semantic_losses`；② display 类不进。
+    #[test]
+    fn semantic_losses_are_classified_separately() {
+        // ① impl 里的 static 方法：语义级。
+        let mut rep = BridgeReport::default();
+        let d = s13::Decl::ImplDecl {
+            name: var("Foo"),
+            params: vec![],
+            trait_name: span(SmolStr::new("T")),
+            trait_params: vec![],
+            methods: vec![(
+                s13::Decl::Def {
+                    name: span(SmolStr::new("helper")),
+                    params: vec![],
+                    ret_type: var("Nat"),
+                    body: s13::Raw::Hole(span(())),
+                },
+                true,
+            )],
+            inherent: false,
+            from_class: false,
+        };
+        let _ = decl(&mut rep, d);
+        assert_eq!(rep.loss_counts.get("impl-static-method"), Some(&1));
+        assert_eq!(
+            rep.semantic_losses.len(),
+            1,
+            "static 方法必须进语义损失表: {:?}",
+            rep.semantic_losses
+        );
+        assert_eq!(rep.semantic_losses[0].0, "impl-static-method");
+
+        // ② 只影响显示的损失（enum-is-trait）：不进语义表。
+        let mut rep2 = BridgeReport::default();
+        let d2 = s13::Decl::Enum {
+            is_trait: true,
+            name: span(SmolStr::new("Tr")),
+            params: vec![],
+            cases: vec![],
+        };
+        let _ = decl(&mut rep2, d2);
+        assert_eq!(rep2.loss_counts.get("enum-is-trait"), Some(&1));
+        assert!(
+            rep2.semantic_losses.is_empty(),
+            "display 级损失不得进语义表: {:?}",
+            rep2.semantic_losses
+        );
+    }
     #[test]
     fn inherent_impl_becomes_need_create() {
         let mut rep = BridgeReport::default();
