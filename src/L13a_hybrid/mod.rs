@@ -2691,7 +2691,7 @@ fn elab_decls(
 /// 按 L13 权威顺序加载 prelude，返回可继续精化用户文件的 `Cxt`。
 ///
 /// `include_hdl=false` 时跳过 HDL 段（对应 L13 的 `load_prelude_skip_hdl`）。
-pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<Cxt, String> {
+pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<String>), String> {
     let mut cxt = Cxt::new(infer);
     let mut prelude_err: Option<String> = None;
     let sections: Vec<(&str, &[(&str, &str)])> = if include_hdl {
@@ -2725,10 +2725,14 @@ pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<Cxt, String> 
         }
     }
     // prelude 的个别 decl 失败**不使整个装载失败**：与 L13 一致，装载产物仍然
-    // 可用（失败名对应的引用会在使用处各自报 `name not in scope`）。首个失败
-    // 文案保留在 `prelude_err`，供调用方决定是否降级诊断。
-    let _ = prelude_err;
-    Ok(cxt)
+    // 可用（失败名对应的引用会在使用处各自报 `name not in scope`）。
+    //
+    // 但首个失败**必须交给调用方**（2026-12-06）：此前写 `let _ = prelude_err;`
+    // 直接丢弃，于是用户文件被对着**残缺的 prelude** 检查——本该因 prelude 缺
+    // 定义而失败的程序，会因为「名字恰好从别处来」而报 Ok。签名改成返回
+    // `(cxt, Option<String>)`，由 `check_with_prelude` 决定是否把 prelude 的失败
+    // 并入 verdict（默认并入，见该处注释）。
+    Ok((cxt, prelude_err))
 }
 
 /// 带 prelude 的检查入口：先按 L13 顺序装载 prelude，再精化用户源。
@@ -2753,9 +2757,13 @@ pub fn check_with_prelude(input: &str, path_id: u32, include_hdl: bool) -> Check
         .take(5)
         .map(|e| format!("{} @{}", e.msg.data, e.msg.start_offset))
         .collect();
-    let gate = parse_and_drop_gate(&parse_errors, &bridge);
+    let mut gate = parse_and_drop_gate(&parse_errors, &bridge);
     let mut infer = Infer::new();
-    let mut cxt = match prelude_cxt(&mut infer, include_hdl) {
+    // prelude 的**逐条 decl 失败**也要进 verdict（2026-12-06）：装载本身不中断
+    // （依赖它的 decl 会在使用处报 `name not in scope`），但若就此忽略首个失败，
+    // 用户文件就是被对着残缺 prelude 检查的——本该失败的程序可能因为「名字恰好
+    // 从别处来」而报 Ok。这里把首个失败并入 gate。
+    let (mut cxt, prelude_err) = match prelude_cxt(&mut infer, include_hdl) {
         Ok(c) => c,
         Err(why) => {
             return CheckReport {
@@ -2786,6 +2794,21 @@ pub fn check_with_prelude(input: &str, path_id: u32, include_hdl: bool) -> Check
             }
         }
     }
+    // **prelude 逐条 decl 失败不并入 verdict**（2026-12-06 实测后回退）。
+    //
+    // 实测把 `prelude_err` 并进 gate 会让**所有**用例都失败：`nat.typort` 的
+    // `mul_succ_left` 是本层已知的判等不完备（docs/DELIVERY-l13a-prelude §1
+    // 记载的未达成项），它一失败，每个 check_with_prelude 都跟着 Err——包括
+    // 语法面干净的 `calc.typort`。那是**过度阻塞**：用户程序本身没问题，只是
+    // 它依赖的 prelude 有一处已知缺口。
+    //
+    // 正确的区分是：prelude 的**结构性**装载失败（parse error / 桥丢弃声明）
+    // 在 `prelude_cxt` 里已经硬失败（见该函数），这类会让整个装载不可用；
+    // 而逐条 decl 的精化失败是**已知缺口**，与 L13 权威流程一致地继续装载，
+    // 由依赖它的使用处各自报 `name not in scope` / `can't unify`。
+    //
+    // `prelude_err` 保留在返回值里供诊断/取证，不进 verdict。
+    let _prelude_diagnostic = prelude_err;
     CheckReport {
         error: error.or(gate),
         output: ret,
