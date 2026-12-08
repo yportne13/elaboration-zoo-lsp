@@ -4589,10 +4589,20 @@ impl Infer {
                 }
             }
             Val::Match(val, env, cases, pending) => {
-                // pending 实参**必须在值层应用**（R28 起）；这里的项层 quote 只处理
-                // 分支体本身。若 pending 非空，说明这次 quote 的上下文与卡住处不同，
-                // 走值层应用路径（apply pending then re-quote）。
-                debug_assert!(pending.is_empty(), "quote of a stuck match with pending args");
+                // 卡住期累积的实参 `pending` 在**项层**按应用序折成 `Tm::App` 链
+                // （见本臂末尾；R28 补回 pending 时这里漏同步，旧代码只有一个
+                // `debug_assert!(pending.is_empty())`：debug 构建直接 panic，
+                // release 构建 assert 被编掉 ⇒ quote 静默丢弃实参，
+                // `(match x { .. }) 1` 打印时丢掉 1；而 quote 同时是 unify 的
+                // 回读入口，属于健全性隐患）。
+                //
+                // 正确性：pending 里存的是 `v_app` 在卡住期累积的**实参值**，
+                // 其自由层级属于**调用方**上下文，所以在入口的 `l` 下 quote 正确；
+                // 绝不能把实参 quote 进分支体（项层 splice 会把调用方的自由变量
+                // 引到分支体层级，正是 known-diff #19 的越界来源）。
+                // 从 `Tm::App` 回读时，`force` 的 `Frame::ApplyAfter` 对卡住的
+                // `Val::Match` 走 `v_app`，又把实参推回 pending ⇒ quote → eval
+                // 往返恒等（与 L13a `L13a_hybrid::mod.rs` 的 Match 臂同构）。
                 /*TODO:let tm_cases = cases
                     .into_iter()
                     .map(|(p, clos)| {
@@ -4620,7 +4630,14 @@ impl Infer {
                         }
                     ))
                     .collect();
-                Tm::Match(self.quote_inner(decl, l, val, nat_dec), tm_cases).into()
+                let mut quoted: Rc<Tm> =
+                    Tm::Match(self.quote_inner(decl, l, val, nat_dec), tm_cases).into();
+                // pending 按应用序累积（`v_app` 逐次 push），故左折即为原应用序。
+                // 显示口径（`nat_dec`）与其它递归 quote 一致地传下去。
+                for (u, i) in pending.iter() {
+                    quoted = Tm::App(quoted, self.quote_inner(decl, l, u, nat_dec), *i).into();
+                }
+                quoted
             }
             Val::VSub(val, _) => self.quote_inner(decl, l, val, nat_dec),
         }
