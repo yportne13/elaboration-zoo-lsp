@@ -134,13 +134,6 @@ impl Infer {
                 | Tm::LiteralIntro(_)
                 | Tm::Prim(_) => {}
                 Tm::Obj(x, _) | Tm::AppPruning(x, _) => stack.push(x),
-                // L12 新特性：Call(名, 显示实参, 值实参, 体)——体与显示实参仍可能是项。
-                Tm::Call(_, args, _, body) => {
-                    stack.push(body);
-                    for a in args {
-                        stack.push(a);
-                    }
-                }
                 Tm::Lam(_, _, b) => stack.push(b),
                 Tm::App(f, a, _) => {
                     stack.push(f);

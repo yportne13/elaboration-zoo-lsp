@@ -298,13 +298,29 @@ if spec.is_none() {
 - **copy-forward 进度（2026-12-08）**：
   - **L08 / L09 / L10 / L11 已同步**（与 L07 同源的 `Decl` 捷径；逐层实测 `[LAYER] … OK`）。
     L08–L11 没有 `lossy_readback` 字段，回滚项按章裁剪。
-  - **L12 / L13a 未修，且已被有意回退**：它们的 def 调用走 `Val::Call`，而 `force` 对
-    `Call` 是**透明**的（展开成匿名 `Match`）⇒ 到达 `unify` 时调用身份已被抹掉。
-    实测证据：在 `unify` 入口（`force` 之前）插入同款「同名 `Call` 比实参」分支后，
-    探针在 msl 上**零命中**、判定仍 Err。既然不生效，该块已**整体回退**（不留死代码）。
-    修点必须更靠前（`eval`/创建 `Call` 处），与 L07 的 `Decl` 情形不同。
-    `tests/l07_mul_succ_left_repro.rs` 的 `verdict_gap_after_l07_fix` 现在钉住
-    「L07–L11 + L13 OK，L12 仍 Err」。
+  - **L12 已修**、**L13a 已修**（2026-12-08 晚）：两者同一套
+    「移除休眠 `Call` + 同名调用短路」。`tests/l07_mul_succ_left_repro.rs` 的
+    `verdict_gap_after_l07_fix` 现在断言 **L07–L13 全部 OK**。
+
+### 6.1i L13a 的归因更正（2026-12-08 晚）
+
+**此前把 L13a 的失败归给「case-tree 合并（分配律）」，那是错的。** 实测推翻过程：
+
+| 实验（prelude 语料） | 结果 |
+|---|---|
+| 仅移除休眠 `Call` | ❌ `mul_succ_left` 仍 `name not in scope` |
+| 仅加同名调用短路 | ❌ 同上 |
+| **移除 `Call` + 加短路** | ✅ prelude 装载 OK；`mul_succ_left`/`mul_comm` 进作用域；改名副本 `msl2` **OK** |
+
+两个必需条件（缺一不可）：
+
+1. `force` 对 `Val::Call` 是「推进体后**仍包着壳**」⇒ 外壳挡住归约：
+   `n * (succ m)`（构造子实参）本该归约成 `nat_add n (nat_mul n m)`，却被壳挡住，
+   与右侧已归约的值判不等。移除节点即消除这层遮挡。
+2. L13a 与 L07–L12 同构地缺「同名全局调用先比实参」的判等捷径。
+
+**顺带记一条易踩的坑（不是 bug）**：L13a 的中缀优先级是 `n * succ m` ≡ `(n * succ) m`，
+所以操作数含构造子应用时**必须写括号**（`n * (succ m)`）。prelude 本来就全写括号。
 
 **L13 的同一路径观察到的数字要小心解读**（同款探针实测）：
 

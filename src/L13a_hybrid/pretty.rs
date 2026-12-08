@@ -239,21 +239,6 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
                 out.push(')');
             }
         }
-        Tm::Call(name, args, _, body) => {
-            if matches!(body.as_ref(), Tm::Match(..)) {
-                out.push_str(name);
-                out.push('(');
-                for (idx, a) in args.iter().enumerate() {
-                    if idx > 0 {
-                        out.push_str(", ");
-                    }
-                    go(ATP, ns.clone(), a, out);
-                }
-                out.push(')');
-            } else {
-                go(prec, ns, body, out);
-            }
-        }
         Tm::Match(scrut, cases) => {
             let need_paren = prec > LETP;
             if need_paren {
