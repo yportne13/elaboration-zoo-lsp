@@ -1277,6 +1277,36 @@ impl Infer {
             // 卡住的 match vs 卡住的 match：scrutinee 合一 + 分支一一对应
             // + 卡住期累积的实参逐一比较
             (Val::Match(s1, env1, cases1, pending1), Val::Match(s2, env2, cases2, pending2)) => {
+                let mm_dbg = *super::DBG_MM;
+                let mm_id = {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static N: AtomicU64 = AtomicU64::new(0);
+                    N.fetch_add(1, Ordering::Relaxed)
+                };
+                if mm_dbg {
+                    eprintln!(
+                        "[mm#{}] enter env={}/{} cases={}/{} pend={}/{}",
+                        mm_id, env1.len(), env2.len(), cases1.len(), cases2.len(),
+                        pending1.len(), pending2.len()
+                    );
+                }
+                // ── 实验：折叠到不动点（L13A_COMPOSE_MODE=fixpoint）──────────────
+                // 与 force 的第二条分配律同一条归约；比较前把两侧各折一层，折过就
+                // 重入 unify（嵌套深度每折一次严格减一 ⇒ 必然终止）。
+                if *super::COMPOSE_FIXPOINT {
+                    let orig_a = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
+                    let orig_b = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
+                    let a2 = self.collapse_stuck_match(decl, &orig_a);
+                    let b2 = self.collapse_stuck_match(decl, &orig_b);
+                    if a2.is_some() || b2.is_some() {
+                        let a = a2.unwrap_or(orig_a);
+                        let b = b2.unwrap_or(orig_b);
+                        if mm_dbg {
+                            eprintln!("[mm#{}] fixpoint collapse -> re-enter", mm_id);
+                        }
+                        return self.unify(decl, l, cxt, a, b, spec.as_deref_mut());
+                    }
+                }
                 // ── case-tree 组合（2026-12-04，分配律）─────────────────────────
                 // **必须在比较 scrutinee 之前**：`mul_succ_left` 的两侧分别是
                 //   A = Match( Match(k, cs_mul), cs_add )     -- 外层卡在卡住值上
@@ -1293,7 +1323,22 @@ impl Infer {
                     // 每组合一次嵌套层数**减少一层**，因此必然终止。
                     // 消融开关（默认关闭）：`L13A_NO_COMPOSE=1` 时跳过组合，
                     // 用于确认该规则是否真有帮助（对照 L13 参考实现无此规则仍通过）。
-                    let compose_on = std::env::var_os("L13A_NO_COMPOSE").is_none();
+                    // **默认关闭**（2026-12-08 健全性修复）。该重写用**内层** pending
+                    // 重建组合结果、外层 pending 直接丢失；结构快路径又只比内层 pending
+                    // 的长度 ⇒ 只差外层 pending 的两个值被判相等（闭合假定理
+                    // `Eq (succ zero) (succ (succ zero))` 曾被接受；反例见
+                    // tests/l13a_compose_regression.rs::stuck_match_pending_args_are_not_dropped）。
+                    // 关闭后 core prelude 的失败集不变（force 侧关闭后本规则对 prelude
+                    // 零贡献：17 格消融里 6 个 force-off 格逐条相同）。
+                    // 复现旧行为：`L13A_UNIFY_COMPOSE=1`；`L13A_NO_COMPOSE=1` 仍是强制关闭。
+                    let compose_on = std::env::var_os("L13A_UNIFY_COMPOSE").is_some()
+                        && std::env::var_os("L13A_NO_COMPOSE").is_none();
+                    if mm_dbg {
+                        eprintln!(
+                            "[mm#{}] compose? on={} a_inner={} b_inner={} env_eq={}",
+                            mm_id, compose_on, a_inner, b_inner, env1.len() == env2.len()
+                        );
+                    }
                     if compose_on && (a_inner || b_inner) && env1.len() == env2.len() {
                         let ra = if let Val::Match(u1, e1i, c1i, p1i) = s1.as_ref() {
                             Val::Match(
@@ -1428,7 +1473,15 @@ impl Infer {
                     self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
-                if env1.len() != env2.len() {
+                let readback_gate = match *super::READBACK_GATE {
+                    super::ReadbackGate::EnvLen => env1.len() != env2.len(),
+                    super::ReadbackGate::Always => true,
+                    super::ReadbackGate::Never => false,
+                };
+                if mm_dbg {
+                    eprintln!("[mm#{}] readback gate = {}", mm_id, readback_gate);
+                }
+                if readback_gate {
                     self.lossy_readback.set(false);
                     let m1 = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
                     let m2 = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
@@ -1438,7 +1491,15 @@ impl Infer {
                         return Ok(());
                     }
                 }
-                self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut())?;
+                if mm_dbg {
+                    eprintln!("[mm#{}] struct fast path MISS -> recurse scrutinees", mm_id);
+                }
+                if let Err(e) = self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut()) {
+                    if mm_dbg {
+                        eprintln!("[mm#{}] ERR at scrutinee unify", mm_id);
+                    }
+                    return Err(e);
+                }
                 if cases1.len() != cases2.len() {
                     // 分支数不同 = 两张**不同的** case 树，不是结构矛盾：同一个
                     // 函数可以有「多一个通配臂」与「穷举构造子臂」两种等价写法。
@@ -1451,6 +1512,9 @@ impl Infer {
                 let declb = self.simpl_decl_cached(decl);
                 for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
                     if !p1.alpha_eq(p2) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at case-pattern alpha_eq", mm_id);
+                        }
                         // α-等价仍不等 ⇒ 两张**不同的** case 树（典型是臂顺序不同），
                         // 不是矛盾：两张臂序互换的 case 树语义上定义同一个函数。
                         // 不 note 就落回默认 Absurd ⇒ 覆盖检查把该构造子判不可达 ⇒
@@ -1468,7 +1532,15 @@ impl Infer {
                     // 分支体的 cxt 必须带上本臂模式的 binder（槽数与 count 一致），
                     // 否则 cxt.lvl 与 l + count 错位、名字表与层级不一致。
                     let arm_cxt = p1.bind_cxt(cxt);
-                    self.unify(decl, l + count, &arm_cxt, v1, v2, spec.as_deref_mut())?;
+                    if let Err(e) = self.unify(decl, l + count, &arm_cxt, v1, v2, spec.as_deref_mut()) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at branch body (pattern {:?})", mm_id, p1);
+                        }
+                        return Err(e);
+                    }
+                }
+                if mm_dbg {
+                    eprintln!("[mm#{}] all branch bodies OK; pending={}/{}", mm_id, pending1.len(), pending2.len());
                 }
                 if pending1.len() != pending2.len() {
                     // 累积实参数不同：判不出相等，不是矛盾。不得落回默认 Absurd 档。
@@ -1480,7 +1552,15 @@ impl Infer {
                         self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
-                    self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut())?;
+                    if let Err(e) = self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut()) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at pending arg", mm_id);
+                        }
+                        return Err(e);
+                    }
+                }
+                if mm_dbg {
+                    eprintln!("[mm#{}] OK", mm_id);
                 }
                 Ok(())
             }
@@ -1563,6 +1643,25 @@ impl Infer {
     ///
     /// 其余（中性头 vs 别的东西、卡住 match vs 非 eta、混合形态）⇒ 判不出来
     /// （Undecided，对齐 dpm `conv` false ⇒ `UIDK`）。
+    /// 实验：把嵌套卡住 match 组合一层（与 force 的第二条分配律同一条归约）。
+    /// 内层 captured env 与外层等长才组合（与既有单层组合规则同口径）。
+    fn collapse_stuck_match(&self, decl: &Decls, v: &Val) -> Option<Val> {
+        let Val::Match(s, env, cases, pending) = v else {
+            return None;
+        };
+        let inner = self.force(decl, (**s).clone());
+        let Val::Match(u2, e2, ics, ip) = &inner else {
+            return None;
+        };
+        if env.len() != e2.len() {
+            return None;
+        }
+        let composed = super::compose_case_trees(ics.as_ref(), cases.as_ref());
+        let mut merged = ip.clone();
+        merged.extend(pending.iter().cloned());
+        Some(Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged))
+    }
+
     fn unify_no_arm(&self, t: &Val, u: &Val) -> Result<(), UnifyError> {
         let definite = Self::is_canonical_head(t) && Self::is_canonical_head(u);
         if !definite {

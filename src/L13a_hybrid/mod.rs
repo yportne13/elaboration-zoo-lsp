@@ -1267,6 +1267,21 @@ impl Infer {
             // 里面"（期望类型 `Eq (add a zero) a` 的 `add a zero` 就是它）。
             Val::Match(s, env, cases, pending) => {
                 let s2 = self.force(decl, (*s).clone());
+                // 实验：eager 模式在 scrutinee 仍是卡住 match 时也组合一层
+                // （构造即规范化的对照；HEAD 不做，已知会让 mul_succ_left 回归）。
+                if matches!(*FORCE_COMPOSE_MODE, ForceComposeMode::Eager) {
+                    if let Val::Match(u2, e2, inner_cs, ip) = &s2 {
+                        if env.len() == e2.len() && burn(&self.unify_fuel) {
+                            let composed = compose_case_trees(inner_cs.as_ref(), cases.as_ref());
+                            let mut merged = ip.clone();
+                            merged.extend(pending.iter().cloned());
+                            return self.force(
+                                decl,
+                                Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged),
+                            );
+                        }
+                    }
+                }
                 if let Val::SumCase { .. } = &s2 {
                     if !burn(&self.unify_fuel) {
                         self.lossy_readback.set(true);
@@ -1299,17 +1314,20 @@ impl Infer {
                             // `mul_succ_left`：一侧「展开一层」、另一侧「再 split 一次」）。
                             // 这里做**一次**组合，让形态继续前进；组合每做一次嵌套减一层，
                             // 因此必然终止。
-                            if let Val::Match(s_in, env_in, cases_in, pending_in) = &v {
-                                let inner = self.force(decl, (**s_in).clone());
-                                if let Val::Match(u2, e2, inner_cs, ip) = &inner {
-                                    let composed =
-                                        compose_case_trees(inner_cs.as_ref(), cases_in.as_ref());
-                                    let mut merged = ip.clone();
-                                    merged.extend(pending_in.iter().cloned());
-                                    return self.force(
-                                        decl,
-                                        Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged),
-                                    );
+                            // 开关：默认跳过（2026-12-08 修复）；L13A_FORCE_COMPOSE=on 复现旧行为。
+                            if !matches!(*FORCE_COMPOSE_MODE, ForceComposeMode::Off) {
+                                if let Val::Match(s_in, env_in, cases_in, pending_in) = &v {
+                                    let inner = self.force(decl, (**s_in).clone());
+                                    if let Val::Match(u2, e2, inner_cs, ip) = &inner {
+                                        let composed =
+                                            compose_case_trees(inner_cs.as_ref(), cases_in.as_ref());
+                                        let mut merged = ip.clone();
+                                        merged.extend(pending_in.iter().cloned());
+                                        return self.force(
+                                            decl,
+                                            Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged),
+                                        );
+                                    }
                                 }
                             }
                             return self.force(decl, v);
@@ -2595,6 +2613,80 @@ pub fn check(input: &str, path_id: u32) -> CheckReport {
 }
 
 
+// ── 实验开关（2026-12-08，临时诊断设施；默认值 = HEAD 行为）─────────────────
+//
+// 目的：把「mul_distrib_left 转换失败」拆成可单独开关的因子，供消融矩阵逐格
+// 判定（见 docs/wip/l13a-msd-team/）。默认值必须与 HEAD 完全一致。读一次并缓存：
+// force 是热路径，Windows 上逐次 env::var_os 有锁开销。
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ForceComposeMode {
+    /// 历史 workaround（现已默认关闭；`L13A_FORCE_COMPOSE=on` 开启）：仅在
+    /// 「刚选中构造子分支、臂体又是卡住 match」时组合一层。
+    On,
+    /// 关闭 force 侧组合（默认值；unify 侧由 `L13A_UNIFY_COMPOSE` 单独控制）。
+    Off,
+    /// 额外：scrutinee 本身是卡住 match 时也组合（构造即规范化的对照）。
+    Eager,
+}
+
+/// **默认关闭**（2026-12-08 修复）。这块重写不是语言语义的一部分，而是本章为
+/// `mul_succ_left` 加的历史 workaround（2026-12-04/05）：它只在「刚选中构造子分支」
+/// 的一侧把卡住 match 组合一层，使**同一个值**在比较两侧的嵌套深度不同；`unify`
+/// 的 Match×Match 只能各组合一层（且组合结果仅在结构快路径里用、miss 即丢弃），
+/// 于是判不等。实证：关闭后 `mul_distrib_left` / `mul_assoc` / `pow_add` 全部通过
+/// （nat.typort 45/45），55 例差分矩阵与 L13 参考版判定完全一致，全量 lib 测试
+/// 计数逐位相同（1320 passed / 1 pre-existing red）。`a9410f00` 的「同名全局 +
+/// 实参逐对相等」短路已经独立接管 `mul_succ_left`，本块不再服务任何用例。
+/// 复现旧行为：`L13A_FORCE_COMPOSE=on`；更激进的对照：`=eager`。
+/// 证据：docs/wip/l13a-msd-team/FINAL.md。
+pub(crate) static FORCE_COMPOSE_MODE: std::sync::LazyLock<ForceComposeMode> =
+    std::sync::LazyLock::new(|| match std::env::var("L13A_FORCE_COMPOSE").ok().as_deref() {
+        Some("on") | Some("1") | Some("true") => ForceComposeMode::On,
+        Some("eager") => ForceComposeMode::Eager,
+        _ => ForceComposeMode::Off,
+    });
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadbackGate {
+    /// HEAD：仅当两侧捕获 env 长度不同才做 quote 回读比对。
+    EnvLen,
+    Always,
+    Never,
+}
+
+pub(crate) static READBACK_GATE: std::sync::LazyLock<ReadbackGate> =
+    std::sync::LazyLock::new(|| match std::env::var("L13A_READBACK_GATE").ok().as_deref() {
+        Some("always") => ReadbackGate::Always,
+        Some("never") => ReadbackGate::Never,
+        _ => ReadbackGate::EnvLen,
+    });
+
+/// `L13A_COMPOSE_MODE=fixpoint`：unify 侧把嵌套卡住 match 折叠到不动点再比较。
+pub(crate) static COMPOSE_FIXPOINT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    matches!(
+        std::env::var("L13A_COMPOSE_MODE").ok().as_deref(),
+        Some("fixpoint") | Some("fp") | Some("1")
+    )
+});
+
+/// `L13A_DBG_MM=1`：Match×Match 合一臂逐节点追踪。
+pub(crate) static DBG_MM: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_DBG_MM").is_some());
+
+/// `L13A_DBG_DECLS=1`：prelude 逐 decl 失败日志 + 每文件汇总（stderr）。
+pub(crate) static DBG_DECLS: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_DBG_DECLS").is_some());
+
+/// 一条 prelude decl 的诊断（实验/验收用；由 `prelude_cxt_diag` 暴露）。
+#[derive(Clone, Debug)]
+pub struct DeclDiag {
+    pub file: String,
+    pub index: usize,
+    pub name: String,
+    pub error: Option<String>,
+}
+
 // ── prelude 加载（2026-12-04，目标：L13a 正确解析所有 prelude）──────────────
 //
 // 之前 L13a 只有**单文件** `check`：`bool.typort` 找不到 `Xor`、`nat.typort`
@@ -2617,10 +2709,15 @@ fn elab_decls(
     cxt: Cxt,
     decls: Vec<ast::Decl>,
     file: &str,
-) -> (Cxt, Option<String>) {
+) -> (Cxt, Option<String>, Vec<DeclDiag>) {
     let mut cxt = cxt;
     let mut first_err: Option<String> = None;
+    let mut diags: Vec<DeclDiag> = Vec::new();
+    let mut fail_count = 0usize;
+    let mut index = 0usize;
     for tm in decls {
+        index += 1;
+        let decl_name = tm.name();
         // `infer_owned` 消费 `cxt`；失败时用快照还原（与 L13 的继续型检查同义：
         // 失败 decl 不进入环境，后续 decl 仍按**失败前**上下文精化）。
         let snapshot = cxt.clone();
@@ -2634,21 +2731,35 @@ fn elab_decls(
             Err(e) => {
                 cxt = snapshot;
                 infer.meta_restore(meta_snap);
+                fail_count += 1;
+                if *DBG_DECLS {
+                    let head: String = e.0.chars().take(90).collect();
+                    eprintln!("[decl] {file} #{index} {decl_name} FAIL: {head}");
+                }
+                diags.push(DeclDiag {
+                    file: file.to_owned(),
+                    index,
+                    name: decl_name,
+                    error: Some(e.0.clone()),
+                });
                 if first_err.is_none() {
                     first_err = Some(format!("{file}: {}", e.0));
                 }
             }
         }
     }
-    (cxt, first_err)
+    if *DBG_DECLS {
+        eprintln!("[file] {file}: {index} decls, {fail_count} failed");
+    }
+    (cxt, first_err, diags)
 }
 
 /// 按 L13 权威顺序加载 prelude，返回可继续精化用户文件的 `Cxt`。
 ///
 /// `include_hdl=false` 时跳过 HDL 段（对应 L13 的 `load_prelude_skip_hdl`）。
-pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<String>), String> {
+pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Vec<DeclDiag>), String> {
     let mut cxt = Cxt::new(infer);
-    let mut prelude_err: Option<String> = None;
+    let mut diags: Vec<DeclDiag> = Vec::new();
     let sections: Vec<(&str, &[(&str, &str)])> = if include_hdl {
         vec![
             ("core", crate::L13_namespace::PRELUDE_CORE),
@@ -2669,13 +2780,12 @@ pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<
             if let Some(d) = bridge.dropped.first() {
                 return Err(format!("{name}: unsupported declaration ({}): {}", d.kind, d.why));
             }
-            let (nc, first) = elab_decls(infer, cxt.clone(), decls, name);
+            let (nc, _first, mut file_diags) = elab_decls(infer, cxt.clone(), decls, name);
             cxt = nc;
-            // 首个失败记录下来，但**继续装载后续文件**（与 L13 权威流程一致：
-            // prelude 的失败不会阻断整个装载，只是让依赖它的 decl 报缺失）。
-            if prelude_err.is_none() {
-                prelude_err = first;
-            }
+            // 逐 decl 失败全部记入诊断向量（prelude_cxt_diag 的消费方：消融/验收）；
+            // 但**继续装载后续文件**（与 L13 权威流程一致：prelude 的失败不阻断装载，
+            // 只是让依赖它的 decl 报缺失）。
+            diags.append(&mut file_diags);
 
         }
     }
@@ -2687,7 +2797,18 @@ pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<
     // 定义而失败的程序，会因为「名字恰好从别处来」而报 Ok。签名改成返回
     // `(cxt, Option<String>)`，由 `check_with_prelude` 决定是否把 prelude 的失败
     // 并入 verdict（默认并入，见该处注释）。
-    Ok((cxt, prelude_err))
+    Ok((cxt, diags))
+}
+
+/// 兼容入口：(Cxt, 首个失败文案) —— 签名与既有调用方不变。
+pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<String>), String> {
+    prelude_cxt_diag(infer, include_hdl).map(|(cxt, diags)| {
+        let first = diags
+            .iter()
+            .find(|d| d.error.is_some())
+            .map(|d| format!("{}: {}", d.file, d.error.clone().unwrap_or_default()));
+        (cxt, first)
+    })
 }
 
 /// 带 prelude 的检查入口：先按 L13 顺序装载 prelude，再精化用户源。
