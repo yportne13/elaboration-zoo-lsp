@@ -110,13 +110,15 @@ fn nat_without_mul_succ_left_is_green_on_l07() {
     check(NAT_BASE).unwrap_or_else(|e| panic!("nat（去掉 mul_succ_left）应全绿：{e}"));
 }
 
-/// 对照：把 `mul_succ_left` 加回去立刻失败（同一个文件，只多一条定理）。
+/// 对照（2026-12-08 更新）：`mul_succ_left` 加回来后**现在也能通过**
+/// （L07 已修复：常规转换先按「同名 + 实参」判等）。原测试断言「加回立刻变红」，
+/// 那是修复前的基线；修复后这条对照的意义变为「prelude 全部引理在 L07 上全绿」。
 #[test]
-fn adding_mul_succ_left_back_turns_it_red() {
+fn adding_mul_succ_left_back_is_now_green() {
     let src = format!(
         "{NAT_BASE}\ndef mul_succ_left(n: Nat, m: Nat): Eq (nat_mul (succ n) m) (nat_add (nat_mul n m) m) =\n    match m {{\n        case zero => rfl\n        case succ(k) => trans (cong (nat_add (succ n)) (mul_succ_left n k)) (trans (add_succ_left n (nat_add (nat_mul n k) k)) (symm (cong succ (add_assoc n (nat_mul n k) k))))\n    }}\n"
     );
-    assert!(check(&src).is_err(), "加回 mul_succ_left 应立刻变红");
+    check(&src).unwrap_or_else(|e| panic!("加回 mul_succ_left 后也应变绿（2026-12-08 修复）：{e}"));
 }
 
 /// `mul_comm` 依赖 `mul_succ_left`（`symm (mul_succ_left k n)`），

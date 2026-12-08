@@ -228,10 +228,15 @@ fn forward_reference_to_recursive_def_is_out_of_scope() {
     );
 }
 
-/// 已知判定差（2026-12-04 实测）：同一份 A 在 L07–L12 全部 Err、L13 Ok。
-/// 若哪天真把 L07–L12 修好，本测试失败即提醒同步文档与 prelude 判定。
+/// 判定差（2026-12-04 实测 L07–L12 全 Err / L13 Ok；**2026-12-08 L07 已修好**）。
+///
+/// 修法：`unify` 在**常规转换**（`spec = None`）下先按「同名全局 + 实参逐对相等」
+/// 判等，保住调用身份；模式特化（`spec = Some`）不走这条捷径，以免把「判不出」
+/// 当成「相等」（泄漏用例见 docs §6.1d/§6.1e）。
+///
+/// **L08–L12 尚未 copy-forward**，故仍拒绝；本测试钉住「哪些层还没跟上」。
 #[test]
-fn known_verdict_gap_across_layers() {
+fn verdict_gap_after_l07_fix() {
     let src = format!("{BASE}{A_FULL}");
     for layer in LAYERS {
         match run_layer(layer, &src) {
@@ -239,11 +244,16 @@ fn known_verdict_gap_across_layers() {
             Err(e) => println!("[LAYER] {layer:4} ERR {}", e.chars().take(120).collect::<String>()),
         }
     }
-    assert!(run_layer("L13", &src).is_ok(), "L13 应接受 A（实测基线）");
-    for layer in ["L07", "L08", "L09", "L10", "L11", "L12"] {
+    // 2026-12-08：L07 已修复；L08–L12 尚未 copy-forward、L13 一直是基线。
+    assert!(
+        run_layer("L07", &src).is_ok(),
+        "L07 应接受 A（2026-12-08 修复：常规转换先按「同名 + 实参」判等）"
+    );
+    assert!(run_layer("L13", &src).is_ok(), "L13 应接受 A（一直如此）");
+    for layer in ["L08", "L09", "L10", "L11", "L12"] {
         assert!(
             run_layer(layer, &src).is_err(),
-            "{layer} 在本轮基线上应拒绝 A；若已修好，请更新文档与本测试"
+            "{layer} 尚未 copy-forward，应仍拒绝；同步后请更新本测试"
         );
     }
 }
@@ -258,8 +268,8 @@ fn l13_success_does_not_depend_on_nat_primops() {
         "改名后 L13 也应接受（否则归因应指向 primop）"
     );
     assert!(
-        run_layer("L07", &src).is_err(),
-        "改名后 L07 仍应失败（失败与 nat 命名无关）"
+        run_layer("L07", &src).is_ok(),
+        "改名后 L07 也应接受（2026-12-08 修复后，通过与否与 nat 命名无关）"
     );
 }
 
@@ -346,5 +356,8 @@ fn l13_accepts_generic_datatype_version() {
         }
     }
     assert!(run_layer("L13", &src).is_ok(), "L13 应接受非 Nat 版本（否则 Nat 表示是真因）");
-    assert!(run_layer("L07", &src).is_err(), "L07 应拒绝（判等不完备与类型名无关）");
+    assert!(
+        run_layer("L07", &src).is_ok(),
+        "L07 也应接受非 Nat 版本（2026-12-08 修复后，卡住 match 判等不再依赖类型名）"
+    );
 }

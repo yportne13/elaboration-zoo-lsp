@@ -1,6 +1,6 @@
-//! 转换算法的**自反性破缺**（2026-12-05）。
+//! 转换算法的**自反性**（2026-12-05 记录破缺；**2026-12-08 已修复**）。
 //!
-//! 理论上任何健全的转换算法都必须满足 `t ≡ t`（自反）。L07 上这条性质**不成立**：
+//! 理论上任何健全的转换算法都必须满足 `t ≡ t`（自反）。L07 上这条性质此前**不成立**：
 //! 同一份 `Eq t t` 的 `rfl` 证明会被拒绝，只要 `t` 里含有卡住 match。
 //!
 //! 白盒实测（探针已移除）的一对典型两侧：
@@ -51,17 +51,20 @@ fn reflexivity_holds_on_plain_neutral() {
     run(&src).unwrap_or_else(|e| panic!("应成立：{e}"));
 }
 
-/// 自反性在**嵌套卡住 match** 上**不成立**——这是本轮最重要的理论发现。
-/// 两侧打印完全相同（同一个 `nat_add (nat_add n m) n`），却判不等。
+/// 自反性在**嵌套卡住 match** 上成立。
+///
+/// 2026-12-05 曾记录为「破缺」：两侧打印完全相同（同一个
+/// `nat_add (nat_add n m) n`），却判不等。2026-12-08 修复
+/// （`unify` 常规转换下先按「同名 + 实参」判等，保留调用身份）后转为成立。
 #[test]
-fn reflexivity_breaks_on_nested_stuck_match() {
+fn reflexivity_holds_on_nested_stuck_match() {
     let src = format!(
         "{BASE}\ndef p(n: Nat, m: Nat): Eq (nat_add (nat_add n m) n) (nat_add (nat_add n m) n) = rfl\n"
     );
     let r = run(&src);
     assert!(
-        r.is_err(),
-        "若此处变成 Ok，说明自反性破缺已修复——请同步 docs §17.7 与本测试"
+        r.is_ok(),
+        "自反性必须在嵌套卡住 match 上成立（2026-12-08 修复：同名全局调用先比实参）"
     );
 }
 

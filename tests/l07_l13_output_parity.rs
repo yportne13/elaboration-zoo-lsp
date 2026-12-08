@@ -193,10 +193,14 @@ def mul_succ_left(n: Nat, m: Nat): Eq (nat_mul (succ n) m) (nat_add (nat_mul n m
     }
 "#;
 
-/// 已知判定差（2026-12-04）：这是本文件存在的理由。若 L07 被修好，
-/// 本测试会失败——把它改成 `assert_same_output` 即可，那才是修好的证明。
+/// 判定差（2026-12-04 记录 L07 拒绝 / L13 接受）**已于 2026-12-08 关闭**。
+///
+/// 修法：`unify` 在常规转换（`spec = None`）下先按「同名全局 + 实参逐对相等」判等。
+/// 现在两层都接受，本测试改为断言「两侧都接受」——这正是文件头预告的「修好的证明」。
 #[test]
-fn known_judgement_gap_is_still_present() {
-    assert!(l07(MSL).is_err(), "L07 当前应拒绝 mul_succ_left");
-    assert!(l13(MSL).is_ok(), "L13 当前应接受 mul_succ_left");
+fn judgement_gap_is_closed() {
+    let a = l07(MSL);
+    let b = l13(MSL);
+    assert!(a.is_ok(), "L07 现在应接受 mul_succ_left（2026-12-08 修复），实际：{a:?}");
+    assert!(b.is_ok(), "L13 一直应接受 mul_succ_left，实际：{b:?}");
 }

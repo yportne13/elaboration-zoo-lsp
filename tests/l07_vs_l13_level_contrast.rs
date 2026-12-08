@@ -85,12 +85,16 @@ fn run13() -> Result<(), String> {
         .unwrap().join().unwrap()
 }
 
-/// L13 接受、L07 拒绝——这是整个调查的起点，别的结论都以它为准。
+/// 调查起点是「L13 接受、L07 拒绝」；**2026-12-08 L07 已修复，两层都接受**。
+/// 本测试保留为「修复后的一致性对照」：两层对同一份 msl 判定相同。
 #[test]
-fn l13_accepts_l07_rejects() {
+fn both_layers_accept_after_fix() {
     assert!(run13().is_ok(), "L13 应接受 mul_succ_left");
-    let e = run07().unwrap_err();
-    assert!(e.contains("can't unify"), "L07 应报判等失败，实际：{e}");
+    assert!(
+        run07().is_ok(),
+        "L07 现在也应接受 mul_succ_left（2026-12-08 修复），实际：{:?}",
+        run07()
+    );
 }
 
 /// L13 的失败/成功**不依赖**放宽预算：它默认预算下就接受。

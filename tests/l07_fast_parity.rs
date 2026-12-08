@@ -297,6 +297,96 @@ def t[len: Nat](x: Vec[Nat] len, y: Vec[Nat] len): Vec[Nat] (succ len) =
     );
 }
 
+
+/// **已知分裂（2026-12-08，待移植）**：`mul_succ_left` 上 REF = Ok、TWIN = Err。
+///
+/// 参考版在 `unify` 入口、`force` 之前加了「同名全局 + 实参逐对相等」的捷径
+/// （见 `src/L07_sum_type/unification.rs` 与 docs §6.1h），迭代版 `unify_iter`
+/// 还没有等价工作项，所以在同一条递归证明链上仍发散。
+///
+/// **撤销条件**：把同一捷径移植到 `bump_spine_iter::unify_iter`（在 `UItem::Pair`
+/// 弹出、`force` 之前插入「同 tag = Decl 且同名 => 排队比 spine」），然后本测试
+/// 改为 `assert_parity(src)`。在此之前它是**已知差异的钉子**，不是免罪符。
+#[test]
+fn known_split_mul_succ_left_twin_weaker() {
+    let src = r#"
+enum Nat {
+    zero
+    succ(n: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl(a: A) -> Eq a a
+}
+
+def rfl[A][a: A]: Eq a a =
+    refl a
+
+def cong[A, B, x: A, y: A](f: A -> B, e: Eq x y): Eq (f x) (f y) =
+    match e {
+        case refl(a) => refl (f a)
+    }
+
+def symm[A, x: A, y: A](e: Eq[A] x y): Eq[A] y x =
+    match e {
+        case refl(a) => refl[A] a
+    }
+
+def trans[A, x: A, y: A, z: A](e1: Eq[A] x y, e2: Eq[A] y z): Eq[A] x z =
+    match e1 {
+        case refl(a) => e2
+    }
+
+def nat_add(x: Nat, y: Nat): Nat =
+    match y {
+        case zero => x
+        case succ(n) => succ (nat_add x n)
+    }
+
+def nat_mul(x: Nat, y: Nat): Nat =
+    match y {
+        case zero => zero
+        case succ(n) => nat_add x (nat_mul x n)
+    }
+
+def cong_succ[x: Nat, y: Nat](e: Eq x y): Eq (succ x) (succ y) =
+    cong succ e
+
+def asl(n: Nat, m: Nat): Eq (nat_add (succ n) m) (succ (nat_add n m)) =
+    match m {
+        case zero => refl[Nat] (succ n)
+        case succ(k) => cong_succ (asl n k)
+    }
+
+def ac(n: Nat, m: Nat, k: Nat): Eq (nat_add (nat_add n m) k) (nat_add n (nat_add m k)) =
+    match k {
+        case zero => rfl
+        case succ(l) => cong_succ (ac n m l)
+    }
+
+def msl(n: Nat, m: Nat): Eq (nat_mul (succ n) m) (nat_add (nat_mul n m) m) =
+    match m {
+        case zero => rfl
+        case succ(k) =>
+            let p1 = cong (nat_add (succ n)) (msl n k);
+            let p2 = asl n (nat_add (nat_mul n k) k);
+            let p3 = symm (cong succ (ac n (nat_mul n k) k));
+            trans p1 (trans p2 p3)
+    }
+"#;
+    let b = run_basic(src);
+    let f = run_fast(src);
+    assert!(
+        b.is_ok(),
+        "参考版应接受 mul_succ_left（2026-12-08 修复）；实际：{:?}",
+        b.map(|_| "Ok")
+    );
+    assert!(
+        f.is_err(),
+        "已知分裂已消失（孪生版也接受了）——请改成 assert_parity 并删除 docs §6.1h 的分叉条目"
+    );
+}
+
 #[test]
 fn parity_tests_rs_eq_reasoning() {
     // test_eq_reasoning：cong / symm / trans / rfl

@@ -112,8 +112,9 @@ fn shrink_the_lemma() {
         }
     }
     println!("[GAPS] {gaps:?}  [BADS] {bads:?}");
-    // 钉住：**只有** prelude 原形是 GAP；缩写出的一版与两版都**数学上不成立**
-    // （L13 也拒），所以「去掉 p3/p2 仍成立」这条直觉是错的，不能拿来当最小样例。
-    assert_eq!(gaps, vec!["N0 prelude 原形（p1+p2+p3）"], "只有 prelude 原形应复现 GAP");
+    // 2026-12-08：L07 修复后 GAP 应当**消失**（prelude 原形两侧都 OK）。
+    // 缩写出的一版与两版仍**数学上不成立**（L13 也拒），因为「去掉 p3/p2 仍成立」
+    // 这条直觉是错的 —— 这条结论不受 L07 修复影响。
+    assert!(gaps.is_empty(), "GAP 应已消失（L07 于 2026-12-08 修复）：{gaps:?}");
     assert_eq!(bads.len(), 2, "两条缩写版本应被 L13 判为非法");
 }
