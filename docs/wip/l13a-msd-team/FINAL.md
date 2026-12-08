@@ -322,7 +322,44 @@ L13 没有这个问题：它把 inherent/impl 方法注册成 `Type.method` name
 - `hdl-misc-io #22`：`UInt[vw] == PriorityMuxExpr[UInt[vw], w]`——**Into 强制/隐式转换**
   缺失（期望位置直接比定义相等，而不是走实例）。
 - `hdl-verilog-compat #8 redefine default`：prelude 自身名字撞车，L13 同样会丢（记录在案）。
-**余下（§9.6 之后，12 条）**：
+### 9.7 余下 12 条的定位（2026-12-09 末）：let-match 的 fresh meta 路径
+
+最小复现（core prelude 即可，无需 HDL）：
+
+```typort
+def fp(xs: List[Nat], s: String): Option[Nat] = None
+
+def t1(opt: Option[String], xs: List[Nat]): Option[Nat] =
+    let r = match opt {
+        case None => None
+        case Some(m) => fp xs m
+    };
+    r
+```
+
+| 变体 | 判定 |
+|---|---|
+| 上面的无注解 let + match | **Err**：`can't unify Option[[(?2187 T A B … Option::Some(m) xs)]] == Option[[Nat]]` |
+| `match` 直接作 def 体（期望类型已知） | Ok |
+| `let r: Option[Nat] = match …`（有注解） | Ok |
+| `let r = Some zero;`（无 match） | Ok |
+| `def v5: Option[Nat] = None` | Ok |
+
+失败形态是 `Option[?m <长 spine>]`：`?m` 是**带 pruning 脊柱的未解 meta**，脊柱上的
+显示名（`T A B U Ok Err len …`）来自**别的上下文**（prelude 的泛型 def），说明该 meta
+要么是装载期留下的陈旧 meta 被存进 decl 值（构造子/递归 def 的隐式参数），要么是
+`?meta` 的 pruning 脊柱在合一求解时要 `invert` 却对不上当前层级。`invert` 失败 ⇒
+`Option[?m …] == Option[Nat]` 判不等。
+
+影响：`hdl-check #59 ruleConnDir` 与 `hdl-verilog #116 manifestExtraCdPorts` 正是这种
+「无注解 let 绑 match」写法，两条各带 3–4 条级联（共 10 条）；另 2 条是
+`hdl-misc-io #22` 的 `Into` 强制缺失与 `hdl-verilog-compat #8` 的 prelude 自身撞名。
+
+下轮入口：查 `?m` 来源（是 decl 值里的陈旧 meta，还是 let 的 fresh meta 的 pruning 脊柱），
+两条线索：(a) `fresh_meta` 的 `AppPruning` 在深上下文里的 `invert` 行为；
+(b) 装载期是否有未解 meta 随构造子/def 值落进 decl 表（`elab_decls` 只回滚 meta 水位，
+成功 decl 的未解 meta 仍留在 `Infer` 里）。
+**余下（§9.7 之后，12 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。
