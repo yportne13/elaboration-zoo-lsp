@@ -116,6 +116,79 @@ impl Synth {
             .push(instance);
     }
 
+    /// 用接收者类型反推实例的 trait 实参（2026-12-09）。
+    ///
+    /// `trait_wrap` 过去给 Self 之外的 trait 参数一律填空通配（`Flex(u32::MAX)`），
+    /// 于是方法签名里提到这些参数的绑定器类型仍是未解 meta（`x : ?T` ⇒
+    /// `x.zz_expr` 报 cannot project）。这里对每个候选实例把 `recv` 与断言第 1
+    /// 实参做一阶匹配，成功则用替换把其余实参**具体化**（未绑定位退回通配）。
+    /// 返回值与实例断言实参同长（含第 1 位 = recv）。
+    pub fn instantiate_for(&self, trait_name: &str, recv: &Val, wildcard: &Val) -> Option<Vec<Val>> {
+        let instances = self.class_instances.get(trait_name)?;
+        for inst in instances {
+            let args = &inst.assertion.arguments;
+            let Some((first, rest)) = args.split_first() else {
+                continue;
+            };
+            let mut subst = FxHashMap::default();
+            if !Self::val_match(recv, first, &mut subst) {
+                continue;
+            }
+            let mut out = Vec::with_capacity(args.len());
+            out.push(recv.clone());
+            for pat in rest {
+                out.push(Self::subst_instance_arg(pat, &subst).unwrap_or_else(|| wildcard.clone()));
+            }
+            return Some(out);
+        }
+        None
+    }
+
+    /// 把实例模式里的裸 Rigid 依替换具体化；未绑定 / 无法走查的形态返回 None
+    /// （调用方退回通配）。只走查类型形态：Sum / SumCase / Decl spine / U / 字面量。
+    fn subst_instance_arg(v: &Val, subst: &FxHashMap<u32, Val>) -> Option<Val> {
+        match v {
+            Val::Rigid(x, sp) if sp.is_empty() => subst.get(&x.0).cloned(),
+            Val::Rigid(..) => None,
+            Val::Decl(n, sp) => {
+                if sp.is_empty() {
+                    return Some(v.clone());
+                }
+                let items: Vec<(Val, crate::L13a_hybrid::ast::Icit)> = sp.iter().cloned().collect();
+                let mut out = List::new();
+                for (a, i) in items.iter().rev() {
+                    out = out.prepend((Self::subst_instance_arg(a, subst)?, *i));
+                }
+                Some(Val::Decl(n.clone(), out))
+            }
+            Val::Sum(n, params, cases) => {
+                let mut ps = Vec::with_capacity(params.len());
+                for (nm, val, ty, i) in params.iter() {
+                    ps.push((
+                        nm.clone(),
+                        std::rc::Rc::new(Self::subst_instance_arg(val, subst)?),
+                        std::rc::Rc::new(Self::subst_instance_arg(ty, subst)?),
+                        *i,
+                    ));
+                }
+                Some(Val::Sum(n.clone(), std::rc::Rc::new(ps), cases.clone()))
+            }
+            Val::SumCase { typ, case_name, datas } => {
+                let mut ds = Vec::with_capacity(datas.len());
+                for (nm, val, i) in datas.iter() {
+                    ds.push((nm.clone(), std::rc::Rc::new(Self::subst_instance_arg(val, subst)?), *i));
+                }
+                Some(Val::SumCase {
+                    typ: std::rc::Rc::new(Self::subst_instance_arg(typ, subst)?),
+                    case_name: case_name.clone(),
+                    datas: std::rc::Rc::new(ds),
+                })
+            }
+            Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
     pub fn clean(&mut self) {
         self.generator_stack.clear();
         self.resume_stack.clear();

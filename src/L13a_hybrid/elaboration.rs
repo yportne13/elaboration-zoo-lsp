@@ -7,7 +7,7 @@ use crate::{
 use smol_str::SmolStr;
 
 use super::{
-    Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, Tm, Val,
+    Closure, Cxt, DeclTm, Error, Infer, Ix, Lvl, MetaEntry, MetaVar, Tm, Val,
     cxt::DeclEntry,
     empty_span, lvl2ix,
     ast::{Decl, Either, Icit, Raw},
@@ -940,6 +940,22 @@ impl Infer {
             if !args.is_empty() {
                 args[0] = recv_typ.clone();
             }
+            // **具体化 trait 实参**（2026-12-09）：只对**无 out 位**的 trait 做——
+            // 有 out 位时过滤后的断言位置与合成 let 的参数位对不齐，保守退回通配。
+            // 具体化后方法签名里的参数类型跟着实例化，`x => x.zz_expr` 的 x 不再
+            // 是未解 meta（此前 hdl-utils 整片 cannot project field）。
+            let mut instantiated: Option<Vec<Val>> = None;
+            if out_param.iter().all(|x| !*x) && !args.is_empty() {
+                if let Some(filled) = self
+                    .trait_solver
+                    .instantiate_for(trait_name, &recv_typ, &wildcard)
+                {
+                    if filled.len() == args.len() {
+                        args = filled.clone();
+                        instantiated = Some(filled);
+                    }
+                }
+            }
             self.trait_solver.clean();
             let synth_ok = self
                 .trait_solver
@@ -954,11 +970,16 @@ impl Infer {
                     trait_name.clone(),
                     trait_params.clone(),
                     method.clone(),
+                    instantiated,
                 ));
             }
         }
-        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type, _default_body))) =
-            traits.into_iter().next()
+        let Some((
+            trait_name,
+            trait_params,
+            (methods_name, methods_params, ret_type, _default_body),
+            instantiated,
+        )) = traits.into_iter().next()
         else {
             if has_method {
                 return Err(Error::new(format!(
@@ -1019,15 +1040,96 @@ impl Infer {
             Box::new(params.iter().rev().fold(body, |a, b| {
                 Raw::Lam(b.0.clone(), Either::Icit(b.2), Box::new(a))
             })),
-            Box::new(Raw::App(
-                Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
-                x,
-                Either::Icit(Icit::Expl),
-            )),
+            Box::new({
+                // **具体化实参的应用链**（2026-12-09）：推导出的 trait 实参作为
+                // 项喂回 `$m`（icit 取合成 let 的 trait 参数位），方法签名里的
+                // 绑定器类型随之实例化。任一实参转不回 Raw ⇒ 退回单实参应用。
+                let mut call =
+                    Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))));
+                if let Some(vals) = &instantiated {
+                    let raw_args: Option<Vec<Raw>> = vals
+                        .iter()
+                        .map(|v| {
+                            let tm = self.quote(cxt.decl(), cxt.lvl, v.clone());
+                            self.tm_to_raw(cxt, &tm)
+                        })
+                        .collect();
+                    if let Some(raw_args) = raw_args {
+                        for (i, a) in raw_args.into_iter().enumerate() {
+                            let icit = trait_params.get(i).map(|p| p.2).unwrap_or(Icit::Impl);
+                            call = Raw::App(Box::new(call), Box::new(a), Either::Icit(icit));
+                        }
+                    }
+                }
+                Raw::App(Box::new(call), x, Either::Icit(Icit::Expl))
+            }),
         );
         Ok(Some(self.infer_expr(cxt, decl_raw)?))
     }
 
+    /// `Tm`（`quote` 的产物，de Bruijn 索引）→ `Raw`（parser AST 形态）。
+    ///
+    /// 只在 `trait_wrap` 里用：把**从接收者类型推导出的 trait 实参**作为项重新
+    /// 喂给精化器，使合成派发项 `$m <args> x` 的隐式参数被具体值实例化，方法
+    /// 签名里的绑定器类型不再是未解 meta（`x => x.zz_expr` 的 `x : ?T` 投影
+    /// 报 cannot project）。值先 **quote 成 Tm** 再转 Raw：作用域/遮蔽由 quote
+    /// 的层级换算保证，Raw 侧只剩名字查表。
+    ///
+    /// 只有类型形态（Var/Decl/App/Sum/SumCase/U/Pi/Lam/Obj/Prim/字面量）可转；
+    /// Meta / Let / Match / AppPruning 等返回 None，调用方退回通配派发。
+    fn tm_to_raw(&self, cxt: &Cxt, tm: &Tm) -> Option<Raw> {
+        Some(match tm {
+            Tm::Var(Ix(ix)) => {
+                let name = cxt.names().iter().nth(*ix as usize)?.clone();
+                Raw::Var(empty_span(name))
+            }
+            Tm::Decl(n) | Tm::Prim(n) => Raw::Var(empty_span(n.clone())),
+            Tm::U(u) => Raw::U(*u),
+            Tm::LiteralType => Raw::Var(empty_span(SmolStr::new("String"))),
+            Tm::LiteralIntro(s) => Raw::LiteralIntro(s.clone()),
+            Tm::App(f, a, i) => Raw::App(
+                Box::new(self.tm_to_raw(cxt, f)?),
+                Box::new(self.tm_to_raw(cxt, a)?),
+                Either::Icit(*i),
+            ),
+            Tm::Obj(h, n) => Raw::Obj(Box::new(self.tm_to_raw(cxt, h)?), n.clone()),
+            Tm::Pi(n, i, a, b) => Raw::Pi(
+                n.clone(),
+                *i,
+                Box::new(self.tm_to_raw(cxt, a)?),
+                Box::new(self.tm_to_raw(cxt, b)?),
+            ),
+            Tm::Lam(n, i, b) => Raw::Lam(
+                n.clone(),
+                Either::Icit(*i),
+                Box::new(self.tm_to_raw(cxt, b)?),
+            ),
+            // 类型应用：Sum 值转成 `Name arg...`（绕开 Raw::Sum 的 universe/cases）。
+            Tm::Sum(n, params, _) => {
+                let mut out = Raw::Var(n.clone());
+                for (_, v, _, i) in params.iter() {
+                    out = Raw::App(
+                        Box::new(out),
+                        Box::new(self.tm_to_raw(cxt, v)?),
+                        Either::Icit(*i),
+                    );
+                }
+                out
+            }
+            Tm::SumCase { case_name, datas, .. } => {
+                let mut out = Raw::Var(case_name.clone());
+                for (_, v, i) in datas.iter() {
+                    out = Raw::App(
+                        Box::new(out),
+                        Box::new(self.tm_to_raw(cxt, v)?),
+                        Either::Icit(*i),
+                    );
+                }
+                out
+            }
+            _ => return None,
+        })
+    }
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
         match t {

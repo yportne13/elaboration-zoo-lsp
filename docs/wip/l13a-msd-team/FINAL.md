@@ -291,7 +291,38 @@ L13 没有这个问题：它把 inherent/impl 方法注册成 `Type.method` name
 `Self` 一实例化，参数随之被普通合一解出。⇒ 下一轮应改 `trait_wrap`：按候选实例把
 接收者类型与实例断言第 1 实参 `val_match`，用解出的替换去填其余 trait 参数
 （`Synth` 需要暴露一个 `instantiate` 入口）。
-**余下（§9.5 之后，20 条）**：
+### 9.6 第七部分（已落地）：trait_wrap 具体化 trait 实参 —— HDL 20 → 12
+
+`trait_wrap` 过去给 Self 之外的 trait 参数一律填 `Flex(u32::MAX)` 通配。方法签名
+若提到这些参数（`Vec.map` 的 `f: T -> U`），绑定器类型就停在未解 meta：
+`this.vals.map (x => x.zz_expr)` 里 `x : ?T`，`x.zz_expr` 投影直接报
+`cannot project field`（hdl-utils 8 条）。
+
+修复（两件）：
+
+1. `Synth::instantiate_for(trait, recv, wildcard)`：用接收者类型与候选实例断言的
+   第 1 实参做一阶 `val_match`，用得到的替换把其余实参**具体化**（未绑定位退通配）；
+2. `Infer::tm_to_raw`：把推导出的实参 `quote` 成 `Tm` 再转成 `Raw`（作用域由 quote
+   的层级换算保证，Raw 侧只剩名字查表），然后在合成派发项的**应用链**上把实参
+   作为隐式项喂回 `$m`——方法签名里的绑定器类型随之实例化。
+
+只在**无 out 位**的 trait 上启用（有 out 位时过滤后的断言位置与合成 let 的参数位
+对不齐，保守退回通配）；任一实参转不回 Raw 也退回旧行为。
+
+**实测**：HDL 20 → **12**（`hdl-utils` 8 条清零）；core prelude 保持 0；
+全量 `cargo test --features l13a --lib` 1321/0；三个回归钉全绿。
+装载 37.5s。
+
+**余下 12 条（10 条来自两个 decl + 级联）**：
+
+- `hdl-check #59 ruleConnDir`：`can't unify Option[[(?<meta> … lcons c t)]] == Option[[PortEntry]]`
+  ——goal 侧形如 `Option[?m …]`（**未解 meta 带长 spine**），不是类型形状而是推理残留；
+  级联 `runChecks` / `checkModuleTree`（hdl-check-graph 2 条）。
+- `hdl-verilog #116 manifestExtraCdPorts`：`List[[(?<meta> …)]]` 同型 + 4 条级联。
+- `hdl-misc-io #22`：`UInt[vw] == PriorityMuxExpr[UInt[vw], w]`——**Into 强制/隐式转换**
+  缺失（期望位置直接比定义相等，而不是走实例）。
+- `hdl-verilog-compat #8 redefine default`：prelude 自身名字撞车，L13 同样会丢（记录在案）。
+**余下（§9.6 之后，12 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。
