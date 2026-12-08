@@ -322,6 +322,58 @@ if spec.is_none() {
 **顺带记一条易踩的坑（不是 bug）**：L13a 的中缀优先级是 `n * succ m` ≡ `(n * succ) m`，
 所以操作数含构造子应用时**必须写括号**（`n * (succ m)`）。prelude 本来就全写括号。
 
+
+### 6.1j L13a 的当前前沿（2026-12-08 晚，**未解决**，交后续）
+
+`a9410f00` 之后 L13a 的 `nat.typort` 已通过 `mul_succ_left`，**新的首个失败点是
+`mul_distrib_left`（nat.typort:141，第 19 条 decl）**；其后 `mul_assoc` 级联
+（`name not in scope`）。
+
+#### 已确证：**不是证明写错**
+
+| 验证 | 结果 |
+|---|---|
+| S1 `Eq (n * (a + (succ k))) (n + (n * (a + k)))` 用 `rfl` | ✅ OK |
+| S2 `symm (add_assoc n (n * a) (n * k))` | ✅ OK |
+| S3 `cong2 nat_add (add_comm n (n * a)) rfl` | ✅ OK |
+| S4 `add_assoc (n * a) n (n * k)` | ✅ OK |
+| S5 `Eq ((n * a) + (n + (n * k))) ((n * a) + (n * (succ k)))` 用 `rfl` | ✅ OK |
+| **H3 同一条 `trans` 链，但用假设 `hyp` 代替递归、且不在 match 分支内** | ✅ **OK** |
+| 原证明（同一链条，在 `case succ(k)` 分支内用递归） | ❌ `can't unify` |
+
+⇒ 五步引理与接缝都对；**同一链条在无 match 的上下文里能过**。
+所以失败与证明文本无关，触发条件是**模式分支的精化上下文**。
+
+#### 失败处拿到的白盒证据
+
+1. 比较两侧：一侧是具体结构，另一侧是 `Flex(m, 20)`（未解 meta 套 20 个实参）；
+2. 该 meta 的 spine 各项**全是 `VSub`**（未推开替换）；把它们 force 后得到
+   `[Rigid(19), …, SC(refl), SC(refl), Rigid(13), Rigid(19), Rigid(19), Rigid(17), Rigid(17), …]`
+   —— **含重复刚性变量、且含构造子值** ⇒ 不是 Miller pattern ⇒ 求解被**合法**拒绝；
+3. 两侧都 `has_vsub = true`。
+
+#### 交后续的两个具体问题
+
+1. `case succ(k)` 分支上下文里，替换（`VSub`）为什么**没有在比较前被推开**；
+2. 该 meta 的 spine 里为什么会混进 `SC(refl)` 这类**构造子值**（某层把值当参数塞进 spine）。
+3. 对照：同样证明在 **L13** 上通过，L13 的分支上下文/替换处理与 L13a 的差异在哪。
+
+#### 尝试过且**无效**的绕过（避免后来者重走）
+
+| 尝试 | 结果 |
+|---|---|
+| 换 `trans` 结合方式（嵌套/左结合/`trans3`） | 全部同样失败 |
+| 显式类型实参 `trans[Nat]` / `cong[Nat, Nat]` | 同样失败 |
+| 把 `let` 全部内联 | 同样失败 |
+| 删休眠 `Call` + 加同名调用短路 | 只把前沿从 `mul_succ_left` 推到 `mul_distrib_left` |
+
+#### 函数式 vs 操作符（已确认等价，不是分歧点）
+
+`n * m ≐ nat_mul n m`、`n + m ≐ nat_add n m` 在 L13a 中均用 `rfl` 通过（变量实参）；
+只有**构造子实参**（`n * (succ m)`）曾因 `Call` 外壳挡归约而失败——该问题已随
+`Call` 移除修复。**注意中缀优先级**：`n * succ m` 读作 `(n * succ) m`，操作数含
+构造子应用时必须写内层括号。
+
 **L13 的同一路径观察到的数字要小心解读**（同款探针实测）：
 
 ```

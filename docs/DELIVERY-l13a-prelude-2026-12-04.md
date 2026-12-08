@@ -160,3 +160,17 @@ cargo test --release --lib → 1274 passed
   `class_instances` / `trait_definition` / `trait_out_param` / `unify_fuel`��
 - `parse_and_drop_gate` ֻȡ `.first()`��������Ͻ�����һ���������������
 
+
+---
+
+## 2026-12-08 更新（状态表已过期）
+
+| 条目 | 2026-12-04 记录 | 2026-12-08 实际 |
+|---|---|---|
+| `mul_succ_left` 判等 | ❌ Nat 表示差异 | ✅ **通过**（移除休眠 `Call` + 同名调用短路，`a9410f00`） |
+| `nat` 首个失败点 | 第 16 条 | 前移到 `mul_distrib_left`（:141，第 19 条） |
+| 6 个 `hdl-*` prelude | ❌ 级联于 `mul_succ_left` | 仍 ❌，级联点前移到 `mul_distrib_left` → `mul_assoc` |
+| 同步 L08~L12 | ❌ | ✅ **已完成**（`50eca356` L08–L11、`bcd0059b` L12）；L13a 见 `a9410f00` |
+| case-tree 规范化 | 未做（原判断「不是必需项，真因是 Nat 表示」） | 结论维持：`mul_succ_left` 不需要它；`mul_distrib_left` 的失败也**不是**它（同一证明链在无 match 上下文可过），而是分支上下文 / 替换问题 |
+
+详见 `docs/l07-msl-degree-analysis-2026-12-04.md` §6.1h–§6.1j。

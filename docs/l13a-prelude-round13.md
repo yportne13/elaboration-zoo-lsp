@@ -67,3 +67,12 @@ println (g (succ zero) (succ zero))               → Ok
 
 - 验收基准必须用**用户文件**，不能用 prelude 自身（必然 `redefine`）。
 - `mul_succ_left` 仍是唯一失败的 prelude decl，但**已不影响其余部分可用性**。
+---
+
+## 2026-12-08 状态
+
+- 「`mul_succ_left` 仍是唯一失败的 prelude decl」**已过期**：它现在通过了
+  （移除休眠 `Call` + 同名调用短路，见 `a9410f00`）。
+- 当前 `nat.typort` 的首个失败点前移到 `mul_distrib_left`（:141，第 19 条），
+  其后 `mul_assoc` 级联。归因为**分支上下文 / 替换**，不是 case-tree 组合；
+  证据与验收表见 `docs/l07-msl-degree-analysis-2026-12-04.md` §6.1j。
