@@ -172,7 +172,7 @@ pub(crate) fn failed_decl_names(t: &Decl) -> Vec<String> {
         // 与 decl 表里的限定键口径一致（T.m）。
         Decl::TraitDecl { name, methods, .. } => {
             let mut v = vec![name.data.to_string()];
-            v.extend(methods.iter().map(|(m, _, _)| format!("{}.{}", name.data, m.data)));
+            v.extend(methods.iter().map(|(m, _, _, _)| format!("{}.{}", name.data, m.data)));
             v
         }
         Decl::ImplDecl { .. } => vec![],

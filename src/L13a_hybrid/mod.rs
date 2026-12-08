@@ -925,7 +925,7 @@ pub struct Infer {
         (
             Vec<(Span<SmolStr>, Raw, Icit)>,
             Vec<bool>,
-            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw)>,
+            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
         ),
     >,
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的

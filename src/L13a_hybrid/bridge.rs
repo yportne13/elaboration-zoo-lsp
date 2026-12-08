@@ -348,13 +348,14 @@ fn decl_inner(report: &mut BridgeReport, d: s13::Decl) -> Option<ast::Decl> {
             let params = bridge_params(report, params)?;
             let mut out_methods = Vec::with_capacity(methods.len());
             for (mname, mparams, mret, mbody) in methods {
-                if mbody.is_some() {
-                    // L12 的 trait 方法只有签名：默认体丢掉 → 变成“无实现”。
-                    report.loss("trait-default-body", format!("{}.{}", name.data, mname.data));
-                }
+                // 默认体随签名一起带给 elab_impl（impl 缺方法时填充；2026-12-09）。
+                let mbody = match mbody {
+                    Some(b) => Some(raw(report, b)?),
+                    None => None,
+                };
                 let mparams = bridge_params(report, mparams)?;
                 let mret = raw(report, mret)?;
-                out_methods.push((mname, mparams, mret));
+                out_methods.push((mname, mparams, mret, mbody));
             }
             Some(ast::Decl::TraitDecl { name, params, methods: out_methods })
         }
@@ -697,8 +698,10 @@ mod tests {
         assert_eq!(rep.loss_counts.get("enum-is-trait"), Some(&1));
     }
 
+    /// 2026-12-09：trait 默认方法体**不再丢**（bridge 带进 `ast::TraitDecl`，
+    /// elab_impl 在 impl 缺方法时填充）；supertrait / 关联类型默认值仍丢。
     #[test]
-    fn trait_supertraits_defaults_and_bodies_are_lost() {
+    fn trait_supertraits_and_assoc_defaults_are_lost_but_bodies_kept() {
         let mut rep = BridgeReport::default();
         let d = s13::Decl::TraitDecl {
             name: span(SmolStr::new("A")),
@@ -717,11 +720,12 @@ mod tests {
             ast::Decl::TraitDecl { methods, .. } => {
                 assert_eq!(methods.len(), 1);
                 assert_eq!(methods[0].2, ast::Raw::Var(span(SmolStr::new("Nat"))));
+                assert_eq!(methods[0].3, Some(ast::Raw::Hole));
             }
             _ => panic!("expected TraitDecl"),
         }
         assert_eq!(rep.loss_counts.get("trait-supertraits"), Some(&1));
-        assert_eq!(rep.loss_counts.get("trait-default-body"), Some(&1));
+        assert_eq!(rep.loss_counts.get("trait-default-body"), None);
         assert_eq!(rep.loss_counts.get("trait-assoc-defaults"), Some(&1));
     }
 

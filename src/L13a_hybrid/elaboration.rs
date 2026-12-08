@@ -635,6 +635,58 @@ impl Infer {
                 } else {
                     trait_name.clone()
                 };
+                // **trait 默认方法填充**（2026-12-09）：impl 只提供部分方法时，
+                // 其余由 trait 声明里的默认体补上，顺序按 trait 声明（mk 字段序）。
+                // 此前 bridge 把默认体记成「语义损失」丢掉、elab_impl 也不填：
+                // hdl-types 的 impl Data for Bool 少一个 <> 字段，mk 应用少一个实参，
+                // 报 can't unify Data[Bool] == (<>: …) → Data[Bool]，并让 hdl-ops
+                // 整片 trait impl 失败。
+                let methods: Vec<Decl> = if need_create {
+                    methods
+                } else {
+                    let tms = self
+                        .trait_definition
+                        .get(effective_trait_name.data.as_str())
+                        .cloned();
+                    let mut filled: Vec<Decl> = Vec::with_capacity(methods.len());
+                    if let Some((_, _, tms)) = tms.clone() {
+                        for (tm_name, tm_params, tm_ret, tm_default) in tms {
+                            if let Some(d) = methods.iter().find(|d| {
+                                matches!(d, Decl::Def { name, .. } if name.data == tm_name.data)
+                            }) {
+                                filled.push(d.clone());
+                            } else if let Some(body) = tm_default {
+                                filled.push(Decl::Def {
+                                    name: tm_name,
+                                    params: tm_params,
+                                    ret_type: tm_ret,
+                                    body,
+                                });
+                            } else {
+                                return Err(Error::new(format!(
+                                    "method `{}` has no default implementation",
+                                    tm_name.data
+                                )));
+                            }
+                        }
+                    }
+                    for d in methods.iter() {
+                        let known = tms
+                            .as_ref()
+                            .map(|(_, _, tms)| {
+                                let name = match d {
+                                    Decl::Def { name, .. } => name.data.clone(),
+                                    _ => SmolStr::new(""),
+                                };
+                                tms.iter().any(|(n, ..)| n.data == name)
+                            })
+                            .unwrap_or(false);
+                        if !known {
+                            filled.push(d.clone());
+                        }
+                    }
+                    filled
+                };
                 if need_create {
                     let new_methods = methods
                         .iter()
@@ -644,7 +696,7 @@ impl Infer {
                                 params,
                                 ret_type,
                                 ..
-                            } => Some((name.clone(), params.clone(), ret_type.clone())),
+                            } => Some((name.clone(), params.clone(), ret_type.clone(), None)),
                             _ => None,
                         })
                         .collect::<Vec<_>>();
@@ -899,7 +951,7 @@ impl Infer {
                 ));
             }
         }
-        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type))) =
+        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type, _default_body))) =
             traits.into_iter().next()
         else {
             if has_method {

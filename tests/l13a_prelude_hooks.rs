@@ -56,3 +56,23 @@ fn hdl_when_context_usable() {
         .map(|e| e.0);
     assert!(e.is_none(), "WhenStack/wrapLevels: {:?}", e);
 }
+/// trait 默认方法体（2026-12-09）：impl 未提供的方法由默认体填充，顺序按
+/// trait 声明（mk 字段序）。hdl-types 的 `impl Data for Bool` 依赖 `<>` 的默认体。
+#[test]
+fn trait_default_method_body_is_filled() {
+    let src = concat!(
+        "trait G {\n",
+        "    def g: Nat = zero\n",
+        "}\n",
+        "\n",
+        "enum E {\n",
+        "    mk\n",
+        "}\n",
+        "\n",
+        "impl G for E {\n",
+        "}\n",
+        "\n",
+        "def u(e: E): Nat = e.g\n",
+    );
+    assert!(core(src).is_none(), "trait default body: {:?}", core(src));
+}

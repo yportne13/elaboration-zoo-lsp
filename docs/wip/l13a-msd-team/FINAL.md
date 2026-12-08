@@ -237,7 +237,37 @@ let $m : Π(trait_params … [$this: Self] [$$: Trait] 方法参数) -> ret
 新增钉：`tests/l13a_prelude_hooks.rs`（3 条快测 + 1 条 ignored 的 HDL 全量装载验证）。
 全量 `cargo test --features l13a --lib` 1321/0。
 
-**余下 162 条（HDL 段）**：
+### 9.4 第五部分（已落地）：trait 默认方法体 —— HDL 段 162 → 23
+
+`hdl-types` 的 `impl Data for Bool` 只实现了 `:=` / `expr`，`<>` 靠 `trait Data` 里的
+**默认方法体**。L13a 的 bridge 把默认体记成「语义损失」丢掉、`ast::TraitDecl` 只存
+签名、`elab_impl` 也不填 ⇒ `Data.mk` 应用少一个字段，报
+`can't unify Data[Bool] == (<>: (this: Bool) → (that: Bool) → Unit) → Data[Bool]`，
+并让 `hdl-ops` 的全部 trait impl 一起失败（70 条）。
+
+修复（与 L13 `elaboration.rs:2226-2268` 同构）：
+
+1. `ast::TraitDecl.methods` 的第 4 项 = `Option<Raw>` 默认体；bridge 原样带给精化器；
+2. `trait_definition` 的方法表同扩；`trait_wrap` 的派发仍只用签名；
+3. `elab_impl`（`!need_create` 路径）按 **trait 声明顺序** 组装方法表：impl 提供者取
+   impl 版本，缺失者取默认体；无默认体且未实现 ⇒ 明确报错（不再静默错位）。
+
+**实测**：HDL 段 162 → **23**（`hdl-ops` 0、`hdl-stream` 0、`hdl-signals` 0、
+`hdl-utils` 8、`hdl-types` 2、`hdl-verilog` 5、`hdl-check` 3、`hdl-check-graph` 2、
+`hdl-verilog-compat` 1、`hdl-misc-io` 1、`show` 1）。core prelude 保持 0。
+全量 `cargo test --features l13a --lib` 1321/0；`tests/l13a_prelude_hooks.rs` 新增默认体钉。
+
+**余下 23 条**：
+
+- `hdl-check #59 ruleConnDir`：`can't unify Option[[…]] == …`（级联 `runChecks`/`checkModuleTree`
+  与 `hdl-check-graph` 两条）。
+- `hdl-types #7/#18`：`redefine "Into"[Sum(Boolean)]` / `[Sum(Nat)]`——instance def 名
+  （`typ_name`）撞车，需查是否重复声明或 `typ_name` 生成规则。
+- `hdl-utils` 8 条：`cannot project field zz_expr`（`Data` 默认 `<>` 体的字段投影，
+  可能与本轮默认体填充暴露的边界有关）。
+- `hdl-verilog` 5、`hdl-verilog-compat` 1、`hdl-misc-io` 1、`show` 1。
+- 装载耗时 35s（更多 decl 真正通过精化；性能债）。
+**余下（§9.4 之后）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。
