@@ -878,6 +878,7 @@ impl Infer {
                     arguments: args.clone(),
                 })
                 .is_some();
+
             if synth_ok {
                 traits.push((
                     trait_name.clone(),
@@ -897,15 +898,16 @@ impl Infer {
             }
             return Ok(None);
         };
-        // 合成项：let $m : Π(params ++ [$this: Self, $$: Trait self params] ++ methodParams)
+        // 合成项：let $m : Π(params ++ [$$: Trait self params, $this: Self] ++ methodParams)
         //              -> ret = λ... . $$.$m $this args ; $m x
+        //
+        // **`$$` 必须排在 `$this` 之前**（2026-12-09）：派发项 `$m x` 只给一个显式实参，
+        // 位于它之前的隐式位（Self / T / $$）由 elaborator 的隐式插入补齐，`x` 落到
+        // `$this` 上，剩余的才是方法自身参数。若 `$$` 排在 `$this` 之后，`$m x` 之后
+        // 类型仍停在 `Π($$: Trait…)`——继续投影（`xs.rev.app`）会把接收者当成函数类型，
+        // 派发 no-candidate（`has no object app`），prelude 的 list/vec 合成派发整片失效。
         let params = {
             let mut params = trait_params.clone();
-            params.push((
-                methods_name.clone().map(|_| SmolStr::new("$this")),
-                Raw::Var(methods_name.clone().map(|_| SmolStr::new("Self"))),
-                Icit::Expl,
-            ));
             params.push((
                 methods_name.clone().map(|_| SmolStr::new("$$")),
                 trait_params
@@ -918,6 +920,11 @@ impl Infer {
                         },
                     ),
                 Icit::Impl,
+            ));
+            params.push((
+                methods_name.clone().map(|_| SmolStr::new("$this")),
+                Raw::Var(methods_name.clone().map(|_| SmolStr::new("Self"))),
+                Icit::Expl,
             ));
             params.append(&mut methods_params.clone());
             params

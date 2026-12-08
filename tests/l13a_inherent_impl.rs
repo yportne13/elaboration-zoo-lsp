@@ -52,3 +52,40 @@ fn two_inherent_impl_blocks_both_visible() {
     let src = format!("{PRE}impl[T] L[T] {{\n    def one: Nat = zero\n}}\n\nimpl[T] L[T] {{\n    def two: Nat = zero\n}}\n\ndef use6(l: L[Nat]): Nat = l.one\n\ndef use7(l: L[Nat]): Nat = l.two\n");
     assert!(check(&src).is_none(), "repeated inherent impl regressed: {:?}", check(&src));
 }
+/// 合成派发项的隐式位顺序：`$$`（实例）必须在 `$this` 之前，否则 `$m x` 之后类型
+/// 仍停在 `Π($$: Trait)`，继续投影（`xs.rev.app`）会把接收者当函数类型 →
+/// `has no object app`，prelude 的 list/vec/inherent 派发链整片失败。
+#[test]
+fn chained_projection_on_dispatched_method_works() {
+    let body = r#"impl[T] L[T] {
+    def app(that: L[T]): L[T] =
+        match this {
+            case lnil => that
+            case lcons(x, xs) => lcons(x, xs.app that)
+        }
+    def rev: L[T] =
+        match this {
+            case lnil => lnil
+            case lcons(x, xs) => xs.rev.app (lcons(x, lnil))
+        }
+}
+
+def use8(l: L[Nat]): L[Nat] = l.rev
+"#;
+    let src = format!("{PRE}{body}");
+    assert!(check(&src).is_none(), "chained dispatch regressed: {:?}", check(&src));
+}
+/// core prelude（op→nonempty，共 15 个文件）必须**零失败 decl**。
+/// 2026-12-09 实测：38 → 35 → 31 → 18 → 0。
+#[test]
+fn core_prelude_loads_without_failed_decls() {
+    let mut infer = L13a_hybrid::Infer::new();
+    let (_cxt, diags) = L13a_hybrid::prelude_cxt_diag(&mut infer, false)
+        .expect("core prelude must load structurally");
+    let fails: Vec<String> = diags
+        .iter()
+        .filter(|d| d.error.is_some())
+        .map(|d| format!("{} #{} {}: {}", d.file, d.index, d.name, d.error.clone().unwrap_or_default()))
+        .collect();
+    assert!(fails.is_empty(), "core prelude regressions: {fails:#?}");
+}

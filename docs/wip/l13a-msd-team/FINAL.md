@@ -205,16 +205,37 @@ $env:L13A_FORCE_COMPOSE=$null; $env:L13A_UNIFY_COMPOSE='1'; cargo test --feature
 **注**：先前把「方法参数是函数类型」当成缺陷是**探针语法错误**——本语言的 lambda
 写作 `x => x`（没有 `fun` 关键字），改对后 `l.m2 (x => x)` 正常。
 
-**仍余（18 条，全部在 list/vec/bool 的合成派发链上）**：
+### 9.2 第三部分（已落地）：合成派发项的隐式位顺序 —— core prelude 清零
 
-1. `list #2` / `vec #3`：合成 trait 的方法体里对**同块兄弟方法**的派发失败
-   （`xs.reverse.append` / `x.snoc` → `has no object append`）——实例在方法体之前
-   注册，但「先取兄弟方法、再用其结果继续 `.m`」这条派发链不成立。这两条又级联出
-   `name not in scope: $trait_name$(List [T])`（`solve_trait` 引用的实例 def 没建成）× 12 条。
-2. `bool #23 not_not_neg`：`Not` trait 的 `$$.!` 投影（`has no object !`）。
-3. `list #20`：`cannot project field fst`（Product 族，另一独立问题）。
-4. `elab_decls` 的失败回滚仍不含 trait 表（合成 trait / `class_instances` /
-   `trait_definition`），一个失败 decl 会毒化后续 decl。
+`list #2` / `vec #3` 的 `xs.reverse.append` 报 `has no object append`。白盒追踪显示
+接收者类型竟是 `Π($$: Trait…)`——因为 `trait_wrap` 合成的派发项
+
+```text
+let $m : Π(trait_params … [$this: Self] [$$: Trait] 方法参数) -> ret
+        = λ… λthis λ$$ λf. $$.$m $this f ; $m x
+```
+
+把 `$$`（实例）排在 `$this` **之后**：`$m x` 只给一个显式实参，`x` 绑定到 `$this`
+之后类型仍停在 `Π($$: Trait…)`；一旦「派发结果继续投影」（`xs.rev.app`），接收者就被
+当成函数类型 ⇒ no-candidate ⇒ `has no object app`。把 `$$` 调到 `$this` 之前，
+隐式插入（Self / T / $$）先补齐，`x` 落到 `$this`，返回类型就只剩方法自身参数。
+
+**实测**：core prelude 失败 **18 → 0**（15 个文件、全部 decl 通过）；
+累计 38 → 35 → 31 → 18 → **0**。`tests/l13a_inherent_impl.rs` 7 条全绿，其中
+`core_prelude_loads_without_failed_decls` 把「core 零失败」钉死。
+
+**仍余（全部在 HDL 段，747 条）**：
+
+- **装载钩子缺失**（与 L13 的 loader 对照）：`register_nat_builtins`（`nat_to_dec` /
+  `width_range` / `nat_is_ground` + word-size nat prims）、`register_vconn_builtin`、
+  **跨文件宏累积**（`parse_bridged` 永远传空宏表、丢弃 `_exports`）、构造子短名别名、
+  `HdlLoopIdx` 复位、per-file `force_memo_clear`。`nat_to_dec` 缺失一项就解释了
+  `show` 35、`hdl-verilog` 76 的多数与 `hdl-core #40` 的级联。
+- **HDL 类型簇**：`can't unify Type 0 == WhenStack`（`initWhenStack` / `whenBegin` /
+  `addWhenContext`）、`match 的对象必须是和类型（enum）`（`whenEnd` / `registryContains` /
+  `bbGenKeyIn`）、`cannot project field num/data`（`createSignalExpr` / `mkInstanceIfParent`）。
+- `elab_decls` 的失败回滚仍不含 trait 表（`class_instances` / `trait_definition`），
+  一个失败 decl 会毒化后续 decl——修 HDL 前应先补。
 
 ## 10. 2026-12-09 续：L13 参考版 quote 的 pending 实参（HEAD 唯一红测试已清）
 
