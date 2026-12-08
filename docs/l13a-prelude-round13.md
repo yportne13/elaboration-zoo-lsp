@@ -73,6 +73,23 @@ println (g (succ zero) (succ zero))               → Ok
 
 - 「`mul_succ_left` 仍是唯一失败的 prelude decl」**已过期**：它现在通过了
   （移除休眠 `Call` + 同名调用短路，见 `a9410f00`）。
+---
+
+## 2026-12-09 更新（根因已定位并修复）
+
+- 上面「2026-12-08 状态」里「归因为分支上下文 / 替换」**已证伪**：真正的机制是 L13a
+  `force` 的卡住 match 单层组合重写在比较的一侧预先组合了一层，制造「同一个值、
+  不同嵌套深度」的不对称；`unify` 只能各组合一层且 miss 即丢弃，回读又被 env 长度
+  门控 ⇒ 判不等。完整证据、55 例差分矩阵与 17 格消融见
+  `docs/wip/l13a-msd-team/FINAL.md`。
+- 修复后：`nat.typort` **45/45 全绿**（`mul_distrib_left` / `mul_assoc` / `pow_add`
+  全部通过），用户代码 `mul_distrib_left n a b` 端到端 Ok。
+- 顺带修掉一个健全性缺陷（同一族代码的另一半）：unify 侧组合丢弃外层 pending ⇒
+  闭合假定理 `Eq (succ zero) (succ (succ zero))` 曾被接受。
+- 余下 35 个 core prelude 失败与 nat 无关（inherent impl：泛型接收者静默丢方法 /
+  同一类型重复 `impl` 报 `redefine $trait_name$` 并污染 trait 表），是下一个独立课题。
+
 - 当前 `nat.typort` 的首个失败点前移到 `mul_distrib_left`（:141，第 19 条），
   其后 `mul_assoc` 级联。归因为**分支上下文 / 替换**，不是 case-tree 组合；
   证据与验收表见 `docs/l07-msl-degree-analysis-2026-12-04.md` §6.1j。
+  —— **该归因已于 2026-12-09 被证伪，见文末更新。**

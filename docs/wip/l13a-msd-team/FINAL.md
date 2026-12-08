@@ -1,0 +1,180 @@
+# L13a `mul_distrib_left` 失败：根因、证据与修复（2026-12-08）
+
+> 团队实验记录（5 队并行 + lead 基础设施）。上游文档
+> `docs/l07-msl-degree-analysis-2026-12-04.md §6.1j` 与 `docs/l13a-*` 的归因
+> （「不是 case-tree 组合问题，是分支上下文 / 替换」「Nat 表示差异」）**均被证伪**；
+> 以本文为准。
+
+## 0. 一句话
+
+L13a 的 `force` 里有一条 2026-12-04/05 为 `mul_succ_left` 加的**卡住 match 单层
+组合重写**（只在「刚选中构造子分支」的一侧生效）。它让**同一个值**在比较两侧的
+卡住 match 嵌套深度不同，而延续的 `unify` Match×Match 组合规则只能「各组合一层、
+miss 即丢弃」，回读策略又被 `env1.len() != env2.len()` 门控 ⇒ 判不等。
+
+修复 = 默认关闭两条组合重写（force 侧 + unify 侧）。效果：
+
+- `nat.typort` **45/45 全绿**，`mul_distrib_left` 通过（`mul_assoc`/`pow_add` 级联消失）；
+- 用户程序 `mul_distrib_left n a b` 端到端 Ok；
+- 55 例差分矩阵上 L13a 与 L13 参考版判定**完全一致**（GAP 10 → 0）；
+- 全量 lib 测试计数不变（`1279/1`、`1320/1`，唯一红是无关的既有 panic）。
+
+另外单独发现并修掉一个**健全性缺陷**（同一族代码的另一半）：`unify` 侧组合重写
+用**内层** pending 重建结果、丢弃外层 pending，且结构快路径只比内层 pending 长度 ⇒
+只差外层 pending 的两个值被判相等，闭合假定理 `Eq (succ zero) (succ (succ zero))` 曾被接受。
+
+## 1. 两个缺陷
+
+### 缺陷 A（完备性，主线）：force 侧单层组合制造表示不对称
+
+位置：`src/L13a_hybrid/mod.rs:1318-1332`（修复后默认关闭，`L13A_FORCE_COMPOSE=on` 复现）。
+
+`mul_distrib_left` 的声明类型是 `Eq (n * (a + b)) ((n * a) + (n * b))`。在 `case succ(k)`
+分支里精化把 `b := succ k` 代入目标类型，随后 `force` 求值 `n * (a + succ k)` 时：
+
+1. `nat_mul` 的 scrutinee `succ (nat_add a k)` 是构造子 ⇒ 选中分支；
+2. 臂体算出 `nat_add n (nat_mul n (nat_add a k))`，其 scrutinee `nat_mul n (nat_add a k)`
+   本身是卡住 match ⇒ **该块把臂体再组合一层**（G）；
+3. 证明体那侧的端点来自引理应用（卡住值），停在**未组合**形态（P）。
+
+G 与 P 是同一个值（分配律），但嵌套深度差一层。`unify` 的 Match×Match 臂：
+
+- 组合规则对**两侧各**组合一层，G 预组合过一层 ⇒ 组合后两侧 scrutinee 分别是
+  `k` 与 `nat_add a k`，结构快路径 miss；
+- miss 后组合结果被丢弃，回退比较**原始** scrutinee ⇒ `Rigid(k)` vs `Match` ⇒ Err；
+- 唯一完备策略（两侧 quote 回读）被 `env1.len() != env2.len()` 门控，本 case 两侧 env
+  长度都是 11 ⇒ 跳过。
+
+白盒证据（`L13A_DBG_MM=1`）：默认模式 `mm#32`（a_inner=b_inner=true、env 相等、
+组合→快路径 MISS）→ `mm#33`（只组合一侧、MISS）→ `ERR at scrutinee unify`；
+`force-off` 下同样的 pair 直接走组合快路径 `Ok`。
+
+### 缺陷 B（健全性）：unify 侧组合丢弃外层 pending
+
+位置：`src/L13a_hybrid/unification.rs` 的 Match×Match 组合块（修复后默认关闭，
+`L13A_UNIFY_COMPOSE=1` 复现）。
+
+重写值用内层 `p1i/p2i`（内层 pending）重建，**外层 `pending1/pending2` 直接消失**；
+组合后的结构快路径只检查 `pa.len() == pb.len()`（内层 pending 长度）。于是只差外层
+pending 的两个值被判相等：
+
+```typort
+enum Nat { zero  succ(x: Nat) }
+enum Eq[A](x: A, y: A) { refl(a: A) -> Eq a a }
+def rfl[A][a: A]: Eq a a = refl a
+def inner(m: Nat): Nat = match m { case zero => zero  case succ(j) => succ j }
+def pick(m: Nat): Nat -> Nat =
+    match (inner m) { case zero => k => k  case succ(i) => k => succ k }
+def t(m: Nat): Eq (pick m (succ zero)) (pick m (succ (succ zero))) = rfl  // HEAD: Ok
+def bad(x: Nat): Eq (succ zero) (succ (succ zero)) = t zero              // HEAD: Ok（闭合假定理）
+```
+
+实测：HEAD **Ok**；`L13A_NO_COMPOSE=1` **Err（正确拒绝）**；`FORCE_COMPOSE=off` 仍 **Ok**
+⇒ 缺陷 A 的修法**不修复**缺陷 B，两条必须分开处理。
+
+旁证：L13 参考版在同一输入上 **debug 构建直接 panic**（`debug_assert!(pending.is_empty())`，
+`mod.rs:4595`）——全仓对「卡住 match + pending」的贯通都不完整（见 §7）。
+
+## 2. 差分矩阵（A 队，55 例）
+
+- `GAP@HEAD = 10`，`GAP@force-off = 0`：关掉 force 组合后，55 例上两版判定完全一致；
+  force-off 下剩余的 12 个 L13a-Err **在 L13 也全部 Err**（6 条语句本身不成立、5 条
+  属于正交 bug、1 条镜像脚本）。
+- 最小差分对 `x_real_inline`：全显式 `nat_add`/`nat_mul`、无 `let`、无运算符糖，
+  L13 Ok / L13a@HEAD Err / @force-off Ok。`l_lets_x`（prelude 原文逐字）同判定。
+- 命中族 = 分配律归纳脚本（`case succ(k)` 里 `cong (nat_add n) IH` + assoc/comm/assoc，
+  端点含 `nat_mul n (succ k)`）：10/10 命中，force-off 10/10 转绿；再叠 `NO_COMPOSE=1`
+  仍全绿 ⇒ unify 侧组合非必要。
+- 已证伪的维度：嵌套深度 1–4、单侧换端点、构造子生成点、单纯分支上下文、运算符糖、
+  `let`、自递归、**nat prim / `Val::Nat`**（纯 `myadd`/`mymul` + 手证 comm/assoc 复刻
+  同一脚本同样 Err，force-off 后 Ok）、Eq-vs-Nat。
+- 真触发条件（C 队精确化）：声明类型含「对参数的 match」，且该值在 `case b` 分支里
+  先建（stale match）后精化；IH 必须是**卡住的 def 调用值**，绑定变量假设不触发。
+
+## 3. 消融矩阵（B 队，17 格）
+
+| 配置 | core 失败 | nat 失败 | nat 首败 |
+|---|---|---|---|
+| HEAD 默认（force on, unify compose on） | 38 | 3 | #18 mul_distrib_left |
+| force off | **35** | **0** | — |
+| force off + NO_COMPOSE=1 | 35 | 0 | —（与上一行逐条相同） |
+| NO_COMPOSE=1（force on） | 42 | 7 | #14 mul_zero_left |
+| eager | 41 | 6 | #16 mul_succ_left |
+| fixpoint（on / off） | 39 | 4 | #18（off 下把 #18/#19/#40 全拉回） |
+| READBACK_GATE=always/never | 与该 force 档逐条相同 | | |
+
+- force-off **单独充分**：消除的正是 {nat#18, #19, #40}，**无新增失败**；4 个单例全 Ok。
+- unify 侧组合在 force-off 之后**零贡献**（6 格逐条相同）；在 force-on 下有贡献
+  ——但那是靠缺陷 B 的假判等撑住的（同一配置下假定理也被接受）。
+- `fixpoint`、`eager` 都是死路；`READBACK_GATE` 在本 bug 上不可观测（回读消不掉嵌套差）。
+
+## 4. 参考版为什么从不失败（C 队）
+
+- L13 的 `force_inner` **没有 `Val::Match` 臂**（`src/L13_namespace/mod.rs:3576`，
+  孪生 `force.rs:593` 同为 WHNF 叶）⇒ 不重选分支、不组合；全仓除 L07/L13a 外无
+  `compose_case_trees` 的定义/调用。
+- L13 的 Match×Match 判等 = 结构快路径 + 逐分支 fresh-rigid 重求值
+  （`unification.rs:1511-1595`）+ Match×非-match 只认严格 eta；无组合、无 quote 回读。
+- 结论：L13 **从不构造组合形态**，两侧停在同一未组合规范形；L13a 的「模式精化 → stale
+  match → force 重选 → 组合」是唯一生产者。C2：深度 1–6 对 L13 都不是变量（该族不进
+  分支精化）。
+
+## 5. 修复（已落地）
+
+| 文件 | 改动 |
+|---|---|
+| `src/L13a_hybrid/mod.rs` | `FORCE_COMPOSE_MODE` 默认 `Off`；`L13A_FORCE_COMPOSE=on` 复现旧行为，`=eager` 为更激进对照 |
+| `src/L13a_hybrid/unification.rs` | unify 侧组合默认关闭；`L13A_UNIFY_COMPOSE=1` 复现旧行为；`L13A_NO_COMPOSE=1` 仍是强制关闭 |
+| `tests/l13a_compose_regression.rs`（新增） | 4 条钉：假定理必拒 / `mul_distrib_left` 必过 / core prelude nat 全绿 / 用户代码可用 |
+| `L13a_hybrid::prelude_cxt_diag` + `DeclDiag`（新增 API） | 逐 decl prelude 诊断，供验收/实验复用 |
+
+保留的实验开关（全部默认 = 修复后行为，均 env-gated）：`L13A_FORCE_COMPOSE=on|eager`、
+`L13A_UNIFY_COMPOSE=1`、`L13A_NO_COMPOSE=1`、`L13A_COMPOSE_MODE=fixpoint`、
+`L13A_READBACK_GATE=envlen|always|never`、`L13A_DBG_MM=1`、`L13A_DBG_DECLS=1`。
+
+**机制论证（为什么不可能再错）**：比较器回到「只递归、不改写值」的不变式——
+值表示不再依赖求值历史，比较两侧永远看到同一种嵌套形态；组合律不再参与判等，
+因此 pending 也永远不会被重建丢字段。`a9410f00` 的「同名全局 + 实参逐对相等」短路
+（同余律，单向充分条件）独立接管了 `mul_succ_left`。
+
+## 6. 验证（E 队 + lead 复跑）
+
+| 项 | 数字 |
+|---|---|
+| `cargo test --lib` | 1279 passed / 1 failed / 13 ignored（与修复前逐位相同） |
+| `cargo test --features l13a --lib` | 1320 passed / 1 failed / 13 ignored（唯一失败是无关的 L13 quote panic） |
+| `tests/l13a_compose_regression.rs` | 4/4 pass |
+| `tests/team_e_verify.rs` 闸门 | 11 行 0 failing；目标行 Err→**IMPROVED**；安全阀仍 Err |
+| core prelude 装载 | 56–74 ms，失败 38 → 35（**nat 0 败**） |
+| 用户程序 | basic nat Ok（不变）；`b.not` / `xs.length` 仍 Err（正交的 inherent impl 缺陷，见 §7） |
+
+## 7. 未解决 / 正交（不在本次范围）
+
+1. **core prelude 余下 35 败全部是 inherent impl 缺陷**（另一机制）：`impl[T] T[..]`
+   泛型接收者**静默丢方法**；同一类型第二个 `impl` 报 `redefine $trait_name$X` 并污染
+   trait 表 ⇒ `Boolean.not`、`List.map/length` 等用户可见缺失。参考版用 namespace 注册
+   （`src/L13_namespace/elaboration.rs:2028-2146`），L13a 走合成 trait 脱糖，需设计层修复。
+2. **L13 参考版 `quote` 的 pending panic**（HEAD 唯一红测试）：`debug_assert!` 在
+   `src/L13_namespace/mod.rs:4595`；release 下静默丢弃 pending 实参。L13a 的 quote 已正确
+   （折成 `Tm::App` 链），建议把那段移植回 L13。
+3. **运算符糖出现在类型/参位**时的 `can't unify (n': Nat) → Nat == (n': Nat) → Nat`
+   （A 队正交发现，两版都拒）。
+4. L07 里同一份 force 侧重写在 `L07_COMPOSE` 下默认关闭，且带 `inner_env_ok`、
+   `a_inner != b_inner` 两道 L13a 丢掉的守卫；L08–L12 无该块。当前证据不支持重新开启。
+
+## 8. 复跑
+
+```powershell
+# 修复后的验收
+cargo test --features l13a --lib
+cargo test --features l13a --test l13a_compose_regression -- --nocapture
+cargo test --features l13a --test team_e_verify -- --nocapture
+
+# 复现旧行为（缺陷 A / B）
+$env:L13A_FORCE_COMPOSE='on'; cargo test --features l13a --test l13a_compose_regression -- --nocapture
+$env:L13A_FORCE_COMPOSE=$null; $env:L13A_UNIFY_COMPOSE='1'; cargo test --features l13a --test l13a_compose_regression -- --nocapture
+```
+
+各队实验驱动（55 例差分矩阵 / 17 格消融 / L13 对照 / 反例搜寻 / 验收闸门）归档在
+`docs/wip/l13a-msd-team/code/`：复跑时把对应 `.rs` 放回 `tests/` 即可（它们用
+`include_str!("../src/...")` 相对路径，且部分假设基于修复前的默认值）。

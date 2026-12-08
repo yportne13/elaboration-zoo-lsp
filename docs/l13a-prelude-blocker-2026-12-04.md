@@ -62,3 +62,18 @@ H3 对照、以及失败处 meta spine 非 pattern 的白盒证据）。
 **所以本文件末尾「下一步」第 1 条（在 `L07_COMPOSE=1` 下打印归一化形态、
 找「scrutinee 已是构造子时的 ι 归约」）在当前证据下不再是首选方向**；
 应先查「分支上下文里替换为何未推开、meta spine 为何混入构造子值」。
+
+---
+
+## 2026-12-09 更新（前沿已清空，上述归因作废）
+
+`mul_distrib_left` 已解决，**根因既不是「分支上下文 / 替换」也不是 Nat 表示差异**：
+L13a `force` 侧「分支刚选中→臂体又是卡住 match→组合一层」的重写会在比较的一侧
+预先组合，使同一值的嵌套深度不同；`unify` 侧组合只各做一层且 miss 即丢弃，
+回读策略又被 `env1.len() != env2.len()` 门控。修复 = 两条组合重写默认关闭。
+
+- `nat.typort` 现 **45/45 全绿**；用户代码 `mul_distrib_left n a b` Ok；
+- 同族另修一个健全性缺陷：unify 侧组合丢弃外层 pending ⇒ 闭合假定理曾被接受；
+- 余下 35 个 core prelude 失败属于 inherent impl 缺陷簇（与 nat 无关）。
+
+证据、矩阵与复跑：`docs/wip/l13a-msd-team/FINAL.md`。
