@@ -1,7 +1,14 @@
 # L07 `mul_succ_left` 判等失败：实测定位与本轮结论
 
-> 最近更新：**2026-12-05**（第 2 轮探索）。本文是**活文档**：每轮追加发现并定期重整。
-> 目标问题**未修复**；本文只陈述已被实测钉住的事实，未验证的猜测一律标注。
+> 最近更新：**2026-12-08**（第 5 轮：**L07 已修复**）。
+> 本文是**活文档**：每轮追加发现并定期重整。
+>
+> **当前状态**：`mul_succ_left` 在 **L07 上已接受**（2026-12-08，§6.1h）；
+> **L08–L12 尚未 copy-forward**，仍拒绝；L13 一直是接受。
+> 修法：`unify` 在**常规转换**（`spec = None`）下先按「同名全局 + 实参逐对相等」
+> 判等（保留调用身份），**模式特化（`spec = Some`）不走这条捷径**。
+> 此前三轮的失败尝试与被撤销的修法保留在 §6.1d / §6.1e，作为「哪些路不通」的记录。
+> 只陈述已被实测钉住的事实，未验证的猜测一律标注。
 
 ## 0. 三十秒摘要
 
@@ -15,6 +22,9 @@
 | 直接放宽快路径行吗？ | **不行**，已实测：会让假命题被证成（§17.8） | §17.8 |
 | 是健全性还是完备性缺口？ | **完备性**：快路径拒绝了语义相等的一对；健全性未被破坏 | §17.9 |
 | 能绕过吗？ | **源码级绕过不存在**（5 种写法全败）；真 prelude 在 L07 上**语法就过不去** | §10、§12、§13 |
+| 修好了吗？ | **2026-12-08 已修好 L07**（常规转换先按同名+实参判等）；L08–L12 待 copy-forward | §6.1h |
+| 试过「绕过 force 展开」吗？ | **试过，是 S1**：捷径让 `add x zero ≐ add y zero` 成立 ⇒ 可推出任意 `Eq x y`；已回退 | §6.1d |
+| 慢路径的钱花在哪？ | 默认配置下报错那次 = `MATCH_CMP_BUDGET` 归零；但只是截断点（预算放宽到 4000 仍 Err，改由 fuel 耗尽） | §6.1a |
 | 能缩成更小样例吗？ | **不能**，prelude 原形已是最小合法载体 | §11 |
 | 修好要做什么？ | 先钉「case 与捕获 env 索引基准」不变式，再谈规则 | §8 |
 
@@ -103,6 +113,198 @@ L13 把一元链折叠成 `Val::Nat(u64)` 并打印十进制（`is_nat_sum` 只�
 慢路径的推进是**层级驱动**：每次重入把 `l` 推高、把递归 def 再展开一层，
 而两个 `Val::Match` 的**捕获 env 始终只有 2 槽**。每层都在更高层级上比较同一对形态，
 两侧永远差一层 `match` ⇒ **永不收敛的重展开**。这解释了两条「预算假说」为何都错。
+
+### 6.1d 2026-12-07 审查：那条「同名 Decl 快路径」是**健全性缺陷**，已撤销
+
+上一轮尝试在 `unify` 入口（force 之前）加一条「同名全局引用」快路径，
+让 `add x zero ≐ add y zero` 不必展开即可判等，`mul_succ_left` 随之通过。
+**该修法经审查否决，代码已完全回退**（`git status` 干净）。
+
+**反例（实测，HEAD 代码 vs 加捷径）**：
+
+```
+  def d1(x: Nat, y: Nat, e: Eq[Nat] (add x zero) (add y zero)): Eq[Nat] x y =
+      match e { case refl(v) => refl[Nat] x }
+```
+
+| 代码 | d1 判定 |
+|---|---|
+| HEAD（无捷径） | **ERR**（无法判定） |
+| 加捷径 | **OK** ← 假定理被证出 |
+
+**错在哪**：捷径内部调 `unify_sp`，而它在携带 `spec` 时会**解模式变量**——
+那等于断言「同名函数对实参**单射**」。一般递归函数并不单射：`add` 满足
+`add x zero = x`，于是 `add x zero ≐ add y zero` 被解成 `x := y`，
+让**未证前提** `Eq x y` 变成「可证」，进而推出任意 `Eq x y`。
+
+**改成传 `None` 也不行**（实测）：D1 仍 OK。因为该等式在模式特化路径上
+本来就会被后续 `refl` 精化吃掉——**前提是被「假定」成立，而不是被证明**。
+真正的问题是：这条捷径让一个**语义上不成立**的等式（`add x zero ≐ add y zero`，
+只有 x=y 时才成立）通过了转换检查。
+
+**结论**：`mul_succ_left` 仍然**未修复**（回到本轮之前的状态：L07–L12 Err / L13 Ok）。
+要真正修好，必须让慢路径能判定「两个同名调用的**实参**相等」，而**不能**借
+「解模式变量」的能力——那两者是不同性质的操作，混用即 S1。
+
+**这次审查同时确认的三件事**（都已回退，仅作记录）：
+1. `force` 的 `Decl` 臂确实会把同名 `Decl` 展开成 `Match`
+   （白盒实测 64 次 `Decl :: Decl → Match :: Match`），**这一点是真发现**，
+   但它只解释「为什么展开后判不出来」，**不构成「所以应该绕过展开」的理由**。
+2. 捷径放在 acc 包裹之前/之后、是否逐实参施加 acc，都会改变判定——
+   但这些都是**错误修法**内部的调参，不改变结论。
+3. 建于其上的 5 个测试翻转与全部文档改动**已一并回退**（它们钉的是错误行为）。
+
+
+- **孪生 `bump_spine_iter` 未移植**：同一份 `mul_succ_left` 上 **REF = Ok / TWIN = Err**。
+  修订前的 102 项 parity 全绿只是因为语料不含该输入；现已补 `known_split_mul_succ_left_twin_weaker`
+  把它钉住（撤销条件写在该测试的注释里：在 `unify_iter` 的 `UItem::Pair` 弹出、`force` 之前
+  插入等价工作项，然后改回 `assert_parity`）。
+### 6.1e 2026-12-08：三条「先比实参」路线全部实测封死
+
+本轮把「在 force 之前按『同名 + 实参相等』判等」这一族修法**逐条实测**。
+（探针与补丁均已回退，`src/` 干净。）
+
+| # | 修法 | `mul_succ_left` | 泄漏用例 D1 | 结论 |
+|---|---|---|---|---|
+| A | 快路径 + `unify_sp(Some)` | **true** | **true**（HEAD 为 false） | ❌ 泄漏 |
+| B | 快路径 + `unify_sp(None)` | **true** | **true** | ❌ **仍泄漏**（**注：该版本没有 `spec` 门控**，见 §6.1h 的关键差别） |
+| C | 快路径 + 纯结构 `val_eq` | false | false | ⚠️ 安全但修不好 |
+
+**B 是本轮的关键否定证据。** 打点日志：
+
+```
+[D] add sp2/2 spec=false -> true     ← 没有解任何模式变量，实参比较仍返回 true
+[D] succ sp1/1  spec=true  -> true
+D1=true
+```
+
+⇒ 泄漏**不是**「模式求解」造成的（§6.1d 的初判是错的）。真正原因是：
+
+> `unify_sp` 会把实参 **force 开、逐层递归** —— 它做的是**完整转换检查**，
+> 不是「这两个实参是否相同」。
+
+于是 `add x zero` 与 `add y zero` 的实参 `[x,zero]` / `[y,zero]` 在 `unify_sp` 里被推下去
+比较，最终判「实参语义相等」，等价于把 `x` 与 `y` 默认为相等。
+
+**判据对照（「够强就漏、够严就修不好」死结的精确形式）：**
+
+| 实参判等方式 | 安全性 | 能否修好 msl |
+|---|---|---|
+| 纯结构相同（不 force、不展开） | ✅ | ❌（`Match` 捕获 env 不同，结构就不等） |
+| 完整转换（`unify_sp`） | ❌ 泄漏 | ✅ |
+| 结构与语义之间的「中性比较」 | **未实现** | 未测 |
+
+### 6.1f 对照：dpm-nbe 的 delayed-subst 分支为什么不踩这个坑
+
+参考实现：`F:\projects\haskell\dpm-nbe`，分支 `origin/delayed-subst`
+（相对 main 仅把 `VSub Val Sub` → `VD ~Val`、`NSub Ne Sub` → `ND ~Val`，删掉 `Res` 记账）。
+证据均为**读码**：
+
+1. **没有 `VMatch`**：卡住的模式匹配是中性 `NLam [Pn] Lvl Closure Spine`
+   （`Syntax.hs` 的 `data Ne`）。值表示里**不存在**可比较的 case 树 / 捕获 env。
+2. **比较是外延的**（`Eval.hs` 的 `convNe` / `convCl`）：
+
+```haskell
+convCl l n cl1 cl2 = conv (l + n) (capp n cl1 (newVars l n))
+                                  (capp n cl2 (newVars l n))
+```
+
+   **两侧套同一组新鲜变量**，比的是行为，从不比较 env。
+3. **递归运算在实参中性时保持「带名字的中性节点」，不展开成卡住结构**：
+   `Raw` 里没有用户 `def`/`fix`，唯一递归运算是内建 `plus`：
+
+```haskell
+plus m n = case m of
+  VZero   -> n
+  VSucc m -> VSucc (frc $ plus m n)
+  _       -> VNe $ NPlus m n        -- ← 实参中性：**保持名字**，不展开
+```
+
+   `NPlus m n` 的比较是 `conv l m m' && conv l n n'` —— **按名字 + 实参**，
+   永远不会「把函数体展开成一个卡住 match 再逐层比」。
+   ⇒ 打开闭包不可能无界递归（这一点与 L13 的 `Val::Call` 同构）。
+
+**所以 dpm-nbe 不踩坑的根因是（a）表示里没有可比较的 match 结构、（b）递归调用在实参中性时
+保持「名字 + 实参」的中性节点，永不展开成卡住结构。**
+L07 两条都相反，因此不能靠「补一个字段」解决。
+
+### 6.1g `convCl` 不能照抄：L07 的慢路径**已经就是** convCl
+
+逐行对照（`L07_sum_type/unification.rs:1287-1304` vs dpm-nbe `Eval.hs` 的 `convCl`/`capp`）：
+
+| dpm-nbe | L07 |
+|---|---|
+| `n = numPVars ps`（模式 binder 数） | `let count = p1.bind_count();` |
+| `newVars l n`（**两侧同一组**新鲜变量） | 两侧都 `env.prepend(vvar(l + i))`，`i` 同一序列 |
+| `capp n cl1 (newVars l n)` = `eval (extEnv env sp) t` | `self.eval(&declb, &env1, b1)` |
+| `conv (l + n) …` | `self.unify(decl, l + count, &arm_cxt, v1, v2, …)` |
+
+**结论：把 `convCl` 原样搬进 L07 不会带来任何行为变化 —— 它已经是慢路径的比较体。**
+
+慢路径之所以还是不收敛，不在于「比较动作不对」，而在于 dpm-nbe 的终止性**不是 `convCl` 给的**，
+是上面第 3 条（中性递归调用不展开）给的。缺的是那一条，不是这个函数。
+
+> 顺带记录它自己的缺口：`unify1` 的 `(VVar x, v)` 分支写着
+> `-- TODO: occurs checking`，即 occurs check 未实现 —— 那是它那边的健全性风险。
+
+### 6.1h 2026-12-08：修复（L07 已通过 `mul_succ_left`）
+
+改动只有一处，在 `src/L07_sum_type/unification.rs` 的 `unify` 入口、`force` 之前：
+
+```rust
+// 常规转换下 f(a…) ≐ f(b…) 当且仅当诸位实参逐对相等（同余律）。
+// 在 force 之前做：force 会把 Decl 展开成匿名的 Match，调用身份随之丢失。
+// 只在 spec 为 None 时启用：模式特化是「求解」场合，走捷径等于绕过求解器，
+// 会把「判不出」当成「相等」（D1 泄漏，见 §6.1d / §6.1e）。
+if spec.is_none() {
+    if let (Val::Decl(a, spa), Val::Decl(b, spb)) = (&t, &u) {
+        if a == b {
+            // 失败时回滚 meta / fuel，但不回滚 unify_kind：
+            // 保留 Undecided，否则默认 Absurd 会把「判不出」降级成「不可达」。
+        }
+    }
+}
+```
+
+**为什么它安全且充分：**
+
+1. **安全（同余律）**：实参逐对相等则 `f a ≐ f b` 必然相等，与函数是否单射
+   **无关**，因此不会重犯 §6.1d 的 S1 缺陷。
+2. **只在常规转换启用**：模式特化要按三档诊断分流失败，捷径会绕过求解器；
+   把两者分开正是本轮的关键（前三轮的失败都栽在这里）。
+3. **充分（终止）**：递归调用面对自身实参时只是**结构下递**（实参是真子项），
+   不再需要把两棵匿名 case 树逐层重展开。
+4. **诊断不降级**：失败时保留 `Undecided`，避免「判不出」被当成「不可达」。
+
+**验收（全部实测，2026-12-08）**
+
+| 项目 | 结果 |
+|---|---|
+| `mul_succ_left`（A 组） | **L07–L11 OK**（此前 Err）；L12/L13a 仍 Err；L13 OK |
+| L13 同一份源码 | OK（一直如此） |
+| `reflexivity_holds_on_nested_stuck_match` | **OK**（此前破缺，见 §17.9） |
+| D0 / D1 | false（与 HEAD 一致，未泄漏） |
+| `fst` 非单射反例 | false（健全性守住） |
+| `E`（`zero ≐ succ zero`） | false |
+| `Z`（`add x x ≐ add x x`） | true |
+| `cargo test --lib` | 1279 passed / 1 failed（失败项为既有，与本改动无关） |
+| `cargo test --lib L07_sum_type` | 74 passed |
+| `cargo test --features l07-twin --lib L07_sum_type` | 75 passed |
+| `cargo test --features l07-twin --test l07_fast_parity` | 103 passed（**含一条新增的「已知分裂」钉子**，见下） |
+| `cargo test --test chain_inheritance` | 4 passed |
+
+**尚未完成（诚实清单）：**
+
+- **copy-forward 进度（2026-12-08）**：
+  - **L08 / L09 / L10 / L11 已同步**（与 L07 同源的 `Decl` 捷径；逐层实测 `[LAYER] … OK`）。
+    L08–L11 没有 `lossy_readback` 字段，回滚项按章裁剪。
+  - **L12 / L13a 未修，且已被有意回退**：它们的 def 调用走 `Val::Call`，而 `force` 对
+    `Call` 是**透明**的（展开成匿名 `Match`）⇒ 到达 `unify` 时调用身份已被抹掉。
+    实测证据：在 `unify` 入口（`force` 之前）插入同款「同名 `Call` 比实参」分支后，
+    探针在 msl 上**零命中**、判定仍 Err。既然不生效，该块已**整体回退**（不留死代码）。
+    修点必须更靠前（`eval`/创建 `Call` 处），与 L07 的 `Decl` 情形不同。
+    `tests/l07_mul_succ_left_repro.rs` 的 `verdict_gap_after_l07_fix` 现在钉住
+    「L07–L11 + L13 OK，L12 仍 Err」。
 
 **L13 的同一路径观察到的数字要小心解读**（同款探针实测）：
 
