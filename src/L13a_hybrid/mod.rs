@@ -1563,8 +1563,16 @@ impl Infer {
                 }
                 match (lit(&args[0]), lit(&args[1])) {
                     (Some(a), Some(b)) => {
-                        let s = if a == b { "true" } else { "false" };
-                        Some(Val::LiteralIntro(empty_span(s.to_string())))
+                        // **返回 Boolean 构造子值**（2026-12-09，与 L13 对齐）：prelude 的
+                        // `match str_eq(..) { case true => … }` 需要一个 Boolean 和类型值；
+                        // 早先返回 `LiteralIntro("true")`（String 字面量）且注册类型
+                        // 也是 String，于是 hdl 里成片的 `match 的对象必须是和类型`。
+                        // bool.typort 装载前（无 prelude 的旧路径）退回字面量，与旧
+                        // String 类型一致。
+                        let name = if a == b { "true" } else { "false" };
+                        Some(decl.get(name).map(|e| e.val.clone()).unwrap_or_else(|| {
+                            Val::LiteralIntro(empty_span(name.to_string()))
+                        }))
                     }
                     _ => None,
                 }
@@ -1608,11 +1616,22 @@ impl Infer {
                     return None;
                 }
                 match lit(&args[0]) {
-                    // 登记名给登记**类型**（类型即值）；未登记名返回以其自身
-                    // 名字的卡住 Decl——动态类型的逃逸舱口（L06 同款），后续
-                    // unify 里按宽松臂处理
+                    // **类型声明给类型本身**（2026-12-09）：enum 的登记 ty 是 U(0)
+                    // （「值作为类型项」的 type-of），而 HDL 的动态全局族
+                    // （create_global / get_global / change_mutable）要的是「当作类型
+                    // 用的那个值」——即 enum / 类型别名的 val（Val::Sum 等）。L13 直接
+                    // eval(Tm::Decl) 取 val；L13a 早先统一取 ty，于是
+                    // create_global("WhenStack", whenStackEmpty) 的形参类型算成 U(0)、
+                    // 实参是 WhenStack 值 ⇒ can't unify Type 0 == WhenStack（hdl-core
+                    // 的 when* 整簇失败）。
+                    // 但不能无条件取 val：值全局（def 的函数值当类型）会重演 L06 的
+                    // v_app panic（见 v_applicable 注释）。故只在 val 是类型形态时用它，
+                    // 其余仍走 ty——L07 的加固保留。未登记名保持卡住 Decl 逃逸舱口。
                     Some(a) => Some(match decl.get(a.as_str()) {
-                        Some(e) => e.ty.clone(),
+                        Some(e) => match &e.val {
+                            v @ (Val::Sum(..) | Val::U(_) | Val::LiteralType) => v.clone(),
+                            _ => e.ty.clone(),
+                        },
                         None => Val::Decl(SmolStr::new(a), List::new()),
                     }),
                     None => None,
@@ -1759,7 +1778,83 @@ impl Infer {
                     None => None,
                 }
             }
+            // ── prelude 装载后的 Nat 显示/宽度 prim（2026-12-09）──────────────
+            // L13 的 register_nat_builtins 在 nat.typort 之后注册 nat_to_dec /
+            // width_range / nat_is_ground（+ 字大小算术 primop）。L13a 一直**没有**
+            // 这一步：show.typort、hdl-core 的 verilogLiteral、hdl-verilog 等全部
+            // name not in scope: nat_to_dec 级联。这里只补缺失符号；算术 primop 不
+            // 移植（递归 def 语义等价，替换属性能议题）。
+            // L13a 的 Nat 是一元 succ 链（无 Val::Nat），故走链计数；链尾卡住时保持
+            // L13 count_nat_forced 的旧口径（nat_to_dec/width_range 记 0）。
+            "nat_to_dec" => {
+                if args.is_empty() {
+                    return None;
+                }
+                let n = self.nat_chain_count(decl, args[0].clone());
+                Some(Val::LiteralIntro(empty_span(n.to_string())))
+            }
+            "width_range" => {
+                if args.is_empty() {
+                    return None;
+                }
+                let w = self.nat_chain_count(decl, args[0].clone());
+                let s = if w <= 1 { String::new() } else { format!("[{}:0] ", w - 1) };
+                Some(Val::LiteralIntro(empty_span(s)))
+            }
+            "nat_is_ground" => {
+                if args.is_empty() {
+                    return None;
+                }
+                let ground = self.nat_is_ground_chain(decl, args[0].clone());
+                decl.get(if ground { "true" } else { "false" })
+                    .map(|e| e.val.clone())
+            }
             _ => None,
+        }
+    }
+
+    /// 一元 Nat 链的计数值：zero → 0，succ → 1 + 尾；链尾不是 Nat 形状时返回 0
+    /// （与 L13 count_nat_forced 的旧口径一致：卡住尾巴按 0 处理）。
+    fn nat_chain_count(&self, decl: &Decls, mut v: Val) -> u64 {
+        let mut count = 0u64;
+        loop {
+            v = self.force(decl, v);
+            match &v {
+                Val::SumCase { case_name, datas, .. } => {
+                    if case_name.data == "zero" {
+                        return count;
+                    }
+                    if case_name.data == "succ" {
+                        match datas.first() {
+                            Some(entry) => {
+                                count = count.saturating_add(1);
+                                v = (*entry.1).clone();
+                            }
+                            None => return 0,
+                        }
+                    } else {
+                        return 0;
+                    }
+                }
+                _ => return 0,
+            }
+        }
+    }
+
+    /// Nat 值是否 ground（全构造子链到 zero）：卡住尾巴（Rigid/Flex/Match…）为 false。
+    fn nat_is_ground_chain(&self, decl: &Decls, mut v: Val) -> bool {
+        loop {
+            v = self.force(decl, v);
+            match &v {
+                Val::SumCase { case_name, .. } if case_name.data == "zero" => return true,
+                Val::SumCase { case_name, datas, .. } if case_name.data == "succ" => {
+                    match datas.first() {
+                        Some(entry) => v = (*entry.1).clone(),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -2529,15 +2624,33 @@ fn parse_and_drop_gate(
         .map(|(kind, detail)| format!("semantic loss in bridge ({kind}): {detail}"));
     parse_reason.or(drop_reason).or(semantic_reason).map(Error::new)
 }
-/// 解析（L13 parser + derive 展开）并桥接到 L12 AST。
-fn parse_bridged(
+/// 宏表（L13 parser 的全局宏表类型）：prelude 装载时跨文件累积。
+pub(crate) type MacroMap = std::collections::HashMap<String, Vec<parser::macros::MacroRule>>;
+
+/// 解析（L13 parser + derive 展开）并桥接到 L12 AST，**带宏表进出**。
+///
+/// L13 的装载器把每个文件 `parser_with_macros` 返回的 exports 累积进
+/// `global_macros` 再喂给下一个文件；L13a 此前一律传空表并丢弃 exports，
+/// 于是前文件定义的宏对后文件不可见（hdl-macros 之后的 HDL 文件成片
+/// `name not in scope`）。用户文件仍走空表单文件语义（`parse_bridged`）。
+fn parse_bridged_with(
     input: &str,
     path_id: u32,
-) -> Result<(Vec<ast::Decl>, Vec<parser::IError>, bridge::BridgeReport, usize, usize), Error> {
+    macros: &MacroMap,
+) -> Result<
+    (
+        Vec<ast::Decl>,
+        Vec<parser::IError>,
+        bridge::BridgeReport,
+        usize,
+        usize,
+        MacroMap,
+    ),
+    Error,
+> {
     let pre = preprocess(input);
-    let (decls, mut errs, _exports, _expansions) =
-        parser::parser_with_macros(&pre, path_id, &Default::default())
-            .ok_or_else(|| Error::new("parse error"))?;
+    let (decls, mut errs, exports, _expansions) = parser::parser_with_macros(&pre, path_id, macros)
+        .ok_or_else(|| Error::new("parse error"))?;
     let (decls, derive_errs) = parser::expand_derives(decls);
     errs.extend(derive_errs);
     let n_parsed = decls.len();
@@ -2547,7 +2660,18 @@ fn parse_bridged(
         .flat_map(|d| report.decl_multi(d))
         .collect();
     let n_bridged = out.len();
-    Ok((out, errs, report, n_parsed, n_bridged))
+    Ok((out, errs, report, n_parsed, n_bridged, exports))
+}
+
+/// 单文件解析入口（空宏表）：用户文件不跨文件累积宏。
+fn parse_bridged(
+    input: &str,
+    path_id: u32,
+) -> Result<(Vec<ast::Decl>, Vec<parser::IError>, bridge::BridgeReport, usize, usize), Error> {
+    parse_bridged_with(input, path_id, &MacroMap::default())
+        .map(|(decls, errs, report, n_parsed, n_bridged, _exports)| {
+            (decls, errs, report, n_parsed, n_bridged)
+        })
 }
 
 /// L13a 的检查入口（bin / 矩阵用）：返回完整归因账，而非只给 `Result`。
@@ -2760,6 +2884,9 @@ fn elab_decls(
 pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Vec<DeclDiag>), String> {
     let mut cxt = Cxt::new(infer);
     let mut diags: Vec<DeclDiag> = Vec::new();
+    // 跨文件宏累积（与 L13 装载器一致）：每个文件的 exports 喂给下一个文件。
+    let mut macros: MacroMap = MacroMap::default();
+    let mut file_id = 0u32;
     let sections: Vec<(&str, &[(&str, &str)])> = if include_hdl {
         vec![
             ("core", crate::L13_namespace::PRELUDE_CORE),
@@ -2771,9 +2898,11 @@ pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Ve
     };
     for (_sec, files) in sections {
         for (name, src) in files {
-            let parsed = parse_bridged(src, 0)
+            let parsed = parse_bridged_with(src, file_id, &macros)
                 .map_err(|e| format!("{name}: parse failed: {}", e.0))?;
-            let (decls, parse_errors, bridge, _, _) = parsed;
+            file_id += 1;
+            let (decls, parse_errors, bridge, _, _, exports) = parsed;
+            macros.extend(exports);
             if let Some(e) = parse_errors.first() {
                 return Err(format!("{name}: parse error: {} @{}", e.msg.data, e.msg.start_offset));
             }
@@ -2782,6 +2911,14 @@ pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Ve
             }
             let (nc, _first, mut file_diags) = elab_decls(infer, cxt.clone(), decls, name);
             cxt = nc;
+            // nat.typort 之后注册 L13 的 nat builtin 钩子（nat_to_dec 等）。
+            if *name == "nat" {
+                cxt = cxt.register_prelude_prims(infer);
+            }
+            // bool.typort 之后把 str_eq 的返回类型改成 Boolean（prelude 的 match 需要）。
+            if *name == "bool" {
+                cxt = cxt.register_boolean_str_eq(infer);
+            }
             // 逐 decl 失败全部记入诊断向量（prelude_cxt_diag 的消费方：消融/验收）；
             // 但**继续装载后续文件**（与 L13 权威流程一致：prelude 的失败不阻断装载，
             // 只是让依赖它的 decl 报缺失）。

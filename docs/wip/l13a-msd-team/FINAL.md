@@ -224,7 +224,29 @@ let $m : Π(trait_params … [$this: Self] [$$: Trait] 方法参数) -> ret
 累计 38 → 35 → 31 → 18 → **0**。`tests/l13a_inherent_impl.rs` 7 条全绿，其中
 `core_prelude_loads_without_failed_decls` 把「core 零失败」钉死。
 
-**仍余（全部在 HDL 段，747 条）**：
+### 9.3 第四部分（已落地）：装载器钩子 + 三处语义对齐 —— HDL 段 747 → 162
+
+| 修复 | 内容 | 失败数 |
+|---|---|---|
+| `nat_to_dec` / `width_range` / `nat_is_ground` | L13 `register_nat_builtins` 的 L13a 对应物（nat 之后注册；走一元链计数） | 747 → **682**（`show` 35→1，`hdl-verilog` 76→66） |
+| 跨文件宏累积 | `parse_bridged_with` 把每个文件的 exports 喂给下一个（此前永远空表、丢弃 exports） | 682 → 682（本仓 HDL 无跨文件宏用例；为对齐 L13 装载语义保留） |
+| `string_to_global_type` | 对类型声明返回其 `val`（enum 即类型本身）；其余仍走 `ty`（保留 L07 对函数值的加固） | 682 → **654**（`hdl-core` 28→13：`WhenStack`/`create_global` 簇） |
+| 无注解 `let` 绑 match | 造 fresh meta 当绑定类型、用 check 模式编译值（`let newAcc = match acc {…};`） | `hdl-core` 13→6（`wrapLevels` 级联清零） |
+| `str_eq` 返回 Boolean | prelude 把 `str_eq` 当 Boolean 值 `match`；L13a 注册类型是 String、返回字面量。改为 bool.typort 之后覆盖登记 `String→String→Boolean`，归约返回构造子值（装载前退回字面量） | 654 → **162**（`hdl-core`→0；`hdl-signals` 140→10、`hdl-verilog` 66→5、`hdl-utils` 31→8、`hdl-verilog-compat` 20→9） |
+
+新增钉：`tests/l13a_prelude_hooks.rs`（3 条快测 + 1 条 ignored 的 HDL 全量装载验证）。
+全量 `cargo test --features l13a --lib` 1321/0。
+
+**余下 162 条（HDL 段）**：
+
+- `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
+  （两侧渲染相同却不等，其后级联）。
+- `hdl-stream` 34、`hdl-signals` 10、`hdl-verilog-compat` 9、`hdl-utils` 8、`hdl-macros` 7、
+  `hdl-types` 6（`Data[[Bool]] == (<>: …) → Data[[Bool]]` + `redefine "Into"[…]` 实例名撞车）、
+  `hdl-misc-io` 4、`hdl-check` 3、`hdl-check-graph` 2、`show` 1 等。
+- **装载耗时 24s**（此前 HDL 段大量 decl 失败直接跳过；现在真正精化）。属性能债，
+  与 L13 参考版差距需单独度量。
+**仍余（§9.3 之后）**：
 
 - **装载钩子缺失**（与 L13 的 loader 对照）：`register_nat_builtins`（`nat_to_dec` /
   `width_range` / `nat_is_ground` + word-size nat prims）、`register_vconn_builtin`、

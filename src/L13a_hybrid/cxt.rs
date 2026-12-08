@@ -271,6 +271,33 @@ impl Cxt {
             .add_builtin(infer, "file_delete", str_pi(&["path"], Tm::U(0)))
     }
 
+    /// `bool.typort` 装载后把 `str_eq` 的返回类型改成 prelude 的 `Boolean` 和类型
+    /// （2026-12-09）：`Cxt::new` 里注册时 Boolean 还不存在（注册会求值类型、
+    /// 未登记名 panic），只能先用 String。prelude 的 `match str_eq(..) { case true
+    /// => … }` 需要 Boolean，故在 bool 之后覆盖登记一次。
+    pub(crate) fn register_boolean_str_eq(self, infer: &Infer) -> Self {
+        self.add_builtin(
+            infer,
+            "str_eq",
+            str_pi(&["x", "y"], Tm::Decl(SmolStr::new("Boolean"))),
+        )
+    }
+
+    /// prelude 装载后的 prim 注册（L13 register_nat_builtins 的 L13a 对应物）。
+    /// 只注册 **L13a 缺失的符号**：nat_to_dec / width_range / nat_is_ground；
+    /// 算术 primop 不移植（递归 def 语义等价，替换属性能议题）。必须在
+    /// nat.typort 装载后调用（依赖 Nat / Boolean / String 已登记）。
+    pub(crate) fn register_prelude_prims(mut self, infer: &Infer) -> Self {
+        let nat = || Tm::Decl(SmolStr::new("Nat"));
+        let string = Tm::LiteralType;
+        let boolean = Tm::Decl(SmolStr::new("Boolean"));
+        self = self
+            .add_builtin(infer, "nat_to_dec", tm_pi("n", nat(), string.clone()))
+            .add_builtin(infer, "width_range", tm_pi("w", nat(), string))
+            .add_builtin(infer, "nat_is_ground", tm_pi("w", nat(), boolean));
+        self
+    }
+
     /// 注册一个 builtin（L13 式）：类型求值后挂在 decl 条目上，归约函数
     /// `PrimFunc` 也挂在同一张表；值只是 `Val::Decl(自身名)` 的中性占位。
     /// 应用后的实参由 spine 到达 `force`，由 `prim_reduce` 直接消费；

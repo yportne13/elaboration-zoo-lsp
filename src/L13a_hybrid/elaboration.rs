@@ -107,6 +107,17 @@ impl Infer {
             // let
             (Raw::Let(x, a, t, u), a_prime) => {
                 let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole) {
+                    // 无注解 let **且值是 match**（2026-12-09）：match 只能在 check
+                    // 模式编译（分支体要有期望类型），而 let 没有注解可查——造一个
+                    // fresh meta 当绑定类型，用 check 模式编译值。hdl-core 的
+                    // `let newAcc = match acc { … };` 与 prelude 其它同形 let 靠这条。
+                    if matches!(t.as_ref(), Raw::Match(..)) {
+                        let a_ty = self.fresh_meta(decl, cxt, Val::U(0));
+                        let va = self.eval(decl, &cxt.env, &a_ty);
+                        let t_checked = self.check(cxt, *t, va.clone())?;
+                        let vt = self.eval(decl, &cxt.env, &t_checked);
+                        (a_ty, va, t_checked, vt)
+                    } else {
                     // 无类型注解的 let：直接推导 t 的类型，避免为 binder 造一个
                     // 闭合 meta。fresh_meta 的 close_ty 在 n 层嵌套 let 的 hole
                     // 链上是 O(n²)（每层都重建整条 Locals 的 Pi/Let 类型）；
@@ -119,6 +130,7 @@ impl Infer {
                     let a_checked = Tm::U(0);
                     let vt = self.eval(decl, &cxt.env, &t_checked);
                     (a_checked, ty, t_checked, vt)
+                    }
                 } else {
                     let a_checked = self.check_ty(cxt, *a)?;
                     let va = self.eval(decl, &cxt.env, &a_checked);
