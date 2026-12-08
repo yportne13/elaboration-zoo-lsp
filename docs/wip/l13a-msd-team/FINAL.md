@@ -267,7 +267,31 @@ let $m : Π(trait_params … [$this: Self] [$$: Trait] 方法参数) -> ret
   可能与本轮默认体填充暴露的边界有关）。
 - `hdl-verilog` 5、`hdl-verilog-compat` 1、`hdl-misc-io` 1、`show` 1。
 - 装载耗时 35s（更多 decl 真正通过精化；性能债）。
-**余下（§9.4 之后）**：
+### 9.5 第六部分（已落地）：实例 def 名保留 out 位 —— HDL 23 → 20
+
+同一个 Self 类型可以有只差输出参数的多个实例（`impl Into[Bool] for Nat` 与
+`impl Into[String] for Nat`）。L13a 的 `typ_name` 用**过滤后**的断言实参生成，
+于是 `show #16 Nat` 与 `hdl-types #18 Nat` 撞名（`redefine "Into"[Sum(Nat)]`），
+`hdl-types #7 Boolean` 同理。修复：名字用**未过滤**（含 out 位）的实参向量，
+断言匹配仍用过滤后的（L13 `elaboration.rs:2219` 同款）。
+
+实测：23 → **20**（`redefine "Into"…` 三条消失）。
+
+**`redefine default`（hdl-verilog-compat #8）不是本层问题**：`hdl-ops.typort:680`
+已有顶层 `def default(body: …)`，同文件再定义 `def default: CaseDefault` 必然撞名；
+L13 参考版同样会丢第二条（它的装载器继续语义让文件级判定照常通过）。记录在案，
+不改 prelude。
+
+**余下 20 条的共同根因（下一项设计级修法）**：`trait_wrap` 的**通配参数派发**。
+它给 trait 参数（Self 之外）一律填 `Flex(u32::MAX)` 通配，而不是从接收者类型
+（`Sum` 的 params）经选中实例反推出具体值。于是方法签名里提到该参数的绑定器类型
+仍是未解 meta：`this.vals.map(x => x.zz_expr)` 里 `x : ?T`，投影 `x.zz_expr` 直接报
+`cannot project field`（hdl-utils 8 条），`Option/List` 那两条长类型不匹配也是同族。
+L13 没有这个问题：它把 inherent/impl 方法注册成 `Type.method` namespace def，
+`Self` 一实例化，参数随之被普通合一解出。⇒ 下一轮应改 `trait_wrap`：按候选实例把
+接收者类型与实例断言第 1 实参 `val_match`，用解出的替换去填其余 trait 参数
+（`Synth` 需要暴露一个 `instantiate` 入口）。
+**余下（§9.5 之后，20 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。

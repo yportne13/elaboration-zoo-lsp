@@ -752,13 +752,19 @@ impl Infer {
                     .get(effective_trait_name.data.as_str())
                     .cloned()
                     .ok_or_else(|| Error::new(format!("trait `{}` not declared", trait_name.data)))?;
+                // **实例 def 名保留 out 位**（2026-12-09，L13 同款）：同一个 Self 类型
+                // 可以有只差输出参数的多个实例（`impl Into[Bool] for Nat` 与
+                // `impl Into[String] for Nat`），过滤后名字会撞车（`redefine
+                // "Into"[Sum(Nat)]`，show/hdl-types 各中一枪）。断言匹配仍用过滤后的
+                // 实参（求解器按非 out 位匹配）。
+                let trait_param_named = trait_param.clone();
                 let trait_param = trait_param
                     .into_iter()
                     .zip(out_param.iter())
                     .filter(|x| !*x.1)
                     .map(|x| x.0)
                     .collect::<Vec<_>>();
-                let typ_name = format!("{:?}{:?}", effective_trait_name.data, trait_param);
+                let typ_name = format!("{:?}{:?}", effective_trait_name.data, trait_param_named);
                 let inst = Instance {
                     assertion: Assertion {
                         name: effective_trait_name.data.to_string(),
