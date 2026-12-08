@@ -175,6 +175,40 @@ $env:L13A_FORCE_COMPOSE='on'; cargo test --features l13a --test l13a_compose_reg
 $env:L13A_FORCE_COMPOSE=$null; $env:L13A_UNIFY_COMPOSE='1'; cargo test --features l13a --test l13a_compose_regression -- --nocapture
 ```
 
+
+## 9. 2026-12-09 续：inherent impl 缺陷簇（第一部分，已落地）
+
+`mul_distrib_left` 修好后，core prelude 余下 35 个失败**全部**是 inherent impl 机制。
+本轮修掉「泛型接收者」这一类：
+
+- **根因**：`impl[T] L[T] { ... }` 脱糖成合成 trait `$trait_name$L`；TraitDecl 的参数
+  向量是 `[Self] ++ impl 参数`（`out_param` 长度 2），但实例断言只填 `[Self]`（长度 1）。
+  `trait_wrap` 构造的目标是 `[recv] ++ 通配`（长度 2），`try_resolve` 的实参个数相等
+  检查直接拒绝 ⇒ 泛型接收者上的方法**静默不可见**（`l.one` → `` `l`: has no object `one` ``）。
+- **修复**：实例断言 / 合成实例值 / 返回类型补上 impl 参数位（concrete impl 的 params
+  为空 ⇒ 行为不变）。`src/L13a_hybrid/elaboration.rs`。
+- **实测**：core prelude 失败 35 → **31**；`impl[T] L[T]`（泛型）、`impl L[Nat]`（具体）、
+  `this.sibling`、普通参数方法均 Ok。新钉 `tests/l13a_inherent_impl.rs`（4 绿 + 1 ignored）。
+
+**仍余（同一缺陷簇）**：
+
+1. 方法参数为**函数类型**（`f: T -> Nat`）时，`trait_wrap` 合成派发在实参位报
+   `can't unify Nat == (x: ?..) -> ..`（已写成 ignored 钉）。这正是 `list #2` / `vec #3`
+   本轮从「静默丢方法」变成「显式失败」的原因——比静默好，但还没修。
+2. 同一类型第二个 `impl` 块 → `redefine $trait_name$X`（9 条）+ trait 表被污染
+   （`Boolean has no field not` 等级联）。
+3. `elab_decls` 的失败回滚不含 trait 表（合成 trait / `class_instances` /
+   `trait_definition`），一个失败 decl 会毒化后续 decl。
+
+## 10. 2026-12-09 续：L13 参考版 quote 的 pending 实参（HEAD 唯一红测试已清）
+
+- `src/L13_namespace/mod.rs` 的 quote `Val::Match` 臂把 pending 按应用序 fold 成
+  `Tm::App` 链（删除 `debug_assert!(pending.is_empty())`）；测试 `tests/l13_quote_pending.rs`。
+- `cargo test --lib`：1279/1 → **1280/0**；`cargo test --features l13a --lib`：1320/1 → **1321/0**。
+- **遗留**：L13 的 `unification.rs` 的 rename 臂同样不读 pending（编译器 `unused variable:
+  pending` 警告即证），会让必然成立的 `Eq ((pick y) 1) ((pick y) 1)` 报 can't unify；
+  rename 修好后应补 `Eq ((pick y) 1) ((pick y) 2)` 必须报错的健全性钉。
+
 各队实验驱动（55 例差分矩阵 / 17 格消融 / L13 对照 / 反例搜寻 / 验收闸门）归档在
 `docs/wip/l13a-msd-team/code/`：复跑时把对应 `.rs` 放回 `tests/` 即可（它们用
 `include_str!("../src/...")` 相对路径，且部分假设基于修复前的默认值）。

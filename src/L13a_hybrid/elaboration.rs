@@ -627,6 +627,7 @@ impl Infer {
                     )?;
                     cxt = nc;
                 }
+                let base_lvl = cxt.lvl.0;
                 for (x, a, _) in params.iter() {
                     let (a_checked, _) = self.check_universe(&cxt, a.clone())?;
                     let a_eval = self.eval(cxt.decl(), &cxt.env, &a_checked);
@@ -641,7 +642,20 @@ impl Infer {
                     cxt.decl(),
                     self.eval(cxt.decl(), &cxt.env, &self_typ),
                 );
+                // 合成 trait（need_create）：TraitDecl 的参数向量是 [Self] ++ impl 参数，
+                // 实例断言必须给出同样多的实参；否则 `trait_wrap` 构造的目标
+                // （[recv] ++ 通配）与实例实参数不等，`try_resolve` 直接拒绝 ——
+                // 泛型 inherent impl（`impl[T] List[T]`）的方法因此静默不可见。
+                // （2026-12-09 修复；concrete impl 的 params 为空，行为不变。）
+                let impl_param_raws: Vec<Raw> = if need_create {
+                    params.iter().map(|(x, ..)| Raw::Var(x.clone())).collect()
+                } else {
+                    Vec::new()
+                };
                 let mut trait_param = vec![self_typ];
+                trait_param.extend(
+                    (0..impl_param_raws.len() as u32).map(|i| Val::vvar(Lvl(base_lvl + i))),
+                );
                 for a in trait_params.iter() {
                     let (a_checked, _) = self.check_universe(&cxt, a.clone())?;
                     let a_eval = self.force(
@@ -674,6 +688,7 @@ impl Infer {
                     .impl_trait_for(trait_name.data.to_string(), inst);
                 // 合成实例值：Trait.mk self traitParams... method-lambdas...
                 let mut ret = std::iter::once(name.clone())
+                    .chain(impl_param_raws.iter().cloned())
                     .chain(trait_params.iter().cloned())
                     .fold(
                         Raw::Var(trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
@@ -700,14 +715,17 @@ impl Infer {
                         );
                     }
                 }
-                let ret_type = trait_params.iter().fold(
-                    Raw::App(
-                        Box::new(Raw::Var(trait_name.clone())),
-                        Box::new(name.clone()),
-                        Either::Icit(Icit::Impl),
-                    ),
-                    |a, b| Raw::App(Box::new(a), Box::new(b.clone()), Either::Icit(Icit::Impl)),
-                );
+                let ret_type = impl_param_raws
+                    .iter()
+                    .chain(trait_params.iter())
+                    .fold(
+                        Raw::App(
+                            Box::new(Raw::Var(trait_name.clone())),
+                            Box::new(name.clone()),
+                            Either::Icit(Icit::Impl),
+                        ),
+                        |a, b| Raw::App(Box::new(a), Box::new(b.clone()), Either::Icit(Icit::Impl)),
+                    );
                 let (_, _, c) = self.infer_owned(
                     cxt,
                     Decl::Def {
@@ -834,14 +852,14 @@ impl Infer {
                 args[0] = recv_typ.clone();
             }
             self.trait_solver.clean();
-            if self
+            let synth_ok = self
                 .trait_solver
                 .synth(Assertion {
                     name: trait_name.clone(),
-                    arguments: args,
+                    arguments: args.clone(),
                 })
-                .is_some()
-            {
+                .is_some();
+            if synth_ok {
                 traits.push((
                     trait_name.clone(),
                     trait_params.clone(),
