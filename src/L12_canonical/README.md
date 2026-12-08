@@ -25,16 +25,20 @@ Val 级重写**（去掉 L10/L11 的 `Typ` 桥接）与 **`Tm::Call`/`Val::Call`
 - trait 身份仍按 decl 名在 `trait_out_param` 判形（不新增 `is_trait` 变体，
   沿用 L10/L11 重建口径）。
 
-## 2. Call 内联节点（基础设施）
+## 2. Call 内联节点（**2026-12-08 已整章移除**）
 
-- `Tm::Call(名, 显示实参, 值实参, 体)` / `Val::Call(名, 实参值, 体)`：值层透明
-  外衣——`force` 推进体、`v_app` 穿透、`quote`/`rename` 还原调用形态、`unify`
-  只比体；`pretty` 在体是卡住 match 时打印 `名(显示实参…)`，否则打印体。
-- **自动创建已停用（本链口径）**：旧 L12 的 quote 会按模式形状反查同名 def
-  把卡住 match 包成 `Tm::Call` 显示外衣，而旧 L12 孪生没有 Call。本链孪生同样
-  无 Call，自动包会造成 ref/twin 显示分叉（实测 5 个 parity/金标准用例失败），
-  故 Call 只保留节点与透明语义（供 L13 产品层使用），quote 不自动创建；
-  `lookup_function_by_cases` 辅助保留为 API。
+**现状：本章不再有 `Tm::Call` / `Val::Call`。** 历史与理由：
+
+- 2026-11-17 重建（`73d68cf2`）时引入，作为「供 L13 产品层使用」的值层透明外衣
+  （`force` 推进体、`v_app` 穿透、`quote`/`rename` 还原、`unify` 只比体）。
+- 同一次提交即写明 **「自动创建已停用」**：本章从不构造这两个节点，孪生侧也没有，
+  自动包会造成 ref/twin 显示分叉。⇒ 它们在本章**只被处理、从不被产生**，是死代码。
+- 2026-12-08 清理：整章移除（枚举变体 + 各走查臂）。清理后本章值与 L11 同构，
+  于是 L07 的「同名全局调用先比实参」捷径可直接生效——`mul_succ_left` 由 Err 转 Ok。
+  回归：`cargo test --lib L12_canonical`（89）、`--features l12-twin`
+  `l12_fast_parity`（137）、`l12_blackbox`（67 + 1 ignored）全绿。
+- L13 仍有自己的 `Val::Call(SmolStr, Spine, Rc<Val>)`（**不同表示**：Spine 而非
+  `Vec`，且**会被创建**——函数体卡在 `Match` 时包一层），不受本清理影响。
 
 ## 3. 未继承的旧 L12 增量（偏差登记）
 

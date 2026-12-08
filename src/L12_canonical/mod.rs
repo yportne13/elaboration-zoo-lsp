@@ -237,9 +237,6 @@ pub enum Tm {
     },
     /// 已编译的 match：分支体是检查过的项，运行时按模式首匹配。
     Match(Box<Tm>, Vec<(PatternDetail, Tm)>),
-    /// Call(名, 显示实参, 值实参, 体)：def 调用内联/卡住 match 的显示外衣
-    /// （值层透明穿透，名字与显示实参仅供 quote/pretty 还原调用形态）。
-    Call(String, Vec<Tm>, Vec<Val>, Box<Tm>),
 }
 
 /// 编译后的模式。bind_count = 该模式在运行时消耗的 env 槽数：
@@ -445,8 +442,6 @@ pub enum Val {
     /// ——项层 splice 把实参 quote 进分支体时，实参的自由变量会引用到
     /// 错误的上下文，见 `v_app` 的 Match 臂）。
     Match(Rc<Val>, Env, Rc<Vec<(PatternDetail, Tm)>>, Vec<(Val, Icit)>),
-    /// Call(名, 实参值, 体)：内联调用的值层外衣（force/v_app/quote 透明）。
-    Call(String, Vec<Val>, Rc<Val>),
     /// 显式替换下的值（模式精化，dpm-nbe `VSub`）：特化解不改写既有值，
     /// 只把解包在外面；`force` 在读点把 σ 推进值的结构（`frcs`，对齐
     /// dpm-nbe 的 `frcS`）。不变式：`force` 的返回值顶层不会是 VSub。
@@ -540,9 +535,6 @@ impl Subst {
                         || env_slots(env, sub)
                         || pending.iter().any(|(u, _)| mentions_level(u, sub))
                 }
-                Val::Call(_, args, body) => {
-                    args.iter().any(|v| mentions_level(v, sub)) || mentions_level(body, sub)
-                }
                 // 已被包裹的值保守视为引用（内层结构不再探查）
                 Val::VSub(..) => true,
                 Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => false,
@@ -611,10 +603,6 @@ impl Subst {
                     go(s, sub, target, budget)
                         || env.iter().any(|v| go(v, sub, target, budget))
                         || pending.iter().any(|(u, _)| go(u, sub, target, budget))
-                }
-                Val::Call(_, args, body) => {
-                    args.iter().any(|v| go(v, sub, target, budget))
-                        || go(body, sub, target, budget)
                 }
                 // 内层 σ 优先：本值在 s2 之下，target 若被 s2 解出也要跟随
                 // （已知限制：外层 σ 的后续解在此处不可见——见 review R2，
@@ -689,7 +677,6 @@ pub(crate) fn v_applicable(v: &Val) -> bool {
             | Val::Obj(..)
             | Val::Prim(..)
             | Val::Match(..)
-            | Val::Call(..)
             | Val::VSub(..)
     )
 }
@@ -1208,10 +1195,6 @@ impl Infer {
             // "force(Rigid) 查表展开烧 1"的燃烧剖面；包裹/组合的机械开销
             // 免费。fuel 耗尽的降级点也在 lookup 命中处（返回裸 rigid）。
             Val::VSub(v, sub) => self.frcs(decl, &sub, (*v).clone()),
-            // Call 外衣：force 推进体后原样重包（显示信息保留）。
-            Val::Call(name, args, body) => {
-                Val::Call(name, args, Rc::new(self.force(decl, (*body).clone())))
-            }
             // 卡住的 match：scrutinee 是在 match 创建之后才被特化/解出时，
             // 这里重新尝试选分支。没有这一步，精化无法传播进"卡住 match
             // 里面"（期望类型 `Eq (add a zero) a` 的 `add a zero` 就是它）。
@@ -1301,10 +1284,6 @@ impl Infer {
             return self.force(decl, v);
         }
         match v {
-            // Call 外衣：σ 只推进体（显示实参是来源项，不含 σ 语义）。
-            Val::Call(name, args, body) => {
-                Val::Call(name, args, Rc::new(self.frcs(decl, sub, (*body).clone())))
-            }
             // 内层先应用、外层后应用：组合后一次推进（frcS (subst sb sb') v）
             Val::VSub(v2, sub2) => {
                 let composed = Subst::compose(sub, &sub2);
@@ -1694,7 +1673,6 @@ impl Infer {
                 pending.push((u, i));
                 Val::Match(val, env, cases, pending)
             }
-            Val::Call(_, _, body) => self.v_app(decl, (*body).clone(), u, i),
             x => panic!("impossible apply\n  {x:?}\nto\n  {u:?}"),
         }
     }
@@ -1819,10 +1797,6 @@ impl Infer {
                     case_name: vspan(case_name.clone()),
                     datas: Rc::new(datas),
                 }
-            }
-            Tm::Call(name, _, val_args, body) => {
-                let body_v = self.eval(decl, env, body);
-                Val::Call(name.clone(), val_args.clone(), Rc::new(body_v))
             }
             Tm::Match(tm, cases) => {
                 let val = self.force(decl, self.eval(decl, env, tm));
@@ -2134,15 +2108,6 @@ impl Infer {
                     })
                     .collect(),
             },
-            Val::Call(name, args, body) => {
-                let display: Vec<Tm> = args.iter().map(|a| self.quote(decl, l, a.clone())).collect();
-                Tm::Call(
-                    name.clone(),
-                    display,
-                    args.clone(),
-                    Box::new(self.quote(decl, l, (*body).clone())),
-                )
-            }
             Val::Match(val, env, cases, pending) => {
                 // 分支体在"捕获 env + fresh rigid 槽"下重新求值再 quote：
                 // 这样 quote → eval 往返是恒等的（旧实现未做往返一致，此处
@@ -2166,10 +2131,8 @@ impl Infer {
                 // 卡住期累积的实参按应用序包在 Match 外（值层应用在
                 // force/eval 的分支选中后做；quote → eval 往返由此保持）。
                 // 实参的自由层级属当前上下文，quote 在调用方的 l 下正确。
-                // 注：旧 L12 会按模式形状反查同名 def，把卡住 match 包成
-                // Tm::Call 显示外衣；本链孪生侧无 Call（旧 L12 同），自动包
-                // 会造成 ref/twin 显示分叉，故 Call 仅保留节点与透明语义
-                // （供 L13 产品层使用），quote 不自动创建。
+                // 注（2026-12-08）：`Tm::Call`/`Val::Call` 已整章移除（本章从不构造
+                // 它们，是 L13 的显示外衣；留着只是死代码）。见 README §3。
                 let m = Tm::Match(Box::new(self.quote(decl, l, (*val).clone())), tm_cases);
                 pending.into_iter().fold(m, |acc, (u, i)| {
                     Tm::App(Box::new(acc), Box::new(self.quote(decl, l, u)), i)
@@ -2283,10 +2246,6 @@ fn val_mentions_lvl(v: &Val, x: Lvl) -> bool {
             }
             Val::Flex(_, sp) | Val::Decl(_, sp) | Val::Prim(_, sp) => {
                 stack.extend(sp.iter().map(|(v, _)| v));
-            }
-            Val::Call(_, args, body) => {
-                stack.push(body);
-                stack.extend(args.iter());
             }
             Val::Obj(o, _, sp) => {
                 stack.push(o);
@@ -2637,10 +2596,6 @@ fn tm_size_ref(t: &Tm) -> u64 {
         match x {
             Tm::Var(_) | Tm::U(_) | Tm::Meta(_) | Tm::LiteralType | Tm::LiteralIntro(_)
             | Tm::Decl(_) | Tm::Prim(_) => {}
-            Tm::Call(_, args, _, body) => {
-                stack.push(body);
-                stack.extend(args.iter());
-            }
             Tm::Obj(h, _) => stack.push(h),
             Tm::Lam(_, _, b) => stack.push(b),
             Tm::App(f, a, _) => {
@@ -2851,12 +2806,6 @@ fn shift_tm(t: Tm, amount: u32, depth: u32) -> Tm {
                     (p, shift_tm(b, amount, d))
                 })
                 .collect(),
-        ),
-        Tm::Call(name, args, vals, body) => Tm::Call(
-            name,
-            args.into_iter().map(|a| shift_tm(a, amount, depth)).collect(),
-            vals,
-            Box::new(shift_tm(*body, amount, depth)),
         ),
     }
 }

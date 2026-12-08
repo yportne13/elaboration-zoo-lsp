@@ -244,17 +244,15 @@ fn verdict_gap_after_l07_fix() {
             Err(e) => println!("[LAYER] {layer:4} ERR {}", e.chars().take(120).collect::<String>()),
         }
     }
-    // 2026-12-08：L07 修复 + L08–L11 已 copy-forward（Decl 捷径同源）。L12 仍待修。
-    for layer in ["L07", "L08", "L09", "L10", "L11", "L13"] {
+    // 2026-12-08：L07 修复 + L08–L11 copy-forward + L12 表示清理，全部层接受。
+    // L12 的 `Val::Call`/`Tm::Call` 是 L13 的显示外衣，本章**从不构造**它们
+    // （提交 73d68cf2 明写「自动创建停用」）⇒ 整章移除后与 L11 同构，捷径随即生效。
+    for layer in ["L07", "L08", "L09", "L10", "L11", "L12", "L13"] {
         assert!(
             run_layer(layer, &src).is_ok(),
-            "{layer} 应接受 A（L07 于 2026-12-08 修复，L08–L11 已同步）"
+            "{layer} 应接受 A（2026-12-08：L07 修复 + L08–L12 同步）"
         );
     }
-    assert!(
-        run_layer("L12", &src).is_err(),
-        "L12 尚未修（其 def 调用走 Val::Call 且被 force 透明展开），修好后请更新本测试"
-    );
 }
 
 /// 归因分离：把 nat_add/nat_mul 全部改名后，L13 仍然接受 ⇒ 它的通过来自

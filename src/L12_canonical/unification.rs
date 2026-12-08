@@ -635,14 +635,6 @@ impl Infer {
             Val::LiteralType => Ok(Tm::LiteralType),
             Val::LiteralIntro(x) => Ok(Tm::LiteralIntro(x.clone())),
             Val::Prim(name, sp) => self.rename_sp(decl, pren, Tm::Prim(name), &sp),
-            Val::Call(name, args, body) => {
-                let args = args
-                    .iter()
-                    .map(|a| self.rename(decl, pren, a.clone()))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let body = self.rename(decl, pren, (*body).clone())?;
-                Ok(Tm::Call(name.clone(), args, vec![], Box::new(body)))
-            }
             Val::Match(val, env, cases, pending) => {
                 // 分支体是裸 Tm：先在"捕获 env + fresh rigid 槽"下重新求值
                 // （简化 decl 表防重展开），再在 lift 过的 renaming 下 rename
@@ -1019,6 +1011,42 @@ impl Infer {
                 pretty_tm(0, cxt.names(), &self.quote(decl, l, u.clone()))
             );
         }
+        // ── 同名全局调用的结构判等（2026-12-08，与 L07 同源，见 docs §6.1h）─────
+        // **充分条件**：诸位实参逐对相等 ⇒ `f a₁…aₙ ≐ f b₁…bₙ`（同余律）。
+        // 这是单向的：反向（调用相等 ⇒ 实参相等）**不成立**（`fst`、常量函数都忽略
+        // 实参）。下面的失败分支正是不使用反向的保证：实参对不上就走原路径。
+        //
+        // 在 force **之前**做，是因为 `force` 会把 `Decl` 展开成**匿名**的 `Match`：
+        // 调用身份（名字 + 实参）随之丢失，于是两个语义相同的调用只能被当成两棵
+        // 卡住 case 树逐层重展开，直到预算耗尽（L07 实测：第 30 层起同一对值原样
+        // 重现 19 次）。保留身份后，递归调用面对自身实参只是一次**结构下递**，终止。
+        //
+        // **只在 spec 为 None 时启用**：模式特化（spec = Some）的方程是**求解**场合，
+        // 其失败要按三档诊断（Absurd/Undecided/Fuel）分流。在那种场合走这条捷径 =
+        // 绕过求解器直接接受，会把「判不出」当成「相等」（泄漏用例 D1，见 §6.1e）。
+        if spec.is_none() {
+            if let (Val::Decl(a, spa), Val::Decl(b, spb)) = (&t, &u) {
+                if a == b {
+                    // 试探的**全部**可变状态先记账，失败时原样恢复——
+                    // 目标：失败的尝试对后续 fallback **零影响**。
+                    let snap = self.meta_snapshot();
+                    let fuel0 = self.unify_fuel.get();
+                    let budget0 = self.match_cmp_budget.get();
+                    let sp1 = spa.clone();
+                    let sp2 = spb.clone();
+                    let ok = self.unify_sp(decl, l, cxt, &sp1, &sp2, None).is_ok();
+                    if ok {
+                        return Ok(());
+                    }
+                    self.meta_restore(snap);
+                    self.unify_fuel.set(fuel0);
+                    self.match_cmp_budget.set(budget0);
+                    // 唯一**不**恢复的是 `unify_kind`：失败尝试记下的 `Undecided`
+                    // 必须留下，否则默认值 `Absurd` 会把「判不出」降格成
+                    // 「分支不可达」，整个 match 被空真接受。
+                }
+            }
+        }
         let mut t = self.force(decl, t);
         let mut u = self.force(decl, u);
         // 特化模式：方程两侧置于**当前已积累的解**之下再解释（dpm-nbe
@@ -1351,13 +1379,6 @@ impl Infer {
                     self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut())?;
                 }
                 Ok(())
-            }
-            // Call 透明穿透：先比体（显示外衣不参与判定）。
-            (Val::Call(_, _, t_body), u) => {
-                self.unify(decl, l, cxt, (**t_body).clone(), u.clone(), spec.as_deref_mut())
-            }
-            (t, Val::Call(_, _, u_body)) => {
-                self.unify(decl, l, cxt, t.clone(), (**u_body).clone(), spec.as_deref_mut())
             }
             // 卡住的 match vs 其它：能归约的已在入口 force 消掉（force 会在
             // scrutinee 上重试选分支），这里只接受严格 eta——每个分支都是
