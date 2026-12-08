@@ -604,6 +604,25 @@ impl Infer {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
                 // 为参数的 def（构造 trait 的单构造子 enum 值）。
                 let mut cxt = cxt;
+                // **同名合成 trait 去重**（2026-12-09）：同一个类型可以有多个
+                // 'impl T { ... }' 块（bool.typort 有两块、list.typort 有三块），
+                // 每块都脱糖成同一个合成 trait 名（'$trait_name$' + 类型拼写），
+                // 第二块建 TraitDecl 时报 redefine，且**先写 trait 表再建 enum**，
+                // 失败后把第一块的方法表覆盖掉（Boolean has no field not 的来源）。
+                // 这里按块序加 '#n' 后缀，让每块得到独立合成 trait；方法分派仍由
+                // trait_wrap 按方法名扫表，不依赖唯一名。!need_create 不动。
+                let effective_trait_name = if need_create {
+                    let base = trait_name.data.to_string();
+                    let mut name = base.clone();
+                    let mut n = 1u32;
+                    while cxt.decl_get(&name).is_some() || self.trait_definition.contains_key(&name) {
+                        n += 1;
+                        name = format!("{base}#{n}");
+                    }
+                    trait_name.clone().map(|_| SmolStr::new(&name))
+                } else {
+                    trait_name.clone()
+                };
                 if need_create {
                     let new_methods = methods
                         .iter()
@@ -620,7 +639,7 @@ impl Infer {
                     let (_, _, nc) = self.infer_owned(
                         cxt,
                         Decl::TraitDecl {
-                            name: trait_name.clone(),
+                            name: effective_trait_name.clone(),
                             params: params.clone(),
                             methods: new_methods,
                         },
@@ -666,7 +685,7 @@ impl Infer {
                 }
                 let out_param = self
                     .trait_out_param
-                    .get(trait_name.data.as_str())
+                    .get(effective_trait_name.data.as_str())
                     .cloned()
                     .ok_or_else(|| Error::new(format!("trait `{}` not declared", trait_name.data)))?;
                 let trait_param = trait_param
@@ -675,23 +694,23 @@ impl Infer {
                     .filter(|x| !*x.1)
                     .map(|x| x.0)
                     .collect::<Vec<_>>();
-                let typ_name = format!("{:?}{:?}", trait_name.data, trait_param);
+                let typ_name = format!("{:?}{:?}", effective_trait_name.data, trait_param);
                 let inst = Instance {
                     assertion: Assertion {
-                        name: trait_name.data.to_string(),
+                        name: effective_trait_name.data.to_string(),
                         arguments: trait_param,
                     },
                     dependencies: List::new(),
-                    lvl: trait_name.clone().map(|_| SmolStr::new(&typ_name)),
+                    lvl: effective_trait_name.clone().map(|_| SmolStr::new(&typ_name)),
                 };
                 self.trait_solver
-                    .impl_trait_for(trait_name.data.to_string(), inst);
+                    .impl_trait_for(effective_trait_name.data.to_string(), inst);
                 // 合成实例值：Trait.mk self traitParams... method-lambdas...
                 let mut ret = std::iter::once(name.clone())
                     .chain(impl_param_raws.iter().cloned())
                     .chain(trait_params.iter().cloned())
                     .fold(
-                        Raw::Var(trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
+                        Raw::Var(effective_trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
                         |ret, x| Raw::App(Box::new(ret), Box::new(x), Either::Icit(Icit::Impl)),
                     );
                 for decl in methods.iter() {
@@ -720,7 +739,7 @@ impl Infer {
                     .chain(trait_params.iter())
                     .fold(
                         Raw::App(
-                            Box::new(Raw::Var(trait_name.clone())),
+                            Box::new(Raw::Var(effective_trait_name.clone())),
                             Box::new(name.clone()),
                             Either::Icit(Icit::Impl),
                         ),
@@ -729,7 +748,7 @@ impl Infer {
                 let (_, _, c) = self.infer_owned(
                     cxt,
                     Decl::Def {
-                        name: trait_name.clone().map(|_| SmolStr::new(&typ_name)),
+                        name: effective_trait_name.clone().map(|_| SmolStr::new(&typ_name)),
                         params: params.clone(),
                         ret_type,
                         body: ret,

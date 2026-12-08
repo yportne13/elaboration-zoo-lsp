@@ -187,17 +187,33 @@ $env:L13A_FORCE_COMPOSE=$null; $env:L13A_UNIFY_COMPOSE='1'; cargo test --feature
   检查直接拒绝 ⇒ 泛型接收者上的方法**静默不可见**（`l.one` → `` `l`: has no object `one` ``）。
 - **修复**：实例断言 / 合成实例值 / 返回类型补上 impl 参数位（concrete impl 的 params
   为空 ⇒ 行为不变）。`src/L13a_hybrid/elaboration.rs`。
-- **实测**：core prelude 失败 35 → **31**；`impl[T] L[T]`（泛型）、`impl L[Nat]`（具体）、
-  `this.sibling`、普通参数方法均 Ok。新钉 `tests/l13a_inherent_impl.rs`（4 绿 + 1 ignored）。
+- **实测（含 §9.1 去重后）**：core prelude 失败 35 → **18**；`impl[T] L[T]`（泛型）、
+  `impl L[Nat]`（具体）、`this.sibling`、带参数方法、同型两块 impl 均 Ok。
+  新钉 `tests/l13a_inherent_impl.rs`（5 条全绿）。
 
-**仍余（同一缺陷簇）**：
+### 9.1 第二部分（已落地）：同名合成 trait 去重
 
-1. 方法参数为**函数类型**（`f: T -> Nat`）时，`trait_wrap` 合成派发在实参位报
-   `can't unify Nat == (x: ?..) -> ..`（已写成 ignored 钉）。这正是 `list #2` / `vec #3`
-   本轮从「静默丢方法」变成「显式失败」的原因——比静默好，但还没修。
-2. 同一类型第二个 `impl` 块 → `redefine $trait_name$X`（9 条）+ trait 表被污染
-   （`Boolean has no field not` 等级联）。
-3. `elab_decls` 的失败回滚不含 trait 表（合成 trait / `class_instances` /
+同一类型可以有多个 `impl T { ... }` 块（`bool.typort` 两块、`list.typort` 三块），
+每块脱糖成同一个合成 trait 名 → 第二块建 TraitDecl 报 `redefine`，且 TraitDecl 是
+**先写 trait 表、后建 enum**，失败后把第一块的方法表覆盖掉（`Boolean has no field not`
+的来源）。修复：按块序加 `#n` 后缀（`cxt.decl_get` / `trait_definition` 撞名时递增），
+`trait_wrap` 仍按方法名扫表，不依赖唯一名。
+
+**实测**：core prelude 失败 31 → **18**（`redefine` 类 9 条 + 其级联全部消失）；
+`tests/l13a_inherent_impl.rs` 5 条全绿（含两块同名 impl 同时可见）。
+
+**注**：先前把「方法参数是函数类型」当成缺陷是**探针语法错误**——本语言的 lambda
+写作 `x => x`（没有 `fun` 关键字），改对后 `l.m2 (x => x)` 正常。
+
+**仍余（18 条，全部在 list/vec/bool 的合成派发链上）**：
+
+1. `list #2` / `vec #3`：合成 trait 的方法体里对**同块兄弟方法**的派发失败
+   （`xs.reverse.append` / `x.snoc` → `has no object append`）——实例在方法体之前
+   注册，但「先取兄弟方法、再用其结果继续 `.m`」这条派发链不成立。这两条又级联出
+   `name not in scope: $trait_name$(List [T])`（`solve_trait` 引用的实例 def 没建成）× 12 条。
+2. `bool #23 not_not_neg`：`Not` trait 的 `$$.!` 投影（`has no object !`）。
+3. `list #20`：`cannot project field fst`（Product 族，另一独立问题）。
+4. `elab_decls` 的失败回滚仍不含 trait 表（合成 trait / `class_instances` /
    `trait_definition`），一个失败 decl 会毒化后续 decl。
 
 ## 10. 2026-12-09 续：L13 参考版 quote 的 pending 实参（HEAD 唯一红测试已清）
