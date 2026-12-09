@@ -477,6 +477,23 @@ out 位 `O`）在很多位置**必须**靠兜底/首个实例先解出来（`?22
 （`trait_wrap` 目前不知道期望类型，`$$` 的断言实参是通配/未解 meta）。下一轮从这里入手，
 并保留 `out_param_candidate` + `full_arguments` 作为「按 out 值筛实例」的原语（本次实现
 已验证它们在根目标上工作，`kept=1/3`）。
+#### 9.9 续 2：第三次实验 —— 把 out 位钉进合成项断言（半成，已回退）
+
+按「在 `check` 定向派发里先钉 out 元变量」的思路实现：`trait_wrap` 在合成 `$$` 的
+trait 断言时，把 out 位直接写成期望类型（`quote` → `tm_to_raw` 引回 `Raw`），
+并让 `synth` 按 out 值过滤实例（`synth_hinted`）；`solve_trait` 也从 trait Sum 的
+out 位取提示。
+
+**实测**（core prelude 快速探针）：`a.into : Option[Nat]` 的错误从
+`Option[[Nat]] == Q[[Nat]]` 变成 **`O == Option[[Nat]]`** —— 前进了半步：实例选择不再
+错，但合成 let 的**返回类型**仍是 `Raw::Var("O")`（trait 的 out 参数名），于是
+`$$.into $this` 的类型（钉死后是 `Option[Nat]`）与 let 的 codomain（rigid `O`）判不等。
+
+⇒ 还差最后一步：把 `ret_type`（以及 `methods_params` 里对 out 参数名的引用）按
+`exp_raw` 做**项级替换**（`Raw::Var(out_param_name)` → 期望项的 `Raw`），或者干脆在
+有期望时把 out 参数从合成 let 的参数表里去掉。两条都需要一个 `Raw` 变量替换器
+（~50 行，注意遮蔽捕获）。本轮时间用尽，代码已回退到 HEAD（prelude 仍 2 败、全量绿）；
+下次直接从这里接着做。
 **余下（§9.9 之后，2 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
