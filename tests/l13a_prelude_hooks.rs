@@ -48,7 +48,7 @@ fn nat_to_dec_is_registered() {
 }
 
 #[test]
-#[ignore = "loads the full HDL prelude (~25s); run manually to validate WhenStack/create_global"] 
+#[ignore = "loads the full HDL prelude (~7s)"] 
 fn hdl_when_context_usable() {
     let src = "def w: Option[Expr] = wrapLevels whenStackEmpty None\n";
     let e = L13a_hybrid::check_with_prelude(src, 0, true)
@@ -59,9 +59,9 @@ fn hdl_when_context_usable() {
 
 /// **全量 prelude 零失败 decl**（2026-12-09 里程碑）：core + HDL + show 装载后
 /// `prelude_cxt_diag` 不应有任何 `error.is_some()` 的 decl。
-/// 慢（~40s），默认忽略；这是装载完备度的总门禁，与 L13 参考版对齐。
+/// 曾慢（~40s，默认忽略）；2026-12-10 派发性能修复后约 7s，已改为**常开**门禁。
+/// 这是装载完备度的总门禁，与 L13 参考版对齐。
 #[test]
-#[ignore = "loads the full prelude (~40s); the load-completeness gate"]
 fn full_prelude_loads_without_failed_decls() {
     let mut infer = L13a_hybrid::Infer::new();
     let (_cxt, diags) = L13a_hybrid::prelude_cxt_diag(&mut infer, true).expect("prelude load");
@@ -85,7 +85,7 @@ fn full_prelude_loads_without_failed_decls() {
 /// 2026-12-09 以前它被 hdl-bus 里 vacuous 的 `enum SwitchKey { default }` 占名，
 /// 每次装载都报 `redefine default`。
 #[test]
-#[ignore = "loads the full HDL prelude (~40s)"]
+#[ignore = "loads the full HDL prelude (~7s)"]
 fn verilog_compat_default_label_resolves() {
     let src = "def dflt: CaseDefault = default\n";
     let e = L13a_hybrid::check_with_prelude(src, 0, true)

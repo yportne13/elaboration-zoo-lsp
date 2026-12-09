@@ -54,7 +54,45 @@ pub mod prof {
         };
     }
 
-    counters!(FORCE, EVAL, QUOTE, VAPP, UNIFY, UNIFY_SP, MATCH_RUN, DECL_FORCE);
+    counters!(FORCE, EVAL, QUOTE, VAPP, UNIFY, UNIFY_SP, MATCH_RUN, DECL_FORCE, WRAP_CALLS, MATCH_CALLS);
+
+    /// 包含式计时（2026-12-09，性能分析用）：`trait_wrap` 总耗时 / match 精化总耗时。
+    /// 嵌套调用会重复计入（父层包含子层），只用来看「某一类路径占了多少墙钟」。
+    pub static WRAP_NS: AtomicU64 = AtomicU64::new(0);
+    pub static MATCH_NS: AtomicU64 = AtomicU64::new(0);
+    /// trait_wrap 内部的子阶段（各自独占，只对**同一层**的调用计时——嵌套仍会叠加）。
+    pub static WRAP_SYNTH_NS: AtomicU64 = AtomicU64::new(0);
+    pub static WRAP_INFER_NS: AtomicU64 = AtomicU64::new(0);
+    pub static WRAP_EXP_NS: AtomicU64 = AtomicU64::new(0);
+    pub static WRAP_INST_NS: AtomicU64 = AtomicU64::new(0);
+
+    /// 全部计时器（reset/report 共用）。
+    pub const TIMERS: &[(&str, &AtomicU64)] = &[
+        ("WRAP_NS", &WRAP_NS),
+        ("MATCH_NS", &MATCH_NS),
+        ("WRAP_SYNTH_NS", &WRAP_SYNTH_NS),
+        ("WRAP_INFER_NS", &WRAP_INFER_NS),
+        ("WRAP_EXP_NS", &WRAP_EXP_NS),
+        ("WRAP_INST_NS", &WRAP_INST_NS),
+    ];
+
+    /// RAII 计时守卫；探针关闭时零成本。
+    pub struct G {
+        ns: &'static AtomicU64,
+        t: Option<std::time::Instant>,
+    }
+
+    pub fn guard(ns: &'static AtomicU64) -> G {
+        G { ns, t: if on() { Some(std::time::Instant::now()) } else { None } }
+    }
+
+    impl Drop for G {
+        fn drop(&mut self) {
+            if let Some(t) = self.t {
+                self.ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
+        }
+    }
 
     #[inline]
     pub fn bump(c: &AtomicU64) {
@@ -68,6 +106,9 @@ pub mod prof {
         for (_, c) in NAMES {
             c.store(0, Ordering::Relaxed);
         }
+        for (_, c) in TIMERS {
+            c.store(0, Ordering::Relaxed);
+        }
     }
 
     /// `k=v k=v ...` 单行报告（bench 直接打印）。
@@ -75,6 +116,10 @@ pub mod prof {
         let mut s = String::new();
         for (n, c) in NAMES {
             s.push_str(&format!("{}={} ", n.to_lowercase(), c.load(Ordering::Relaxed)));
+        }
+        for (n, c) in TIMERS {
+            // 纳秒 → 毫秒报告（只保留整数毫秒，够看量级）
+            s.push_str(&format!("{}={} ", n.to_lowercase(), c.load(Ordering::Relaxed) / 1_000_000));
         }
         s.trim_end().to_owned()
     }
@@ -2869,6 +2914,13 @@ fn elab_decls(
     for tm in decls {
         index += 1;
         let decl_name = tm.name();
+        // 性能探针（2026-12-09）：逐 decl 墙钟 + 计数器差分，只打印超阈值的 decl。
+        // `L13A_PROF_DECLS=1` 打开，阈值 `L13A_PROF_DECL_MS`（默认 50ms）。
+        let prof_decls = std::env::var_os("L13A_PROF_DECLS").is_some();
+        let decl_t0 = if prof_decls { Some(std::time::Instant::now()) } else { None };
+        if prof_decls {
+            prof::reset();
+        }
         // `infer_owned` 消费 `cxt`；失败时用快照还原（与 L13 的继续型检查同义：
         // 失败 decl 不进入环境，后续 decl 仍按**失败前**上下文精化）。
         let snapshot = cxt.clone();
@@ -2878,7 +2930,19 @@ fn elab_decls(
         // 所有用户检查失效的原因。回滚只还原本次 decl 造成的覆写/追加，O(1)。
         let meta_snap = infer.meta_snapshot();
         match infer.infer_owned(cxt, tm) {
-            Ok((_, _, nc)) => cxt = nc,
+            Ok((_, _, nc)) => {
+                cxt = nc;
+                if let Some(t0) = decl_t0 {
+                    let ms = t0.elapsed().as_millis();
+                    let thresh = std::env::var("L13A_PROF_DECL_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<u128>().ok())
+                        .unwrap_or(50);
+                    if ms >= thresh {
+                        eprintln!("[prof] decl {file} #{index} {decl_name} {ms}ms {}", prof::report());
+                    }
+                }
+            }
             Err(e) => {
                 cxt = snapshot;
                 infer.meta_restore(meta_snap);
@@ -2936,8 +3000,16 @@ pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Ve
             if let Some(d) = bridge.dropped.first() {
                 return Err(format!("{name}: unsupported declaration ({}): {}", d.kind, d.why));
             }
+            let prof_files = std::env::var_os("L13A_PROF_FILES").is_some();
+            let file_t0 = if prof_files { Some(std::time::Instant::now()) } else { None };
+            if prof_files {
+                prof::reset();
+            }
             let (nc, _first, mut file_diags) = elab_decls(infer, cxt.clone(), decls, name);
             cxt = nc;
+            if let Some(t0) = file_t0 {
+                eprintln!("[prof] file {name} {}ms {}", t0.elapsed().as_millis(), prof::report());
+            }
             // nat.typort 之后注册 L13 的 nat builtin 钩子（nat_to_dec 等）。
             if *name == "nat" {
                 cxt = cxt.register_prelude_prims(infer);

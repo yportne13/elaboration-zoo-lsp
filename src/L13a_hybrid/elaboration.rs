@@ -166,6 +166,8 @@ impl Infer {
             }
             // match：编译 + 逐分支检查
             (Raw::Match(expr, clauses), expected) => {
+                let _prof_g = super::prof::guard(&super::prof::MATCH_NS);
+                super::prof::bump(&super::prof::MATCH_CALLS);
                 let (tm, typ) = self.infer_expr(cxt, *expr)?;
                 let mut compiler = Compiler::new();
                 compiler.compile(self, typ, tm.clone(), &clauses, cxt, expected)?;
@@ -917,6 +919,8 @@ impl Infer {
         x: Box<Raw>,
         tm: Tm,
     ) -> Result<Option<(Tm, Val)>, Error> {
+        let _prof_g = super::prof::guard(&super::prof::WRAP_NS);
+        super::prof::bump(&super::prof::WRAP_CALLS);
         let recv_disp = pretty_tm(0, cxt.names(), &tm);
         let decl = cxt.decl();
         // L12 Val 级求解：接收者类型直接作为断言第 1 实参（不再经 Typ 桥）。
@@ -965,6 +969,7 @@ impl Infer {
             // 具体化后方法签名里的参数类型跟着实例化，`x => x.zz_expr` 的 x 不再
             // 是未解 meta（此前 hdl-utils 整片 cannot project field）。
             let mut instantiated: Option<Vec<Val>> = None;
+            let _inst_g = super::prof::guard(&super::prof::WRAP_INST_NS);
             if out_param.iter().all(|x| !*x) && !args.is_empty() {
                 if let Some(filled) = self
                     .trait_solver
@@ -981,6 +986,7 @@ impl Infer {
                 name: trait_name.clone(),
                 arguments: args.clone(),
             };
+            let _synth_g = super::prof::guard(&super::prof::WRAP_SYNTH_NS);
             let synth_ok = match &hint {
                 Some(exp) if out_param.iter().filter(|x| **x).count() == 1 => self
                     .trait_solver
@@ -1020,6 +1026,7 @@ impl Infer {
         // （`quote` → `tm_to_raw` 引回）。否则派发项的 out 是未解 meta，兜底实例
         // `impl[T] Into[T] for T` 会先把它解成 Self（`p.into : UInt[vw]` 实测）。
         let out_pos = out_param.iter().position(|x| *x);
+        let _exp_g = super::prof::guard(&super::prof::WRAP_EXP_NS);
         let exp_raw: Option<Raw> = hint
             .as_ref()
             .filter(|_| out_param.iter().filter(|x| **x).count() == 1)
@@ -1116,10 +1123,30 @@ impl Infer {
                         }
                     }
                 }
-                Raw::App(Box::new(call), x, Either::Icit(Icit::Expl))
+                call
             }),
         );
-        Ok(Some(self.infer_expr(cxt, decl_raw)?))
+        // **接收者在项层应用，不再重精化其 Raw**（2026-12-10 性能修复）：
+        // 接收者表达式已由调用方精化过（`tm`）。把它的 `Raw` 再塞进合成项，
+        // 会让每个投影重新精化整棵接收者子树——`+`/投影长链因此指数爆炸
+        // （实测 "a" + "b" + ... 50 项即分钟级）。这里只让合成项产生
+        // “派发 shim”，事后 insert 隐式参数并 `Tm::App` 到 `tm` 上。
+        let _infer_g = super::prof::guard(&super::prof::WRAP_INFER_NS);
+        let (shim_tm, shim_ty) = self.infer_expr(cxt, decl_raw)?;
+        // 隐式插入（Self / out 位 / $$）后，显式位就是 `$this`；接收者项直接复用。
+        let (ins_tm, ins_ty) = self.insert(cxt, Ok((shim_tm, shim_ty)))?;
+        let recv_val = self.eval(cxt.decl(), &cxt.env, &tm);
+        match self.force(cxt.decl(), ins_ty) {
+            Val::Pi(_, icit, dom, cl) => {
+                self.unify_catch(decl, cxt, recv_typ.clone(), (*dom).clone())?;
+                let ret_ty = self.closure_apply(cxt.decl(), &cl, recv_val);
+                Ok(Some((
+                    Tm::App(Box::new(ins_tm), Box::new(tm), icit),
+                    ret_ty,
+                )))
+            }
+            _ => Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data))),
+        }
     }
 
     /// `Raw` 里的**变量替换**：`Raw::Var(name)` → `rep`（不在同名绑定器下替换，

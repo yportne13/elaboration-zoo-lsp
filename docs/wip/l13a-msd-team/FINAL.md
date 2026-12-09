@@ -570,6 +570,23 @@ hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都�
    或对值做一次「无游离 meta」检查后再截）；
 3. `lookup_meta` 的越界只能算症状：把它变成誠實的内部错误（不是 panic）是兜底，
    真正的修法是 1 或 2。
+## 10 性能（2026-12-10）：prelude 装载 37.9s → 6.6s
+
+完整分析见 [`PERF.md`](PERF.md)。要点：
+
+- **根因**：`trait_wrap` 把接收者的 `Raw` 重新塞进合成项再精化一次；接收者自身又是
+  上一次派发的结果 ⇒ `+`/投影长链 **2^depth 爆炸**（修复前 200 项 `+` 链分钟级）。
+- **修复**：合成项只产生「派发 shim」（不含接收者应用），精化后经 `insert` 补齐隐式
+  参数，再把**已精化的接收者项** `Tm::App` 上去（语义与旧路径一致）。
+- **效果**（debug，0 失败不变）：全量 prelude **37.9s → 6.55s**；`+` 链 50 项
+  分钟级 → **93ms**，200 项 → **756ms**。修复前 release 35.7s（与 debug 几乎相同，
+  说明是算法而非常数因子问题）。
+- **工具**：`prof::guard` 包含式计时（`WRAP_*` / `MATCH_*`）+ `L13A_PROF_FILES` /
+  `L13A_PROF_DECLS` 逐文件/逐 decl 报告，默认全关零成本。
+- **回归钉**：`tests/l13a_dispatch_perf.rs`（300 项 `+` 链 / 200 项投影链,30s 预算）。
+- **剩余热点**（6.55s 内）：hdl-verilog 3.41s、hdl-stream 0.58s、hdl-ops 0.47s、
+  hdl-utils 0.43s、hdl-check 0.37s、show 0.33s、core 段 0.18s；`exprVL` 与
+  `exprVL_proc` 两处近重复 decl 各精化一遍（prelude 可清理项）。
 （附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
 SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）
 
