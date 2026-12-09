@@ -171,6 +171,7 @@ use syntax::{Pruning, close_ty};
 use crate::{list::List, parser_lib::Span};
 use smol_str::SmolStr;
 
+mod comb_cycles;
 mod cxt;
 mod struct_eq;
 mod elaboration;
@@ -1111,6 +1112,28 @@ impl Infer {
         self.trait_error.borrow_mut().take()
     }
 
+    /// CheckIssues 通道的追加 + 行级去重（report_check_issue / check_comb_cycles 共用）。
+    /// 模块关闭检查会被重放多次、子模块实例化会重跑构造子——行级去重让报告幂等。
+    pub(crate) fn push_check_issue(&self, code: &str, module: &str, signal: &str, message: &str) {
+        if code.is_empty() || module.is_empty() {
+            return;
+        }
+        let line = format!("{}|{}|{}|{}", code, module, signal, message);
+        let mut map = self.mutable_map.borrow_mut();
+        let existing = match map.get("CheckIssues") {
+            Some(Val::LiteralIntro(s)) => s.data.clone(),
+            _ => String::new(),
+        };
+        if !existing.split('\n').any(|l| l == line) {
+            let next = if existing.is_empty() {
+                line
+            } else {
+                format!("{}\n{}", existing, line)
+            };
+            map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+        }
+    }
+
     fn lookup_meta(&self, m: MetaVar) -> &MetaEntry {
         &self.meta[m.0 as usize]
     }
@@ -1591,23 +1614,22 @@ impl Infer {
                     return None;
                 }
                 let get = |i: usize| lit(&args[i]).unwrap_or_default();
-                let (code, module, signal, message) = (get(0), get(1), get(2), get(3));
-                if code.is_empty() || module.is_empty() {
-                    return Some(Val::U(0));
+                self.push_check_issue(&get(0), &get(1), &get(2), &get(3));
+                Some(Val::U(0))
+            }
+            // HDL 自检第二阶段（2026-12-09，与 L13 `check_comb_cycles` 同源）：
+            // 模块的组合驱动图经字符串通道送进来，纯 Rust 侧做 Tarjan SCC + 简单环
+            // 重构 + 逐环条件互斥豁免，报告写回 CheckIssues（HDL030/031）。
+            "check_comb_cycles" => {
+                if args.len() < 2 {
+                    return None;
                 }
-                let line = format!("{}|{}|{}|{}", code, module, signal, message);
-                let mut map = self.mutable_map.borrow_mut();
-                let existing = match map.get("CheckIssues") {
-                    Some(v) => lit(v).unwrap_or_default(),
-                    None => String::new(),
+                let (module, blob) = match (lit(&args[0]), lit(&args[1])) {
+                    (Some(m), Some(b)) => (m, b),
+                    _ => return Some(Val::U(0)),
                 };
-                if !existing.split('\n').any(|l| l == line) {
-                    let next = if existing.is_empty() {
-                        line
-                    } else {
-                        format!("{}\n{}", existing, line)
-                    };
-                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                for (code, m, sig, msg) in comb_cycles::comb_cycle_reports(&module, &blob) {
+                    self.push_check_issue(&code, &m, &sig, &msg);
                 }
                 Some(Val::U(0))
             }

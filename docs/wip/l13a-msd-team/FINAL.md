@@ -382,7 +382,36 @@ rigid 槽」。断了的不是脊柱本身，而是**元变量类型的闭合层
 
 另：`instantiate_for` 现在会跳过仍含通配（`MetaVar(u32::MAX)`）的实例——通配不能进
 `quote`（`quote` 会 force 它，meta 表越界 panic），已在同一提交加固。
-**余下（§9.7 之后，12 条）**：
+### 9.8 第八部分（已落地）：pruning 脊柱剪枝 + check_comb_cycles —— HDL 12 → 2
+
+**(1) invert 的非裸 rigid 脊柱项按剪枝处理**（`12 → 4`）。
+无注解 `let` 绑 match 时，构造子（`none` 等）的隐式类型参数在模式分支里创建 meta，
+其 pruning 脊柱含**模式构造子值**（`Val::SumCase`）；`invert` 只接受裸 `Rigid`，
+于是 `Opt[?m (Opt::some m)] == Opt[Nat]` 永远判不等。现在 `invert_go` 把不可逆项
+当**非线性剪枝**处理（sentinel 级别进 `nlvars` ⇒ Pruning 该位 None）；`solve_with_pren`
+保留原 Π 层数（= spine 长度），解若真依赖该槽 `rename` 仍失败 ⇒ 不会把判不出来当相等。
+
+**(2) `check_comb_cycles` 内建移植**（`4 → 2`）。`hdl-check-graph.typort` 末尾调用
+Rust 内建 `check_comb_cycles(md.name, joinEdges(...))`，L13a 的 Cxt 从未注册它，
+`checkModuleAll` / `checkModuleTreeAll` 因缺名失败。移植方式：L13 `cxt.rs` 里
+**纯 Rust** 的 `comb_cycle_reports`（解析边 → 迭代 Tarjan SCC → 简单环重构 → 逐环
+条件互斥豁免）逐字搬到 `src/L13a_hybrid/comb_cycles.rs`；`prim_reduce` 新增
+`check_comb_cycles` 臂取两个字符串实参、把报告经共享 `push_check_issue`
+（从 `report_check_issue` 臂提取）写回 CheckIssues；`Cxt::new` 注册
+`(module: String, edges: String) -> Type 0`。**不是空桩**：组合环检测真实生效。
+
+实测量级：HDL 段 12 → 4 → **2**；core 保持 0；`--features l13a --lib` 1321/0；四组回归钉全绿。
+
+**余下 2 条（都不是装载器/推理缺陷）**：
+
+- `hdl-misc-io #22 decoderValueUInt`：`val: UInt[vw] = priorityMux(...)`，函数返回
+  `PriorityMuxExpr[UInt[vw], w]`——prelude 依赖**期望类型处的 `Into` 强制**，
+  L13a 的 `check` 在「期望 ≠ 推断」时只报 unify 失败，没有「试 `Into` 实例」这条。
+  待查 L13 的同位置实现是否真有 coercion。
+- `hdl-verilog-compat #8 redefine default`：`hdl-ops:680` 已有顶层 `def default`，
+  同文件再定义 `def default: CaseDefault` 必然撞名；L13 参考版同样丢第二条。
+- 装载耗时 37s（性能债）。
+**余下（§9.8 之后，2 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。

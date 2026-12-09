@@ -210,6 +210,11 @@ impl Cxt {
                 "report_check_issue",
                 str_pi(&["code", "module", "signal", "message"], Tm::U(0)),
             )
+            .add_builtin(
+                infer,
+                "check_comb_cycles",
+                tm_pi("module", Tm::LiteralType, tm_pi("edges", Tm::LiteralType, Tm::U(0))),
+            )
             .add_builtin(infer, "string_to_global_type", str_pi(&["x"], Tm::U(0)))
             .add_builtin(
                 infer,
