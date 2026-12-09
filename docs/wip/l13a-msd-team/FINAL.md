@@ -623,6 +623,29 @@ hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都�
 `tuple_pattern_refines_parameters`）；示例 2/5 Ok；`adder_proof` 失败点推进到
 `vec_adder_correct` 的 `(false,false,false)` 分支 `calc` 步（`carry_s`/`_l` 卡住 match 归一）。
 
+### 12.2 续：构造子身份穿 σ 读（2026-12-10，`eval_aux_arm`）
+
+继续切 `vec_adder_correct` 的 `(false,false,false)` 分支（最小复现 11 decl）后挖到第 4 个缺陷：
+`frcs` 对 `Val::SumCase` 的 `typ` 槽按纪律包裹（索引参数会引用已解层级），于是 `typ` 可以
+是 `VSub(Sum, σ)`；`pattern_match::eval_aux_arm` 却裸看 `typ.as_ref()` 取构造子名单 ⇒ 取不到
+⇒ 臂「不命中」⇒ **scrutinee 已是构造子值、match 却静默卡住**（不报错、无降级标记）。
+σ 精化后的 `abit`/`bbit` 正是 `VSub(SumCase false, σ)`，`abit & bbit` 的 ι-归约死在这里。
+
+修复：读名单前把 `typ` 归一到 WHNF。名单本身 σ-不变（`frcs` 对 `Sum` 只包裹索引参数、
+共享名单 `Rc`），故不是放宽判定。钉：
+`pattern_match.rs` 内联单测 `eval_aux_reads_ctor_identity_through_wrapped_type`
+（正构造 `SumCase{typ: VSub(Sum, 非空σ)}`；去掉修复即红）。源码层写不出更小的见证——
+触发形态只能由多层嵌套 match 的元组精化间接产生。
+
+修完后该分支的失败**换了一层**：两侧规范形逐字相同（`--full` 左右 2361/407 字符逐字节一致）
+却报 `Undecided` —— 两侧卡住 match 的 `env` 因 σ 包裹层数不同而不等（槽值 force 后相同），
+结构快路径 miss；canonical readback 也 miss，因为两侧 `Val::Match` 的**存储分支体**处于不同
+的「全局函数展开态」（一侧 `pow2 _l`，另一侧已展开一层），该漂移由 `quote`（scrutinee 走
+真实表 / 分支体走简化表）→ `eval` 往返烘焙进值（「期望类型重锚」即一次这样的往返）。慢路径
+本可收敛，但每对 Match×Match 烧 1 次 `MATCH_CMP_BUDGET`(64) ⇒ 240+ 次后 Undecided；抬预算
+只是换成 unify fuel 耗尽。方向：让 quote→eval 往返幂等（scrutinee 也走简化表 + 审计所有把
+eval 结果回写成值的地方）。
+
 （附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
 SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）
 

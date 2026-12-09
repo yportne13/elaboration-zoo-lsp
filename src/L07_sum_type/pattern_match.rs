@@ -893,7 +893,14 @@ impl Compiler {
                 else {
                     return None;
                 };
-                let Val::Sum(_, _, ctor_names) = typ.as_ref() else {
+                // 构造子名单只在**归一后的类型值**上。`SumCase.typ` 可以是
+                // `VSub(Sum, σ)`（`frcs` 对 SumCase 的 typ 槽按纪律包裹——它的
+                // 索引参数会引用已解层级），此时裸看 `typ` 得不到 Sum，臂永远
+                // 不命中、match 静默卡住。名单本身 σ-不变（同 `Val::Sum` 的
+                // `cases` 槽），归一只是穿过包裹看到它，不放宽任何判定。
+                // （与 L13a 同一处回传；L13 arena 孪生按 index 派发，无此形态。）
+                let typ = infer.force(decl, (**typ).clone());
+                let Val::Sum(_, _, ctor_names) = &typ else {
                     return None;
                 };
                 let in_type = ctor_names.iter().any(|c| c.data == name.data);

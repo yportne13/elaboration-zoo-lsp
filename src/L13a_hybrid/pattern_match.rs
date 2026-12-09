@@ -886,7 +886,16 @@ impl Compiler {
                 else {
                     return None;
                 };
-                let Val::Sum(_, _, ctor_names) = typ.as_ref() else {
+                // 构造子名单只在**归一后的类型值**上。`SumCase.typ` 可以是
+                // `VSub(Sum, σ)`（`frcs` 对 SumCase 的 typ 槽按纪律包裹——它的
+                // 索引参数会引用已解层级），此时裸看 `typ` 得不到 Sum，臂永远
+                // 不命中、match 静默卡住：`σ` 精化后的 `abit`/`bbit` 是
+                // `VSub(SumCase false, σ)`，其上 `abit & bbit` 的 ι-归约就死在这里
+                // （`examples/adder_proof` 的 `(false,false,false)` 分支）。
+                // 名单本身 σ-不变（同 `Val::Sum` 的 `cases` 槽），归一只是为
+                // 了穿过包裹看到它。
+                let typ = infer.force(decl, (**typ).clone());
+                let Val::Sum(_, _, ctor_names) = &typ else {
                     return None;
                 };
                 let in_type = ctor_names.iter().any(|c| c.data == name.data);
@@ -942,6 +951,59 @@ impl Val {
             // 名单已是内联 `Span<SmolStr>`：直接 clone。
             Val::Sum(_, _, cases) => cases.iter().cloned().collect(),
             _ => vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod ctor_identity_through_sigma_tests {
+    use super::*;
+    use crate::L13a_hybrid::{empty_span, vspan, List, Subst};
+
+    fn sp(name: &str) -> Span<SmolStr> {
+        empty_span(SmolStr::new(name))
+    }
+
+    /// 构造子身份必须**穿过 σ 包裹**读：`frcs` 会把 `SumCase.typ` 槽包成
+    /// `VSub(Sum, σ)`（它的索引参数会引用已解层级），于是 `typ` 不再字面上
+    /// 是 `Val::Sum`。若 `eval_aux_arm` 只裸看 `typ.as_ref()`，构造子名单取
+    /// 不到 ⇒ 臂永不命中 ⇒ 本该 ι-归约掉、scrutinee 已是构造子值的 match
+    /// 静默卡住（`examples/adder_proof` 的 `(false,false,false)` 分支：σ 把
+    /// `abit`/`bbit` 解成 `VSub(SumCase false, σ)` 后，`abit & bbit` 就死在
+    /// 这里）。本测试直接钉住这条契约：构造的是**同一形态的值**，不依赖上层
+    /// 能否用源码写出触发形态。
+    #[test]
+    fn eval_aux_reads_ctor_identity_through_wrapped_type() {
+        let infer = Infer::new();
+        let decl = Decls::new();
+        // Boolean = { true, false }
+        let boolean = Val::Sum(
+            vspan(sp("Boolean")),
+            Rc::new(vec![]),
+            Rc::new(vec![sp("true"), sp("false")]),
+        );
+        // 非空 σ：typ 的包裹是经由 frcs 产生的那一种。
+        let sub = Subst::extend(&Rc::new(Subst::default()), Lvl(0), Val::U(0));
+        let wrapped_typ = Val::VSub(Rc::new(boolean), sub);
+        let scrut = Val::SumCase {
+            typ: Rc::new(wrapped_typ),
+            case_name: vspan(sp("false")),
+            datas: Rc::new(vec![]),
+        };
+        // 两个臂体用可区分的项：命中 false 时应取第一臂。
+        let cases: Vec<(PatternDetail, Tm)> = vec![
+            (PatternDetail::Con(sp("false"), vec![]), Tm::Decl(SmolStr::new("hit_false"))),
+            (PatternDetail::Con(sp("true"), vec![]), Tm::Decl(SmolStr::new("hit_true"))),
+        ];
+        let env = List::new();
+        match Compiler::eval_aux(&infer, &decl, &scrut, &env, &cases) {
+            Some((tm, _)) => assert!(
+                matches!(tm, Tm::Decl(n) if n == "hit_false"),
+                "应以构造子身份选中 false 臂，实际选到 {tm:?}"
+            ),
+            None => panic!(
+                "scrutinee 已是构造子值（typ 被 σ 包裹）时 eval_aux 必须能选臂；返回 None 说明构造子名单没穿过 σ 读到"
+            ),
         }
     }
 }
