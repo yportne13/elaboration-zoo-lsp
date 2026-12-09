@@ -3024,7 +3024,16 @@ fn elab_decls(
 /// 按 L13 权威顺序加载 prelude，返回可继续精化用户文件的 `Cxt`。
 ///
 /// `include_hdl=false` 时跳过 HDL 段（对应 L13 的 `load_prelude_skip_hdl`）。
-pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Vec<DeclDiag>), String> {
+/// 同 [`prelude_cxt_diag`]，但**把累积的 prelude 宏表一并返回**（2026-12-10）。
+///
+/// 用户文件必须用这张表解析：`calc`（`calc.typort`）、`switch … is … default …`
+/// （`hdl-macros.typort`）等表面语法都是 prelude 的 `#[macro_export] macro_rules!`。
+/// 此前用户源走空宏表的 `parse_bridged`，`calc` 被当成未定义名字并报一串 parse
+/// error（`examples/adder_proof` 等 4/5 示例的根因）。
+pub(crate) fn prelude_cxt_diag_macros(
+    infer: &mut Infer,
+    include_hdl: bool,
+) -> Result<(Cxt, Vec<DeclDiag>, MacroMap), String> {
     let mut cxt = Cxt::new(infer);
     let mut diags: Vec<DeclDiag> = Vec::new();
     // 跨文件宏累积（与 L13 装载器一致）：每个文件的 exports 喂给下一个文件。
@@ -3085,7 +3094,12 @@ pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Ve
     // 定义而失败的程序，会因为「名字恰好从别处来」而报 Ok。签名改成返回
     // `(cxt, Option<String>)`，由 `check_with_prelude` 决定是否把 prelude 的失败
     // 并入 verdict（默认并入，见该处注释）。
-    Ok((cxt, diags))
+    Ok((cxt, diags, macros))
+}
+
+/// 兼容入口：只要 `(Cxt, 诊断)`，宏表丢弃。
+pub fn prelude_cxt_diag(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Vec<DeclDiag>), String> {
+    prelude_cxt_diag_macros(infer, include_hdl).map(|(cxt, diags, _)| (cxt, diags))
 }
 
 /// 兼容入口：(Cxt, 首个失败文案) —— 签名与既有调用方不变。
@@ -3101,7 +3115,27 @@ pub fn prelude_cxt(infer: &mut Infer, include_hdl: bool) -> Result<(Cxt, Option<
 
 /// 带 prelude 的检查入口：先按 L13 顺序装载 prelude，再精化用户源。
 pub fn check_with_prelude(input: &str, path_id: u32, include_hdl: bool) -> CheckReport {
-    let parsed = match parse_bridged(input, path_id) {
+    // **用户源用 prelude 的宏表解析**（2026-12-10）：`calc`、`switch … is … default …`
+    // 等表面语法都是 prelude 的 `#[macro_export] macro_rules!`；先装载 prelude 拿到
+    // 累积宏表，再解析用户源。此前这里走空宏表的 `parse_bridged`，`calc` 被当成
+    // 未定义名字 + 一串 parse error（examples/adder_proof 等 4/5 示例的根因）。
+    let mut infer = Infer::new();
+    let (mut cxt, prelude_diags, macros) =
+        match prelude_cxt_diag_macros(&mut infer, include_hdl) {
+            Ok(x) => x,
+            Err(why) => {
+                return CheckReport {
+                    error: Some(Error::new(format!("prelude: {why}"))),
+                    output: String::new(),
+                    parse_errors: vec![],
+                    parse_error_samples: vec![],
+                    bridge: bridge::BridgeReport::default(),
+                    decls_parsed: 0,
+                    decls_bridged: 0,
+                };
+            }
+        };
+    let parsed = match parse_bridged_with(input, path_id, &macros) {
         Ok(p) => p,
         Err(e) => {
             return CheckReport {
@@ -3115,32 +3149,18 @@ pub fn check_with_prelude(input: &str, path_id: u32, include_hdl: bool) -> Check
             };
         }
     };
-    let (decls, parse_errors, bridge, decls_parsed, decls_bridged) = parsed;
+    let (decls, parse_errors, bridge, decls_parsed, decls_bridged, _user_exports) = parsed;
     let parse_error_samples = parse_errors
         .iter()
         .take(5)
         .map(|e| format!("{} @{}", e.msg.data, e.msg.start_offset))
         .collect();
     let mut gate = parse_and_drop_gate(&parse_errors, &bridge);
-    let mut infer = Infer::new();
-    // prelude 的**逐条 decl 失败**也要进 verdict（2026-12-06）：装载本身不中断
-    // （依赖它的 decl 会在使用处报 `name not in scope`），但若就此忽略首个失败，
-    // 用户文件就是被对着残缺 prelude 检查的——本该失败的程序可能因为「名字恰好
-    // 从别处来」而报 Ok。这里把首个失败并入 gate。
-    let (mut cxt, prelude_err) = match prelude_cxt(&mut infer, include_hdl) {
-        Ok(c) => c,
-        Err(why) => {
-            return CheckReport {
-                error: Some(Error::new(format!("prelude: {why}"))),
-                output: String::new(),
-                parse_errors,
-                parse_error_samples,
-                bridge,
-                decls_parsed,
-                decls_bridged,
-            };
-        }
-    };
+    // 首个 prelude decl 失败只作诊断（见函数末尾注释），不进 verdict。
+    let prelude_err = prelude_diags
+        .iter()
+        .find(|d| d.error.is_some())
+        .map(|d| format!("{}: {}", d.file, d.error.clone().unwrap_or_default()));
     let mut ret = String::new();
     let mut error = None;
     for tm in decls {

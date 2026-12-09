@@ -93,6 +93,33 @@ fn verilog_compat_default_label_resolves() {
         .map(|e| e.0);
     assert!(e.is_none(), "CaseDefault label: {:?}", e);
 }
+
+/// **prelude 的宏表必须喂给用户源**（2026-12-10）：`calc`（`calc.typort`）、
+/// `switch … is … default …`（`hdl-macros.typort`）等表面语法都是 prelude 里的
+/// `#[macro_export] macro_rules!`。此前用户源走空宏表的 `parse_bridged`，
+/// `calc { … }` 直接报一串 parse error（`examples/adder_proof` 等 4/5 示例的根因）。
+#[test]
+fn prelude_calc_macro_reaches_user_source() {
+    let src = concat!(
+        "def c1: Eq zero zero =\n",
+        "    calc {\n",
+        "        zero = zero by rfl\n",
+        "    }\n",
+    );
+    assert!(core(src).is_none(), "calc macro: {:?}", core(src));
+}
+
+/// 健全性：`calc` 链写出的两端必须真相等——假等式仍要被拒。
+#[test]
+fn prelude_calc_macro_still_checks_steps() {
+    let src = concat!(
+        "def bad: Eq zero (succ zero) =\n",
+        "    calc {\n",
+        "        zero = succ zero by rfl\n",
+        "    }\n",
+    );
+    assert!(core(src).is_some(), "false calc chain must be rejected");
+}
 /// trait 默认方法体（2026-12-09）：impl 未提供的方法由默认体填充，顺序按
 /// trait 声明（mk 字段序）。hdl-types 的 `impl Data for Bool` 依赖 `<>` 的默认体。
 #[test]
