@@ -139,6 +139,14 @@ impl Synth {
             for pat in rest {
                 out.push(Self::subst_instance_arg(pat, &subst).unwrap_or_else(|| wildcard.clone()));
             }
+            // 还有通配（未绑定的实例 rigid）就换下一个实例：通配不能进 quote
+            // （`quote` 会 force 它，`MetaVar(u32::MAX)` 在 meta 表里越界 panic）。
+            if out
+                .iter()
+                .any(|v| matches!(v, Val::Flex(m, _) if m.0 == u32::MAX))
+            {
+                continue;
+            }
             return Some(out);
         }
         None

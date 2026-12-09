@@ -359,6 +359,29 @@ def t1(opt: Option[String], xs: List[Nat]): Option[Nat] =
 两条线索：(a) `fresh_meta` 的 `AppPruning` 在深上下文里的 `invert` 行为；
 (b) 装载期是否有未解 meta 随构造子/def 值落进 decl 表（`elab_decls` 只回滚 meta 水位，
 成功 decl 的未解 meta 仍留在 `Infer` 里）。
+#### 9.7 续（当轮实验结论）
+
+**确诊**：失败值是 `?m <spine>`，其中 spine 的一项就是**模式匹配的构造子值**
+（`Val::SumCase { typ: Sum("Opt"…), case_name: "some" … }`，实测 Debug 输出）。
+`invert` 只接受裸 `Rigid`（非变量实参直接 `Undecided` 失败），所以该 meta 永远解不出来：
+`Opt[?m (Opt::some m)] == Opt[Nat]` 就判不等。触发条件是「模式分支里创建、期望类型却是
+一个 meta」——无注解 `let` 绑 match 正是如此（`none` 的隐式类型参数在分支 cxt 里造 meta）。
+
+**试过并失败（已回退，记录以免重蹈）**：把 `fresh_meta` 的 pruning 脊柱过滤成「只留裸
+rigid 槽」。断了的不是脊柱本身，而是**元变量类型的闭合层数与脊柱实参数必须相等**——
+`close_ty` 把 meta 类型按**全部** locals 封成 Π 链，跳过脊柱槽 ⇒ 应用实参不足 ⇒ 处处
+`meta type Pi(…)`，prelude 一次从 12 掉到 703 败。
+
+**正确修法（下一轮，二选一）**：
+
+1. 把「不可逆的脊柱项」按 `invert_go` 里已有的**非线性剪枝**路径处理（类似重复 rigid 的
+   `nlvars`）：标记该位为 prune，让 `prune_ty` 把 meta 类型里对应 Π 层剪掉；需要先核对
+   `lams(pren.dom, …)` 的层数与剪枝后类型的**派生一致性**（这是唯一有风险的点）。
+2. 或让模式分支的 cxt 槽绑定为 fresh rigid（L13 参考版的形状），值走精化替换——更大的
+   架构改动，但能一次性消掉这类「分支里的 meta 脊柱」问题。
+
+另：`instantiate_for` 现在会跳过仍含通配（`MetaVar(u32::MAX)`）的实例——通配不能进
+`quote`（`quote` 会 force 它，meta 表越界 panic），已在同一提交加固。
 **余下（§9.7 之后，12 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
