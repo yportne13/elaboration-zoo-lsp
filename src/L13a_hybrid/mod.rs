@@ -1128,6 +1128,15 @@ fn unify_fuel_budget() -> u32 {
 /// **>64 次比较**的深/宽嵌套会报"无法判定"（启发式上限，文档化）。
 pub(crate) const MATCH_CMP_BUDGET: u32 = 64;
 
+/// 诊断/度量用预算覆盖：环境变量 `TYPORT_MATCH_CMP_BUDGET`（缺省 = 上面那个
+/// 常量）。与 `TYPORT_UNIFY_FUEL` 同口径——只在基准/诊断里用，生产默认不变。
+pub(crate) fn match_cmp_budget() -> u32 {
+    match std::env::var("TYPORT_MATCH_CMP_BUDGET") {
+        Ok(s) => s.trim().parse().unwrap_or(MATCH_CMP_BUDGET),
+        Err(_) => MATCH_CMP_BUDGET,
+    }
+}
+
 /// [`Infer::meta_snapshot`] 的回滚句柄：undo 轨迹与 meta 表的两个水位
 /// （undo-log 方案，见 [`Infer::meta_snapshot`] 文档）。
 #[derive(Debug, Clone, Copy)]
@@ -1144,7 +1153,7 @@ impl Infer {
             mutable_map: RefCell::new(FxHashMap::default()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
-            match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
+            match_cmp_budget: std::cell::Cell::new(match_cmp_budget()),
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
             meta_expanding: RefCell::new(Vec::new()),
             lossy_readback: std::cell::Cell::new(false),
@@ -1315,7 +1324,7 @@ impl Infer {
     /// 顶层合一入口调用：每份"卡住 match 比较次数"预算重置（与孪生版
     /// "每次 `unify_iter` 调用一份"同口径，review R3）。
     pub(crate) fn reset_match_cmp_budget(&self) {
-        self.match_cmp_budget.set(MATCH_CMP_BUDGET);
+        self.match_cmp_budget.set(match_cmp_budget());
     }
 
     /// 进入一次"真正的"卡住 match 逐分支比较（结构快路径失效之后）时消耗
@@ -2548,10 +2557,18 @@ impl Infer {
                 } else {
                     ""
                 };
+                // 诚实分档（P3 口径）：`Undecided` 是「有限步判不出来」（卡住 match 的
+                // 比较预算/无解 meta/分支表形状不同），与「确定不等」（Absurd）不是
+                // 一回事。分档只在**尾注**里露出，文案前缀与既有测试口径不变。
+                let kind_note = match self.unify_kind() {
+                    UnifyKind::Undecided => " (undecided: stuck-match comparison)",
+                    _ => "",
+                };
 
                 Error::new(format!(
-                    "can't unify{} {} == {}",
+                    "can't unify{}{} {} == {}",
                     fuel_note,
+                    kind_note,
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t)),
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t_prime)),
                 ))
