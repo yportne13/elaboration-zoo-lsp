@@ -609,8 +609,19 @@ hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都�
 则两版都拒绝。
 
 余下：`examples/adder_proof.typort` 的 `vec_adder_correct` —— 依赖 match 的 arm 期望类型在
-模式精化下的替换/归一（`to_nat b + to_nat a` vs `bool_to_nat co + to_nat a`），
-与 L12 pattern refinement 同族。
+模式精化下的替换/归一，与 L12 pattern refinement 同族。
+
+### 12.1 续：元组模式精化形参（2026-12-10，`project` + `walk_con`）
+
+1. `pattern_match::walk_con` 下钻构造子字段改传**真实分量**（`project(head, 字段名)`），
+   而不是占位 fresh rigid —— 否则 `match (a, b) { case (nil, nil) => … }` 只精化占位符，
+   `a`/`b` 不归约（`vec_adder_correct`/`to_nat_snoc` 基例）。
+2. `mod.rs::project` 对 `Val::SumCase` 不再因 `typ` 不是裸 `Sum`（σ 包裹后是
+   `VSub(Sum, σ)`）而放弃——索引查不到继续查 `datas`，否则**第二字段**投影恒失败。
+
+效果：`to_nat_snoc` 通过；`theorem_proving` 保持 Ok；20 行最小复现 Ok（钉：
+`tuple_pattern_refines_parameters`）；示例 2/5 Ok；`adder_proof` 失败点推进到
+`vec_adder_correct` 的 `(false,false,false)` 分支 `calc` 步（`carry_s`/`_l` 卡住 match 归一）。
 
 （附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
 SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）

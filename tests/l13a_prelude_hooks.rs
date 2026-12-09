@@ -140,6 +140,39 @@ fn flex_receiver_dispatch_works() {
     assert!(core(src).is_none(), "flex receiver dispatch: {:?}", core(src));
 }
 
+
+/// **元组模式对形参的精化**（2026-12-10）：`match (a, b) { case (nil, nil) => … }`
+/// 必须把 `a`/`b`（被匹配的**形参**）解成 `nil`，期望类型里的 `to_nat a` 才会归约。
+/// 此前 `walk_con` 给每个字段传占位 rigid、且 `project` 在 `SumCase.typ` 被 σ 包裹
+/// 时连字段名都不查 ⇒ 第二字段无法精化（`examples/adder_proof` 的
+/// `vec_adder_correct` 基例即此；本钉是它的 20 行最小化版本）。
+#[test]
+fn tuple_pattern_refines_parameters() {
+    let src = concat!(
+        "def to_nat[len: Nat](v: Vec[Boolean] len): Nat = match v {\n",
+        "    case nil => zero\n",
+        "    case cons(b, rest) => double(to_nat(rest)) + bool_to_nat(b)\n",
+        "}\n",
+        "\n",
+        "def vec_adder[len: Nat](ci: Boolean, a: Vec[Boolean] len, b: Vec[Boolean] len):",
+        "    Tuple2[Vec[Boolean] len, Boolean] =\n",
+        "    match a {\n",
+        "        case nil => (nil, ci)\n",
+        "        case cons(abit, arest) => (cons(abit, arest), ci)\n",
+        "    }\n",
+        "\n",
+        "def vac_base(ci: Boolean, a: Vec[Boolean] zero, b: Vec[Boolean] zero):\n",
+        "    Eq(to_nat(vec_adder(ci, a, b)._1) + succ(zero) * bool_to_nat(vec_adder(ci, a, b)._2),\n",
+        "       to_nat(a) + to_nat(b) + bool_to_nat(ci)) =\n",
+        "    match (a, b) {\n",
+        "        case (nil, nil) => match ci {\n",
+        "            case false => rfl\n",
+        "            case true => rfl\n",
+        "        }\n",
+        "    }\n",
+    );
+    assert!(core(src).is_none(), "tuple pattern refinement: {:?}", core(src));
+}
 /// `examples/theorem_proving.typort` 用全量 HDL prelude 通过（2026-12-10 起）。
 /// 它覆盖 `calc` 宏 + 未解 meta 接收者派发两条路径（慢：装载 ~7s，默认忽略）。
 #[test]
