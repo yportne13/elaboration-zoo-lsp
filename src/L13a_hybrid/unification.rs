@@ -1030,6 +1030,7 @@ impl Infer {
         u: Val,
         mut spec: Option<&mut SpecSolve<'_>>,
     ) -> Result<(), UnifyError> {
+        let _prof_g = crate::L13a_hybrid::prof::enter(&crate::L13a_hybrid::prof::UNIFY_NS);
         crate::L13a_hybrid::prof::bump(&crate::L13a_hybrid::prof::UNIFY);
         // 递归深度防护：索引槽互相嵌入的构造子值比较会无限递归
         let fuel = self.unify_fuel.get();

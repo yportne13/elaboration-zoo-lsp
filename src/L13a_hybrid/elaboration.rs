@@ -81,6 +81,7 @@ impl Infer {
     }
 
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+        let _prof_g = super::prof::enter(&super::prof::CHECK_NS);
         let decl = cxt.decl();
         match (t, self.force(decl, a)) {
             // λ 检查：命名隐式 `[x = e]` 对准同名隐式 Π；显式对显式
