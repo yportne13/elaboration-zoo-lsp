@@ -411,6 +411,16 @@ Rust 内建 `check_comb_cycles(md.name, joinEdges(...))`，L13a 的 Cxt 从未�
 - `hdl-verilog-compat #8 redefine default`：`hdl-ops:680` 已有顶层 `def default`，
   同文件再定义 `def default: CaseDefault` 必然撞名；L13 参考版同样丢第二条。
 - 装载耗时 37s（性能债）。
+#### 9.8 末：`decoderValueUInt` 的最小复现尝试（未命中，留线索）
+
+源码是 `priorityMux(oh, values, dflt).into`（显式 `.into`，不是隐式 coercion）。
+在 core prelude 上做的两个同形探针都 **Ok**：`struct Box[T]{inner: Option[T]}` +
+`impl[T] Conv[Option[T]] for Box[T]` 上的 `b.conv`；一参泛型 struct 的 `.into` 派发
+正常。说明缺陷只在**带索引实参的 struct 自类型**（`PriorityMuxExpr[UInt[vw], w]`，
+`T: Type 0` 与 `width: Nat` 混合）上出现，或与 `Bit`/`Vec` 实数参求值相关。
+下一步用 hdl 的 `PriorityMuxExpr` 原样形状做探针（`struct PV[T: Type 0, w: Nat]` 的
+最小重写会先撞 `Type 0 == Nat`，说明探针本身的 struct 参数写法与 hdl 不完全同形，
+需直接抄 `hdl-utils.typort:507` 的定义）。
 **余下（§9.8 之后，2 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
