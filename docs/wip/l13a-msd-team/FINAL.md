@@ -421,7 +421,36 @@ Rust 内建 `check_comb_cycles(md.name, joinEdges(...))`，L13a 的 Cxt 从未�
 下一步用 hdl 的 `PriorityMuxExpr` 原样形状做探针（`struct PV[T: Type 0, w: Nat]` 的
 最小重写会先撞 `Type 0 == Nat`，说明探针本身的 struct 参数写法与 hdl 不完全同形，
 需直接抄 `hdl-utils.typort:507` 的定义）。
-**余下（§9.8 之后，2 条）**：
+### 9.9 第九部分：最后一条真实失败的完整诊断（未修，设计级）
+
+`hdl-misc-io #22 decoderValueUInt`：`priorityMux(oh, values, dflt).into`。
+
+**根因**（白盒实测）：`Into` 的实例断言**过滤掉了 out 参数**（`O`），求解器无法
+区分 `Into[P2[...]]` 与 `Into[UInt[vw]]`。而 `impl[T] Into[T] for T`（op.typort 的
+兜底实例）注册最早、其自类型是裸 rigid，`val_match` 对任何接收者都成立 ⇒ `x.into`
+先命中兜底，`?O := Self`（= `P2[...]`），与期望 `UInt[vw]` 判不等。
+
+**试过并回退**：在 `Synth::new_subgoal` 里把「断言第 1 实参是裸 rigid」的兜底实例
+排到具体实例之后。结果：`decoderValueUInt` 修好，但 `hdl-ops #8/#11` 破——
+`impl Add[Nat, SInt] for SInt` 的 `this + that.into` 里 `that : Nat`、期望类型还是
+`Nat`，此时**只有兜底能给出正确结果**；具体实例（`Into[String] for Nat`、
+`Into[UInt[..]] for Nat`…）被优先选中后反而错（2 → 3 败）。⇒ 实例选择必须**由期望
+类型定向**，不能全局偏好具体实例。
+
+**正确修法（下一轮）**：期望类型定向派发。
+
+1. `Instance` 增加**未过滤**的实参向量（`elab_impl` 里 `trait_param_named` 现成，
+   过滤前就是它）；
+2. `Synth::out_param_candidate(trait, recv, expected, out_mask)`：用 `val_match(recv, full[0])`
+   得到的替换去具体化 out 位，再与 `expected` 比较——兜底实例的 out 位与 self 同源，
+   代入后 = recv ≠ expected，自然被排除；具体实例的 out 位代入后 = expected ✓；
+3. `check` 新增 `(Raw::Obj(x, f), expected)` 分支：先按普通 infer 走，若与期望不符，
+   再用 `expected` 过滤候选 trait 并（强制选中后）走 `trait_wrap`，合成的 `$m x`
+   返回类型是 `?O`，与 `expected` 合一即解；`$$` 的类型变为 `Into Self expected`，
+   求解器按具体实例解出。
+4. 这条做通后 `decoderValueUInt` 应转 Ok，HDL 段只剩 `redefine default`——
+   **那是 prelude 自身的名字撞车，L13 参考版同样会丢第二条**，即装载完备度与参考版持平。
+**余下（§9.9 之后，2 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。
