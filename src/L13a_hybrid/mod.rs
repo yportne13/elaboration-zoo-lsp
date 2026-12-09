@@ -54,7 +54,7 @@ pub mod prof {
         };
     }
 
-    counters!(FORCE, EVAL, QUOTE, VAPP, UNIFY, UNIFY_SP, MATCH_RUN, DECL_FORCE, WRAP_CALLS, MATCH_CALLS);
+    counters!(FORCE, EVAL, QUOTE, VAPP, UNIFY, UNIFY_SP, MATCH_RUN, DECL_FORCE, WRAP_CALLS, MATCH_CALLS, META_NEW, CLOSURE_APPLY);
 
     /// 包含式计时（2026-12-09，性能分析用）：`trait_wrap` 总耗时 / match 精化总耗时。
     /// 嵌套调用会重复计入（父层包含子层），只用来看「某一类路径占了多少墙钟」。
@@ -74,9 +74,15 @@ pub mod prof {
         ("WRAP_INFER_NS", &WRAP_INFER_NS),
         ("WRAP_EXP_NS", &WRAP_EXP_NS),
         ("WRAP_INST_NS", &WRAP_INST_NS),
+        ("FORCE_NS", &FORCE_NS),
+        ("EVAL_NS", &EVAL_NS),
+        ("QUOTE_NS", &QUOTE_NS),
+        ("VAPP_NS", &VAPP_NS),
+        ("UNIFY_NS", &UNIFY_NS),
+        ("CHECK_NS", &CHECK_NS),
     ];
 
-    /// RAII 计时守卫；探针关闭时零成本。
+    /// RAII 计时守卫（**包含式**：嵌套重复计入）；探针关闭时零成本。
     pub struct G {
         ns: &'static AtomicU64,
         t: Option<std::time::Instant>,
@@ -93,6 +99,46 @@ pub mod prof {
             }
         }
     }
+
+    /// 独占计时（`phases::G` 同款「子阶段时间栈」）：嵌套时扣掉子阶段，
+    /// 各独占计时之和 ≈ 墙钟。给热路径（force/eval/quote/v_app/unify）用。
+    thread_local! {
+        static CHILD: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub struct E {
+        ns: &'static AtomicU64,
+        t: Option<std::time::Instant>,
+    }
+
+    pub fn enter(ns: &'static AtomicU64) -> E {
+        if !on() {
+            return E { ns, t: None };
+        }
+        CHILD.with(|c| c.borrow_mut().push(0));
+        E { ns, t: Some(std::time::Instant::now()) }
+    }
+
+    impl Drop for E {
+        fn drop(&mut self) {
+            let Some(t) = self.t else { return };
+            let e = t.elapsed().as_nanos() as u64;
+            let child = CHILD.with(|c| c.borrow_mut().pop()).unwrap_or(0);
+            self.ns.fetch_add(e.saturating_sub(child), Ordering::Relaxed);
+            CHILD.with(|c| {
+                let mut c = c.borrow_mut();
+                if let Some(p) = c.last_mut() { *p += e; }
+            });
+        }
+    }
+
+    /// 热路径独占计时器。
+    pub static FORCE_NS: AtomicU64 = AtomicU64::new(0);
+    pub static EVAL_NS: AtomicU64 = AtomicU64::new(0);
+    pub static QUOTE_NS: AtomicU64 = AtomicU64::new(0);
+    pub static VAPP_NS: AtomicU64 = AtomicU64::new(0);
+    pub static UNIFY_NS: AtomicU64 = AtomicU64::new(0);
+    pub static CHECK_NS: AtomicU64 = AtomicU64::new(0);
 
     #[inline]
     pub fn bump(c: &AtomicU64) {
@@ -1106,6 +1152,7 @@ impl Infer {
     /// 等 def 体检查完的 `solve_multi_trait` 统一求解/报错。期望类型可能被
     /// 精化 σ 包裹，先 force 推开再判形。
     fn fresh_meta(&mut self, decl: &Decls, cxt: &Cxt, a: VTy) -> Tm {
+        prof::bump(&prof::META_NEW);
         let a = self.force(decl, a);
         if let Val::Sum(name, ..) = &a {
             if self.trait_out_param.contains_key(name.data.as_str()) {
@@ -1290,6 +1337,7 @@ impl Infer {
     /// **展开递归**时消耗 fuel（高频直通路径不消耗），fuel 耗尽时停止
     /// 展开，把值当作未解处理。
     pub fn force(&self, decl: &Decls, t: Val) -> Val {
+        let _prof_g = prof::enter(&prof::FORCE_NS);
         prof::bump(&prof::FORCE);
         match t {
             Val::Flex(m, sp) => {
@@ -1938,6 +1986,7 @@ impl Infer {
     }
 
     fn closure_apply(&self, decl: &Decls, closure: &Closure, u: Val) -> Val {
+        prof::bump(&prof::CLOSURE_APPLY);
         // eval 借用化（P0-1 第 2 步）：直接走读 Rc 闭包体，β 不再深拷贝体
         self.eval(decl, &closure.0.prepend(u), &closure.1)
     }
@@ -1947,6 +1996,7 @@ impl Infer {
     /// 项层 splice 需要把实参 quote 成项，而实参的自由变量层级可能超出
     /// 捕获 env，无法引到正确上下文。
     fn v_app(&self, decl: &Decls, t: Val, u: Val, i: Icit) -> Val {
+        let _prof_g = prof::enter(&prof::VAPP_NS);
         prof::bump(&prof::VAPP);
         match t {
             // 精化包裹的值先推开再分发（eval(App) 等不经 force 的调用点
@@ -2004,6 +2054,7 @@ impl Infer {
     /// - Match 臂把 cases move 进值变为卡住时 `cases.clone()`（选中分支
     ///   的 Some 路径不克隆）。
     fn eval(&self, decl: &Decls, env: &Env, tm: &Tm) -> Val {
+        let _prof_g = prof::enter(&prof::EVAL_NS);
         prof::bump(&prof::EVAL);
         match tm {
             Tm::Var(x) => match env.iter().nth(x.0 as usize) {
@@ -2130,6 +2181,7 @@ impl Infer {
     }
 
     fn quote(&self, decl: &Decls, l: Lvl, t: Val) -> Tm {
+        let _prof_g = prof::enter(&prof::QUOTE_NS);
         prof::bump(&prof::QUOTE);
         let t = self.force(decl, t);
         match t {

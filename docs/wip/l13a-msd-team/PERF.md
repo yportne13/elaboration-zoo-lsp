@@ -122,6 +122,52 @@ cost(chain_n) = cost(chain_{n-1}) [外层接收者自己的精化]
 4. **`hdl-ops` 474ms（wrap_calls=0）**：纯 impl 段成本，`elab_impl` 每次都会 infer
    instance 类型、构造方法 λ 链；可看 `impl` 数量与重复 work。
 
+## 5.1 第二轮：独占计时（修复后，prof on）
+
+给热路径加了**独占**计时（`phases::G` 同款子阶段时间栈，见 `prof::enter`）：
+
+| 路径 | 独占占比 | 调用次数（全量） |
+|---|---|---|
+| `eval` | **54%** | 64.1M |
+| `v_app` | **29%** | 31.3M |
+| `check` | 5% | — |
+| `unify` | 3% | 57K |
+| `force`（独占） | 2% | 3.5M |
+| `quote` | 1.6% | 908K |
+| `trait_wrap`（含内层） | 剩余 | 1.6K 次 |
+
+（prof on 时总墙钟 13.4s ≈ prof off 6.4s 的两倍——探针本身在 31M 次调用上计入开销；
+比例仍然可用。）
+
+### 机制：成本是 β 归约的调用次数，不是分配
+
+新增计数后可见：`closure_apply` ≈ `eval` 的 2/3，且占 `v_app` 的 **37%–98%**：
+
+| decl | 墙钟 | eval | **closure_apply** | v_app | meta_new |
+|---|---|---|---|---|---|
+| hdl-verilog #94 moduleDefVLPlain | 1342ms | 5.12M | **3.94M**（v_app 的 99%） | 3.96M | 290 |
+| hdl-check #21 exprKey | 695ms | 4.31M | **1.62M**（37%） | 1.64M | 1854 |
+| hdl-verilog #12/#14 exprVL_proc / exprVL | 645ms ×2 | 3.24M | **1.38M**（97%） | 1.42M | 695 |
+| hdl-verilog #91 collectInstHelp | 407ms | 1.91M | 0.83M（97%） | 0.86M | 389 |
+| hdl-stream #24 streamFifo | 284ms | 1.27M | 0.85M（98%） | 0.87M | 135 |
+
+⇒ 每次对 `Lam`/`Pi` 的 `v_app` 都 `closure_apply` → `eval` 一次闭包体。**元变量创建
+不是驱动**（每 decl 只有 135–1854 次），`quote` 也不是。
+
+### 结论与下一刀
+
+1. **分配优化不是杠杆**：成本按「Π 应用次数 × 闭包体大小」计价，`List`/`SumCase` 的
+   分配只是其中的常数；先减少应用次数，再谈分配。
+2. 这些应用集中在**逐臂上下文重锚**：每臂 `subst_cxt` + 期望类型/局部类型在 σ 下
+   重新求值。下一轮直接用现成的 `phases::COVER_NS / ARMS_NS / SUBCXT_NS /
+   REANCHOR_NS / BODY_NS` 做逐臂细分，再决定「按臂惰性重锚」还是「同臂内 σ 推送
+   去重」。
+3. **禁路（记录，勿试）**：不能用「`force(VSub)` 指针 memo」这类缓存——`force` 会走到
+   `prim_reduce`，而后者有**副作用**（`create_global` / `change_mutable*` 等），memo
+   命中会吞掉副作用，语义立刻变形。
+4. `exprVL` 与 `exprVL_proc` 是**有意自包含**的重复（注释写明「no forward reference
+   to exprVL」），合并有语义风险，暂不动；真要省这 ~0.6s，得先把「过程式/连续赋值」
+   的差异参数化。
 ## 6 复现命令
 
 ```powershell
