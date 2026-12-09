@@ -587,6 +587,31 @@ hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都�
 - **剩余热点**（6.55s 内）：hdl-verilog 3.41s、hdl-stream 0.58s、hdl-ops 0.47s、
   hdl-utils 0.43s、hdl-check 0.37s、show 0.33s、core 段 0.18s；`exprVL` 与
   `exprVL_proc` 两处近重复 decl 各精化一遍（prelude 可清理项）。
+## 12 2026-12-10 续：prelude 宏表 + Flex 接收者派发（examples 推进）
+
+两条独立修复（都在 `src/L13a_hybrid`）：
+
+1. **prelude 宏表接入用户源**：`calc`（`calc.typort`）等表面语法是 prelude 的
+   `#[macro_export] macro_rules!`；此前用户源用空宏表解析，`calc { … }` 报一串
+   parse error。现在 `check_with_prelude` 先装载 prelude 拿宏表、再
+   `parse_bridged_with(&macros)` 解析用户源。示例 `parse_errors` 20/6/2/8 → **0**。
+2. **未解 meta 接收者放行**（`trait_wrap` 的 `typ_ok`）：`cong(x => x + b, e1)` 里 lambda
+   的 binder 类型还是 fresh meta，`x + b` 的接收者是 `Flex`，旧门槛直接拒绝 ⇒
+   `cannot project field +`（`theorem_proving` 的 `add_cong`）。放行后与 L13 的
+   `can_satisfy` 探针同一条路径：`examples/theorem_proving.typort`（40 decls, 8 处 `calc`）
+   **Ok**。
+
+新钉：`flex_receiver_dispatch_works`（core）、`theorem_proving_example_checks`（全量 prelude,
+`#[ignore]`）、`prelude_calc_macro_reaches_user_source` / `prelude_calc_macro_still_checks_steps`。
+
+已知限制（与 L13 共享，已记录）：两版都不在 def 末尾检查「trait 元变量是否未解」，
+`let f = x => x + 5; 0` 这类 meta 永不被钉的程序会被接受；`(x => x + 5) Boolean::true`
+则两版都拒绝。
+
+余下：`examples/adder_proof.typort` 的 `vec_adder_correct` —— 依赖 match 的 arm 期望类型在
+模式精化下的替换/归一（`to_nat b + to_nat a` vs `bool_to_nat co + to_nat a`），
+与 L12 pattern refinement 同族。
+
 （附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
 SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）
 

@@ -120,6 +120,37 @@ fn prelude_calc_macro_still_checks_steps() {
     );
     assert!(core(src).is_some(), "false calc chain must be rejected");
 }
+
+/// **未解 meta 接收者的派发**（2026-12-10）：`let f = x => x + 5; f zero` 里 `x` 的
+/// 类型先是 fresh meta（`Flex`），`x + 5` 的投影必须能派发；此前 `trait_wrap` 的
+/// `typ_ok` 门槛直接排除 `Flex` ⇒ `cannot project field +`
+/// （`examples/theorem_proving.typort` 的 `add_cong` / `add_cong_complex` 即此，
+/// 与 L13 参考版行为对齐：L13 用 `can_satisfy` + unify 探针放行候选）。
+#[test]
+fn flex_receiver_dispatch_works() {
+    let src = concat!(
+        "def tf: Nat =\n",
+        "    let f = x => x + 5;\n",
+        "    f zero\n",
+        "\n",
+        "def tg: String =\n",
+        "    let g = x => x + \"!\";\n",
+        "    g \"hi\"\n",
+    );
+    assert!(core(src).is_none(), "flex receiver dispatch: {:?}", core(src));
+}
+
+/// `examples/theorem_proving.typort` 用全量 HDL prelude 通过（2026-12-10 起）。
+/// 它覆盖 `calc` 宏 + 未解 meta 接收者派发两条路径（慢：装载 ~7s，默认忽略）。
+#[test]
+#[ignore = "loads the full HDL prelude (~7s)"]
+fn theorem_proving_example_checks() {
+    let src = std::fs::read_to_string("examples/theorem_proving.typort").expect("read example");
+    let e = L13a_hybrid::check_with_prelude(&src, 0, true)
+        .error
+        .map(|e| e.0);
+    assert!(e.is_none(), "theorem_proving: {:?}", e);
+}
 /// trait 默认方法体（2026-12-09）：impl 未提供的方法由默认体填充，顺序按
 /// trait 声明（mk 字段序）。hdl-types 的 `impl Data for Bool` 依赖 `<>` 的默认体。
 #[test]

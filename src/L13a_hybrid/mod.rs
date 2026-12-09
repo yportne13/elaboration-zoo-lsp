@@ -279,6 +279,44 @@ mod syntax;
 mod typeclass;
 mod unification;
 
+#[cfg(test)]
+mod decl_bisect_probe {
+    use super::*;
+
+    /// 临时诊断：`L13A_BISECT=<file>` 时，逐 decl 精化并打印 Ok/FAIL（prelude 只装载一次）。
+    #[test]
+    fn bisect_decls() {
+        let Ok(path) = std::env::var("L13A_BISECT") else { return };
+        let src = std::fs::read_to_string(&path).expect("read bisect file");
+        let mut infer = Infer::new();
+        let (cxt, _diags, macros) = prelude_cxt_diag_macros(&mut infer, true).expect("prelude");
+        let parsed = parse_bridged_with(&src, 0, &macros).expect("parse");
+        let decls = parsed.0;
+        let mut c = cxt;
+        for (i, d) in decls.into_iter().enumerate() {
+            let name = d.name();
+            match infer.infer_owned(c.clone(), d) {
+                Ok((_, _, nc)) => {
+                    c = nc;
+                    println!("OK {} {}", i, name);
+                }
+                Err(e) => {
+                    let full = std::env::var_os("L13A_BISECT_FULL").is_some();
+                    let body = if full {
+                        e.0.clone()
+                    } else {
+                        e.0.replace('\n', " ").chars().take(300).collect::<String>()
+                    };
+                    println!("FAIL {} {} :: {}", i, name, body);
+                    if full {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MetaVar(u32);
 

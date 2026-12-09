@@ -935,9 +935,16 @@ impl Infer {
         //
         // 放宽到「所有**规范类型头**」：字面量类型、Π、和类型头、U 都是合法接收者；
         // 仍排除 `Flex`（未解 meta 不应据此选实例）与 `Prim`/`Decl`（中性计算）。
+        // **未解 meta 接收者也放行**（2026-12-10）：`cong(x => x + 5, rfl)` 里 lambda
+        // 的域是 fresh meta（`cong` 的 A 还没被 `e`/期望类型钉住），`x + 5` 的接收者
+        // 类型就是 `Flex`。L13 用 `can_satisfy` + `unify_catch` 探针让候选留下、由后续
+        // 合一钉住实例；L13a 之前直接 `return Ok(None)` ⇒ `cannot project field +`
+        // （`examples/theorem_proving` 的 add_cong / add_cong_complex 即此）。
+        // 放行后 `val_match` 的 `Flex` 臂让候选通过，实例选择与类型钉住交给后续合一
+        // （与 out 位通配同一条既有机制）。
         let typ_ok = matches!(
             &recv_typ,
-            Val::Sum(..) | Val::U(_) | Val::LiteralType | Val::Pi(..)
+            Val::Sum(..) | Val::U(_) | Val::LiteralType | Val::Pi(..) | Val::Flex(..)
         ) || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
         if !typ_ok {
             return Ok(None);
