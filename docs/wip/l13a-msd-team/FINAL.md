@@ -519,7 +519,32 @@ out 位取提示。
 `l13a_prelude_hooks` 4(+1 ignored)、`l13_quote_pending` 4 全绿。
 
 这一条把本轮系列的总账收在：**HDL prelude 747 → 1**（且那 1 条与 L13 一致）。
-**余下（§9.10 之后，1 条）**：
+### 9.11 第十一部分（已落地）：删掉 vacuous `enum SwitchKey` —— HDL prelude 1 → 0
+
+**根因**（`L13A_DBG_REDEF` 白盒打印）：`hdl-bus.typort:329` 的
+`enum SwitchKey { default }` 是**死代码**（它自己的注释就写 “Unused — 纯占位”），
+但 L13a 把 enum 构造子按**裸名**登记进全局 decl 表，于是构造子 `default` 占住了名字；
+hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都报
+`redefine default` 被丢弃——连带 `case (x) L: … default: … endcase` 的标签位解析到
+`SwitchKey.default`（类型 `SwitchKey`），于是文档承诺的 `default:` 标签在**两个引擎**
+里都不可用。
+
+**修复**：删掉这个 vacuous enum（5 行）。`def default` 随即注册成功，`CaseDefault`
+标签可解析。注意这是**共享 prelude** 的改动，L13 参考版同样受益。
+
+**实测**：全量 prelude（core + HDL + show）**0 失败 decl**（此前 1）；装载 37.9s。
+
+**新增门禁**（`tests/l13a_prelude_hooks.rs`，都 `#[ignore]`、各约 40s）：
+
+- `full_prelude_loads_without_failed_decls`：全量装载后**不得有**任何失败 decl ——
+  装载完备度的总门禁（与 L13 参考版对齐）；
+- `verilog_compat_default_label_resolves`：`def dflt: CaseDefault = default` 能通过。
+
+**账**：本轮系列 HDL prelude **747 → 0**；core 0；`--features l13a --lib` 1321/0；
+五组回归钉 + 两条 `--ignored` 门禁全绿。
+
+（附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
+SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。

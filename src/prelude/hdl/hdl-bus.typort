@@ -322,11 +322,8 @@ enum FSMEntryPoint {
 //  Switch Statement DSL
 // ============================================================
 
-/// Vestigial marker for the default arm of the switch DSL. Unused — the checked
-/// switch form states exhaustiveness explicitly through `switchFinalEnum` and
-/// the `scCons`/`shEnum` case chain of hdl-enum.typort (HDL040). Kept as the
-/// placeholder name for a future dedicated default arm.
-enum SwitchKey {
-    /// Fallback entry point (the first declared state).
-    default
-}
+// 2026-12-09：删除 vacuous 的 `enum SwitchKey { default }`（从未被引用，注释也写明
+// “Unused”）。它的构造子 `default` 以**裸名**进全局 decl 表，恰好占住
+// hdl-verilog-compat 的 `def default: CaseDefault` 需要的名字——后者每次装载都报
+// `redefine default`，连带 `case (x) L: ... default: ... endcase` 的标签位解析到
+// 错误的类型。删掉死代码后两者都恢复（HDL prelude 0 失败）。
