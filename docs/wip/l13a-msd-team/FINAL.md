@@ -450,6 +450,33 @@ Rust 内建 `check_comb_cycles(md.name, joinEdges(...))`，L13a 的 Cxt 从未�
    求解器按具体实例解出。
 4. 这条做通后 `decoderValueUInt` 应转 Ok，HDL 段只剩 `redefine default`——
    **那是 prelude 自身的名字撞车，L13 参考版同样会丢第二条**，即装载完备度与参考版持平。
+#### 9.9 续：期望类型定向派发的两次实验（都已回退，记录以免重蹈）
+
+为修最后一条（`decoderValueUInt`），按 §9.9 的设计实现了一版：
+
+1. `Instance.full_arguments`（未过滤实参）＋ `Synth::out_param_candidate`（out 位代入后
+   与期望比对——兜底实例因 out 与 self 同源被排除）；
+2. `Synth::synth_hinted`（根目标实例过滤）＋ `Infer.out_hint`；
+3. `check` 新增 `(Raw::Obj(x, f), expected)` 分支：把期望作为提示设进 `out_hint`；
+4. `solve_trait` 从 trait Sum 的 out 位取值给提示。
+
+**实测 1**：只上 1–4、不加别的 —— prelude 仍是 **2 败**，`decoderValueUInt` 不变。
+白盒追踪（`L13A_DBG_HINT`）显示：`check` 分支确实命中、`trait_wrap` 拿到
+`hint=Some(Option[Nat])`、根目标过滤后只留具体实例（`kept=1`），但派发项的 `$$` 元变量
+在**应用/隐式插入阶段**就被 `solve_trait` 解成了兜底实例，把 `?O` 钉成 `Self`——
+此后 `check` 的 `Option[Nat] ?O` 合一才失败。顺序是「实例先解、期望后到」。
+
+**实测 2**：再加「out 位未解时 `solve_trait` 推迟（返回 None，留到 `solve_multi_trait`）」
+—— prelude 一次从 2 败掉到 **572 败**（1.1s 就大面积失败）：运算符派发（`Add`/`Mul` 的
+out 位 `O`）在很多位置**必须**靠兜底/首个实例先解出来（`?227.+` 之类全部未解），
+推迟会把整片 `+`/`*` 打掉。已整体回退（工作树回到 HEAD）。
+
+**结论**：不能靠「全局推迟」或「全局实例排序」；也不能只给求解器加提示。正确的着力点是
+**在 `check` 定向派发里先把派发结果的 out 元变量钉成期望类型**（再做 `$$` 的实例求解），
+即把「期望」写进合成项的 trait 断言，而不是事后过滤实例。这需要改动合成项构造
+（`trait_wrap` 目前不知道期望类型，`$$` 的断言实参是通配/未解 meta）。下一轮从这里入手，
+并保留 `out_param_candidate` + `full_arguments` 作为「按 out 值筛实例」的原语（本次实现
+已验证它们在根目标上工作，`kept=1/3`）。
 **余下（§9.9 之后，2 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
