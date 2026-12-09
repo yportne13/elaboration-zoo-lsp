@@ -720,8 +720,38 @@ impl Compiler {
                                     field_sum.clone(),
                                 ));
                                 self.cur_path.push((name.data.to_string(), details.len()));
-                                let walked =
-                                    self.walk_con(infer, cn, csubs, dom.clone(), u.clone(), &cxt)?;
+                                // **真实分量优先**（2026-12-10，各层同码）：被匹配值已经
+                                // force 成当前构造子的 `Val::SumCase` 时，字段的实际值就是
+                                // `head_val.bname`（卡住投影，force 在读点用 `project` 归约）。
+                                // 把它当作子模式 walk 的 `head_val`，内层「头部精化」才能把
+                                // **真实被匹配变量**（如 `a`）解成构造子值；传占位 rigid `u`
+                                // 只会精化占位符（L13a 的 `adder_proof` 基例实测）。`u` 仍用于
+                                // ctor_datas（重建精化值时必须用槽位变量，否则成环）。
+                                let forced_head =
+                                    infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone()));
+                                let scrut_is_ctor = matches!(
+                                    &forced_head,
+                                    Val::SumCase { case_name: c, .. } if c.data == name.data
+                                );
+                                let projected = if scrut_is_ctor {
+                                    super::project(&forced_head, &bname)
+                                        .map(|p| infer.force(cxt.decl(), p))
+                                } else {
+                                    None
+                                };
+                                let field_head = match projected {
+                                    Some(p) => p,
+                                    // 投影不出来时退回占位 rigid（旧行为）
+                                    None => u.clone(),
+                                };
+                                let walked = self.walk_con(
+                                    infer,
+                                    cn,
+                                    csubs,
+                                    dom.clone(),
+                                    field_head,
+                                    &cxt,
+                                )?;
                                 self.cur_path.pop();
                                 match walked {
                                     Walk::Matched(d, c) => (d, c),

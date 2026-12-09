@@ -35,15 +35,14 @@ pub(super) fn project<'a>(v: V, name: &str) -> Option<V> {
                 params.iter().find(|p| p.name == name).map(|p| p.val)
             }
             XCell::SumCase { typ, datas, .. } => {
-                let params = match v_xcell_of(*typ) {
-                    XCell::Sum { params, .. } => params,
-                    _ => return None,
-                };
-                params
-                    .iter()
-                    .find(|p| p.name == name)
-                    .map(|p| p.val)
-                    .or_else(|| datas.iter().find(|d| d.name == name).map(|d| d.val))
+                // 索引参数先查；`typ` 不是裸 `Sum`（如 σ 包裹形态）时**继续查字段**，
+                // 不能直接放弃（2026-12-10，与 L07-L12 的 `project` 同款修复）。
+                if let XCell::Sum { params, .. } = v_xcell_of(*typ) {
+                    if let Some(p) = params.iter().find(|p| p.name == name) {
+                        return Some(p.val);
+                    }
+                }
+                datas.iter().find(|d| d.name == name).map(|d| d.val)
             }
             _ => None,
         },

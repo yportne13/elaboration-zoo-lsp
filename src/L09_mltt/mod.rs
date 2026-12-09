@@ -2204,20 +2204,23 @@ fn project(v: &Val, name: &Span<SmolStr>) -> Option<Val> {
             .find(|(n, ..)| n == name)
             .map(|(_, v, _, _)| (**v).clone()),
         Val::SumCase { typ, datas, .. } => {
-            let params = match typ.as_ref() {
-                Val::Sum(_, params, _) => params,
-                _ => return None,
-            };
-            params
+            // 先查类型索引参数，再查构造子字段。**`typ` 不一定是裸 `Sum`**
+            // （经 σ 包裹后是 `VSub(Sum, σ)`）：以前 `_ => return None` 直接放弃
+            // ——连字段名都不再查，于是「已匹配成构造子值的元组」的第二字段投影
+            // 失败（2026-12-10，L13a 的 `adder_proof` 基例实测；各层同码）。
+            if let Val::Sum(_, params, _) = typ.as_ref() {
+                if let Some(v) = params
+                    .iter()
+                    .find(|(n, ..)| n == name)
+                    .map(|(_, v, _, _)| (**v).clone())
+                {
+                    return Some(v);
+                }
+            }
+            datas
                 .iter()
-                .find(|(n, ..)| n == name)
-                .map(|(_, v, _, _)| (**v).clone())
-                .or_else(|| {
-                    datas
-                        .iter()
-                        .find(|(n, _, _)| n == name)
-                        .map(|(_, v, _)| (**v).clone())
-                })
+                .find(|(n, _, _)| n == name)
+                .map(|(_, v, _)| (**v).clone())
         }
         _ => None,
     }

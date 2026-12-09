@@ -648,6 +648,18 @@ impl Compiler {
                     };
                     // 绑定器的"值"：一律 fresh rigid（模式变量，可被特化方程解出）
                     let u = Val::vvar(cxt.lvl);
+                    // **已知字段值的定义式绑定**（2026-12-10）：被匹配值已 force 成
+                    // 当前构造子的 `Val::SumCase` 时，字段的实际值 = `head_val.字段名`。
+                    // 简单绑定器（`Any`/`Bind`/隐式缺省）此前只绑一个裸 rigid，于是
+                    // `let (x, y) = (zero, zero); … x …` 里 `x` 不可归约——依赖它的类型/
+                    // 证明卡住（L13 参考版同形程序 Ok）。这里把槽位在 σ 里解成该字段值
+                    // （与 dpm-nbe 的「变量绑定到值」一致；运行时槽仍由 env prepend 供值）。
+                    let projected_slot = match &infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone())) {
+                        Val::SumCase { case_name: c, .. } if c.data == name.data => {
+                            super::project(&infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone())), &bname)
+                        }
+                        _ => None,
+                    };
                     let (detail, new_cxt) = match sub {
                         None => {
                             let lvl = cxt.lvl;
@@ -752,6 +764,17 @@ impl Compiler {
                             }
                         }
                     };
+                    // `Any` / 隐式缺省绑定器：把槽位解成已知字段值（Con 子模式由
+                    // 内层 walk 自己完成精化，不能在这里重复解）。
+                    if !matches!(detail, PatternDetail::Con(..)) {
+                        if let Some(v) = &projected_slot {
+                            let lvl = new_cxt.lvl - 1;
+                            if lvl.0 < new_cxt.lvl.0 && !self.sub.has(lvl) {
+                                self.sub =
+                                    Subst::extend(&self.sub, lvl, wrap_sub(&self.sub, v.clone()));
+                            }
+                        }
+                    }
                     cxt = new_cxt;
                     details.push(detail);
                     ctor_datas.push((bname.clone(), Rc::new(u.clone()), bicit));
