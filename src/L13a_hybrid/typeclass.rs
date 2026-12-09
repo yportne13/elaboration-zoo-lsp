@@ -24,6 +24,9 @@ pub struct Assertion {
 #[derive(Debug, Clone)]
 pub struct Instance {
     pub assertion: Assertion,
+    /// **未过滤**的实参向量（含 out 位）：期望类型定向派发（2026-12-09）要用
+    /// out 位的声明值与期望比对。
+    pub full_arguments: Vec<Val>,
     pub dependencies: List<Assertion>,
     pub lvl: Span<SmolStr>,
 }
@@ -92,6 +95,8 @@ pub struct Synth {
     pub class_instances: FxHashMap<String, Vec<Instance>>,
     /// Information about each `subgoal` being solved.
     assertion_table: Vec<(Assertion, TableEntry)>,
+    /// 期望类型定向派的过滤提示：`(out 掩码, 期望类型)`，只作用于根目标。
+    out_hint: Option<(Vec<bool>, Val)>,
     /// The "final" answer for the algorithm.
     root_answer: Option<Span<SmolStr>>,
 }
@@ -197,6 +202,42 @@ impl Synth {
         }
     }
 
+
+    /// 期望类型定向派的**实例过滤**（2026-12-09）：实例断言第 1 实参与 `recv`
+    /// 一阶匹配得到替换后，out 位代入的声明值必须与 `expected` 再匹配一次。
+    /// 兜底实例（`impl[T] Into[T] for T`）的 out 位与 self 同源，代入后 = recv
+    /// ≠ expected，自然被排除；具体实例的 out 位代入后 = expected ✓。
+    pub fn out_param_candidate(&self, inst: &Instance, recv: &Val, expected: &Val, out_mask: &[bool]) -> bool {
+        let full = &inst.full_arguments;
+        if full.len() != out_mask.len() {
+            return false;
+        }
+        let mut subst = FxHashMap::default();
+        if !Self::val_match(recv, &full[0], &mut subst) {
+            return false;
+        }
+        for (i, is_out) in out_mask.iter().enumerate().skip(1) {
+            if !*is_out {
+                continue;
+            }
+            let Some(concrete) = Self::subst_instance_arg(&full[i], &subst) else {
+                return false;
+            };
+            let mut s2 = FxHashMap::default();
+            if !Self::val_match(expected, &concrete, &mut s2) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 带期望类型过滤的求解入口：只对**根目标**的实例集合做 out 位过滤。
+    pub fn synth_hinted(&mut self, assertion: Assertion, out_mask: &[bool], expected: &Val) -> Option<Span<SmolStr>> {
+        self.out_hint = Some((out_mask.to_vec(), expected.clone()));
+        let r = self.synth(assertion);
+        self.out_hint = None;
+        r
+    }
     pub fn clean(&mut self) {
         self.generator_stack.clear();
         self.resume_stack.clear();
@@ -448,7 +489,22 @@ impl Synth {
             },
         ));
         // Find instances to try for this subgoal.
-        let instances = self.class_instances.get(&subgoal.name).unwrap().clone();
+        let mut instances = self.class_instances.get(&subgoal.name).unwrap().clone();
+        // 根目标的期望定向过滤（2026-12-09）：只保留 out 位代入后与期望匹配的实例。
+        if self.generator_stack.is_empty() {
+            if let Some((mask, expected)) = self.out_hint.clone() {
+                if let Some(recv) = subgoal.arguments.first().cloned() {
+                    let kept: Vec<Instance> = instances
+                        .iter()
+                        .filter(|i| self.out_param_candidate(i, &recv, &expected, &mask))
+                        .cloned()
+                        .collect();
+                    if !kept.is_empty() {
+                        instances = kept;
+                    }
+                }
+            }
+        }
         // Try instances from the beginning (more specific first).
         let index = 0usize;
         // Always push a generator node.

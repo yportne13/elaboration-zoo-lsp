@@ -935,6 +935,10 @@ pub struct Infer {
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
+    /// 期望类型定向派的提示：(方法名, 期望类型)。`check` 在投影位置设置；
+    /// `trait_wrap` 用它把合成项 trait 断言的 out 位与返回类型钉成期望类型；
+    /// `solve_trait` 用它按 out 值过滤实例。
+    pub(crate) out_hint: Option<(smol_str::SmolStr, VTy)>,
     // ── 观察面（L07/L08 移植，2026-11-23）───────────────────────────────────
     pub(crate) lsp_collect: bool,
     /// 悬浮表：(使用处 span, 定义处 span, 渲染串)。owned 快照，轮界清空。
@@ -1019,6 +1023,7 @@ impl Infer {
             trait_definition: FxHashMap::default(),
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
+            out_hint: None,
             lsp_collect: false,
             hover_table: Vec::new(),
             completion_table: Vec::new(),

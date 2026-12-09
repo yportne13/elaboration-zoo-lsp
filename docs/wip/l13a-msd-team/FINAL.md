@@ -494,7 +494,32 @@ out 位取提示。
 有期望时把 out 参数从合成 let 的参数表里去掉。两条都需要一个 `Raw` 变量替换器
 （~50 行，注意遮蔽捕获）。本轮时间用尽，代码已回退到 HEAD（prelude 仍 2 败、全量绿）；
 下次直接从这里接着做。
-**余下（§9.9 之后，2 条）**：
+### 9.10 第十部分（已落地）：期望类型定向派发 —— HDL 2 → 1（与参考版持平）
+
+**做法**（对应 §9.9 的设计，第三/四次实验的收敛版）：
+
+1. `Instance.full_arguments`：保存**未过滤**的断言实参（含 out 位）；
+2. `Synth::out_param_candidate`：用 `val_match(recv, full[0])` 的替换去具体化 out 位，
+   再与期望比对——兜底实例的 out 位与 self 同源，代入后 = recv ≠ expected 自然被排除；
+3. `Synth::synth_hinted`：只对**根目标**按 out 值过滤实例；
+4. `Infer.out_hint` + `check` 新增 `(Raw::Obj(x, f), expected)` 分支：期望类型进提示；
+5. `trait_wrap`：单 out 位且有期望时，把**合成项断言的 out 位**、**返回类型**、
+   **方法参数**里的 out 参数名都换成期望项（`quote` → `tm_to_raw` + `raw_subst_var`）；
+6. `solve_trait`：out 位已解出具体值时按它过滤实例。
+
+**顺带修掉一个健全性洞**：`solve_trait` 过去对「实例类型与目标类型的合一」写的是
+`let _ = self.unify(...)`——失败被忽略。钉死断言 out 位之后，兜底实例会顶替具体实例，
+让 `def u(a: Nat): Option[Nat] = a.into` **静默通过**。现在该合一失败即视为实例不可用
+（如实报错，不猜）。这正是 `tests/l13a_into_dispatch.rs` 的健全性钉。
+
+**实测**：HDL 段 2 → **1**；剩下的 `hdl-verilog-compat #8 redefine default` 是 prelude
+自身顶层 `def default` 撞名，**L13 参考版同样丢第二条** ⇒ L13a 的 prelude 装载完备度
+与参考版**持平**。core 0；`--features l13a --lib` 1321/0；回归钉：
+`l13a_into_dispatch` 4、`l13a_compose_regression` 4、`l13a_inherent_impl` 7、
+`l13a_prelude_hooks` 4(+1 ignored)、`l13_quote_pending` 4 全绿。
+
+这一条把本轮系列的总账收在：**HDL prelude 747 → 1**（且那 1 条与 L13 一致）。
+**余下（§9.10 之后，1 条）**：
 
 - `hdl-ops` 70：首败 `hdl-ops #1 <impl>: can't unify UInt[[width]] == UInt[[width]]`
   （两侧渲染相同却不等，其后级联）。

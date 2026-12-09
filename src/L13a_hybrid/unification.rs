@@ -804,10 +804,36 @@ impl Infer {
                 return Ok(None);
             }
             self.trait_solver.clean();
-            if let Some(instance_name) = self.trait_solver.synth(Assertion {
+            // **out 位定向**（2026-12-09）：out 位已解出具体值时按它过滤实例，否则
+            // 兜底实例（`impl[T] Into[T] for T`）先命中会把 out 解成 Self。
+            let out_hint = {
+                let outs: Vec<usize> = out_param
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| **o)
+                    .map(|(i, _)| i)
+                    .collect();
+                if outs.len() == 1 {
+                    match params.get(outs[0]) {
+                        Some((_, v, _, _)) => {
+                            let v = self.force_deep(decl, (**v).clone());
+                            if matches!(v, Val::Flex(..)) { None } else { Some(v) }
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            };
+            let assertion = Assertion {
                 name: name.data.to_string(),
                 arguments: args.clone(),
-            }) {
+            };
+            let synth_res = match &out_hint {
+                Some(exp) => self.trait_solver.synth_hinted(assertion, &out_param, exp),
+                None => self.trait_solver.synth(assertion),
+            };
+            if let Some(instance_name) = synth_res {
                 let ret = self.infer_expr(cxt, Raw::Var(instance_name));
                 let (tm, _) = match self.insert(cxt, ret) {
                     Ok(x) => x,
@@ -818,7 +844,11 @@ impl Infer {
                 };
                 let val = self.eval(decl, &cxt.env, &tm);
                 if let Val::SumCase { typ, .. } = &val {
-                    let _ = self.unify(decl, cxt.lvl, cxt, (**typ).clone(), x.clone(), None);
+                    // **实例类型必须与目标类型合一**（2026-12-09）：这里以前忽略合一结果，
+                    // 于是「实例其实不匹配」也能被当成解——期望定向派发把断言 out 位钉死
+                    // 之后，兜底实例会顶替具体实例（`a.into : Option[Nat]` 被静默接受）。
+                    // 现在失败即视为该实例不可用：如实报错，不猜。
+                    self.unify(decl, cxt.lvl, cxt, (**typ).clone(), x.clone(), None)?;
                 }
                 Ok(Some((tm, val)))
             } else {

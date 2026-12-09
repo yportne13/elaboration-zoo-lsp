@@ -171,6 +171,18 @@ impl Infer {
                 compiler.compile(self, typ, tm.clone(), &clauses, cxt, expected)?;
                 Ok(Tm::Match(Box::new(tm), compiler.pats))
             }
+            // 期望类型定向的投影派发（2026-12-09）：`x.into : UInt[vw]` 这类
+            // 「out 参数由期望类型决定」的投影，靠 infer 模式选实例会先命中兜底
+            // (`impl[T] Into[T] for T`) ⇒ 结果类型是 Self 本身，与期望判不等。
+            // 这里把期望类型作为提示交给 trait_wrap；没有合格实例时退回无提示路径。
+            (Raw::Obj(x, f), expected) => {
+                let saved = self.out_hint.replace((f.data.clone(), expected.clone()));
+                let inferred = self.infer_expr(cxt, Raw::Obj(x, f));
+                self.out_hint = saved;
+                let (t_inferred, inferred_type) = self.insert(cxt, inferred)?;
+                self.unify_catch(decl, cxt, expected, inferred_type)?;
+                Ok(t_inferred)
+            }
             // 一般情形：推断 + 合一
             (t, expected) => {
                 let x = self.infer_expr(cxt, t);
@@ -770,6 +782,7 @@ impl Infer {
                         name: effective_trait_name.data.to_string(),
                         arguments: trait_param,
                     },
+                    full_arguments: trait_param_named,
                     dependencies: List::new(),
                     lvl: effective_trait_name.clone().map(|_| SmolStr::new(&typ_name)),
                 };
@@ -928,6 +941,13 @@ impl Infer {
         let wildcard = Val::Flex(MetaVar(u32::MAX), List::new());
         // clone 方法表（旧实现同款；trait_wrap 每调用一次的已知成本项）
         let table = self.trait_definition.clone();
+        // 期望类型提示（2026-12-09）：`check` 在投影位置设置；只在该方法、且 trait 恰有
+        // 一个 out 位时生效。用途：把合成项 trait 断言的 out 位与返回类型钉成期望类型。
+        let hint: Option<Val> = self
+            .out_hint
+            .as_ref()
+            .filter(|(m, _)| m.as_str() == t.data.as_str())
+            .map(|(_, e)| e.clone());
         let mut traits = Vec::new();
         let mut has_method = false;
         for (trait_name, (trait_params, out_param, methods)) in table.iter() {
@@ -957,13 +977,17 @@ impl Infer {
                 }
             }
             self.trait_solver.clean();
-            let synth_ok = self
-                .trait_solver
-                .synth(Assertion {
-                    name: trait_name.clone(),
-                    arguments: args.clone(),
-                })
-                .is_some();
+            let assertion = Assertion {
+                name: trait_name.clone(),
+                arguments: args.clone(),
+            };
+            let synth_ok = match &hint {
+                Some(exp) if out_param.iter().filter(|x| **x).count() == 1 => self
+                    .trait_solver
+                    .synth_hinted(assertion, out_param, exp)
+                    .is_some(),
+                _ => self.trait_solver.synth(assertion).is_some(),
+            };
 
             if synth_ok {
                 traits.push((
@@ -971,6 +995,7 @@ impl Infer {
                     trait_params.clone(),
                     method.clone(),
                     instantiated,
+                    out_param.clone(),
                 ));
             }
         }
@@ -979,6 +1004,7 @@ impl Infer {
             trait_params,
             (methods_name, methods_params, ret_type, _default_body),
             instantiated,
+            out_param,
         )) = traits.into_iter().next()
         else {
             if has_method {
@@ -988,6 +1014,32 @@ impl Infer {
                 )));
             }
             return Ok(None);
+        };
+        // **out 位钉成期望类型**（2026-12-09）：期望已知且 trait 恰一个 out 位时，把
+        // 合成项断言里该位、返回类型以及方法参数里的 out 参数名都换成期望项
+        // （`quote` → `tm_to_raw` 引回）。否则派发项的 out 是未解 meta，兜底实例
+        // `impl[T] Into[T] for T` 会先把它解成 Self（`p.into : UInt[vw]` 实测）。
+        let out_pos = out_param.iter().position(|x| *x);
+        let exp_raw: Option<Raw> = hint
+            .as_ref()
+            .filter(|_| out_param.iter().filter(|x| **x).count() == 1)
+            .and_then(|exp| {
+                let tm = self.quote(cxt.decl(), cxt.lvl, exp.clone());
+                self.tm_to_raw(cxt, &tm)
+            });
+        let (ret_type, methods_params) = match (&exp_raw, out_pos) {
+            (Some(exp), Some(oi)) if oi > 0 => {
+                let out_name = trait_params[oi].0.data.clone();
+                let sub = |t: &Raw| Self::raw_subst_var(t, out_name.as_str(), exp);
+                (
+                    sub(&ret_type),
+                    methods_params
+                        .iter()
+                        .map(|(n, ty, ic)| (n.clone(), sub(ty), *ic))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => (ret_type.clone(), methods_params.clone()),
         };
         // 合成项：let $m : Π(params ++ [$$: Trait self params, $this: Self] ++ methodParams)
         //              -> ret = λ... . $$.$m $this args ; $m x
@@ -1001,15 +1053,18 @@ impl Infer {
             let mut params = trait_params.clone();
             params.push((
                 methods_name.clone().map(|_| SmolStr::new("$$")),
-                trait_params
-                    .iter()
-                    .map(|x| x.0.clone())
-                    .fold(
-                        Raw::Var(methods_name.clone().map(|_| SmolStr::new(&trait_name))),
-                        |ret, x| {
-                            Raw::App(Box::new(ret), Box::new(Raw::Var(x)), Either::Icit(Icit::Impl))
-                        },
-                    ),
+                {
+                    let mut ret =
+                        Raw::Var(methods_name.clone().map(|_| SmolStr::new(&trait_name)));
+                    for (i, x) in trait_params.iter().enumerate() {
+                        let arg = match (&exp_raw, out_param.get(i)) {
+                            (Some(exp), Some(true)) if i > 0 => exp.clone(),
+                            _ => Raw::Var(x.0.clone()),
+                        };
+                        ret = Raw::App(Box::new(ret), Box::new(arg), Either::Icit(Icit::Impl));
+                    }
+                    ret
+                },
                 Icit::Impl,
             ));
             params.push((
@@ -1065,6 +1120,61 @@ impl Infer {
             }),
         );
         Ok(Some(self.infer_expr(cxt, decl_raw)?))
+    }
+
+    /// `Raw` 里的**变量替换**：`Raw::Var(name)` → `rep`（不在同名绑定器下替换，
+    /// 避免遮蔽捕获）。只用于期望类型定向派发：把 trait 的 out 参数名换成期望项。
+    fn raw_subst_var(t: &Raw, name: &str, rep: &Raw) -> Raw {
+        match t {
+            Raw::Var(x) if x.data == name => rep.clone(),
+            Raw::Var(_) | Raw::U(_) | Raw::Hole | Raw::LiteralIntro(_) => t.clone(),
+            Raw::Obj(h, f) => Raw::Obj(Box::new(Self::raw_subst_var(h, name, rep)), f.clone()),
+            Raw::App(f, a, i) => Raw::App(
+                Box::new(Self::raw_subst_var(f, name, rep)),
+                Box::new(Self::raw_subst_var(a, name, rep)),
+                i.clone(),
+            ),
+            Raw::Lam(x, i, b) => Raw::Lam(
+                x.clone(),
+                i.clone(),
+                Box::new(if x.data == name { (**b).clone() } else { Self::raw_subst_var(b, name, rep) }),
+            ),
+            Raw::Pi(x, i, a, b) => Raw::Pi(
+                x.clone(),
+                i.clone(),
+                Box::new(Self::raw_subst_var(a, name, rep)),
+                Box::new(if x.data == name { (**b).clone() } else { Self::raw_subst_var(b, name, rep) }),
+            ),
+            Raw::Let(x, ty, val, body) => Raw::Let(
+                x.clone(),
+                Box::new(Self::raw_subst_var(ty, name, rep)),
+                Box::new(Self::raw_subst_var(val, name, rep)),
+                Box::new(if x.data == name { (**body).clone() } else { Self::raw_subst_var(body, name, rep) }),
+            ),
+            Raw::Match(scrut, arms) => Raw::Match(
+                Box::new(Self::raw_subst_var(scrut, name, rep)),
+                arms.iter()
+                    .map(|(p, b)| (p.clone(), Self::raw_subst_var(b, name, rep)))
+                    .collect(),
+            ),
+            Raw::Sum(n, params, cases, u) => Raw::Sum(
+                n.clone(),
+                params
+                    .iter()
+                    .map(|(pn, i, pr)| (pn.clone(), i.clone(), Self::raw_subst_var(pr, name, rep)))
+                    .collect(),
+                cases.clone(),
+                *u,
+            ),
+            Raw::SumCase { typ, case_name, datas } => Raw::SumCase {
+                typ: Box::new(Self::raw_subst_var(typ, name, rep)),
+                case_name: case_name.clone(),
+                datas: datas
+                    .iter()
+                    .map(|(dn, d, i)| (dn.clone(), Self::raw_subst_var(d, name, rep), i.clone()))
+                    .collect(),
+            },
+        }
     }
 
     /// `Tm`（`quote` 的产物，de Bruijn 索引）→ `Raw`（parser AST 形态）。
