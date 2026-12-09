@@ -123,10 +123,22 @@ impl Infer {
                         }
                     }
                     _ => {
-                        // 不可逆的 spine（实参不是裸 rigid）：解不出来 ≠ 矛盾。
-                        // P3 第二刀：rename/invert/solve 族的失败一律 Undecided。
-                        self.note_unify_kind(super::UnifyKind::Undecided);
-                        Err(UnifyError)
+                        // 不可逆的 spine 项（不是裸 rigid）：**按剪枝处理**而不是直接失败
+                        // （2026-12-09）。模式分支里创建的 meta 脊柱常含构造子值
+                        // （`Val::SumCase`：`Opt::some(m)` 之类）——该 meta 仍可能被解成
+                        // **不依赖**该槽的值（例如类型 `Nat`）。这里把它当 sentinel 级别
+                        // 记入 `nlvars`：`invert` 生成的 Pruning 在该位取 None，语义与
+                        // 「非线性（重复）rigid」同路；`solve_with_pren` 保留原 meta 类型
+                        // 的 Π 层数（= spine 长度）不变，解若真的依赖该槽，`rename` 仍会
+                        // 失败 ⇒ 不会把判不出来的当成相等。
+                        const SENTINEL: u32 = u32::MAX;
+                        nlvars.insert(SENTINEL);
+                        Ok((
+                            dom + 1,
+                            ren,
+                            nlvars,
+                            fsp.prepend((Lvl(SENTINEL), a.head().unwrap().1)),
+                        ))
                     }
                 }
             }
