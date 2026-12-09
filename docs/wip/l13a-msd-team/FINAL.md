@@ -543,6 +543,33 @@ hdl-verilog-compat 的 `def default: CaseDefault = caseDefault` 每次装载都�
 **账**：本轮系列 HDL prelude **747 → 0**；core 0；`--features l13a --lib` 1321/0；
 五组回归钉 + 两条 `--ignored` 门禁全绿。
 
+### 9.12 全量跑测试时发现的 **pre-existing** L13 缺陷（未修，记录）
+
+`cargo test --features l13a` 全量通过，除 **2 条既有失败**（与本轮改动无关，已用
+`git stash` 单独验证：改动前的 HEAD 同样失败）：
+
+- `tests/namespace_tests.rs::cross_file_inherent_method_dispatches`
+- `tests/namespace_tests.rs::closing_and_reopening_inherent_provider_keeps_dispatch`
+
+两者都 panic 在 `src/L13_namespace/mod.rs:3241`（`lookup_meta`）：
+`index out of bounds: the len is 2869 but the index is 2874`。
+
+**机制判断**：meta 表被截断（`src/L13_namespace/elaboration.rs:771` / `:3526` 的
+`self.meta.truncate(meta_before)`），而 decl 表里的值仍持有被截断区间里的
+`MetaVar`——测试流程是先处理 `a.typort`、再处理 `b.typort`（LSP 的 change 序列），
+`b` 的装载 force 到 `a` 时期留下、已失效的 meta 索引 ⇒ 越界 panic。
+
+**影响**：LSP 是常驻进程，panic 等于杀掉服务（AGENTS.md 明令禁止）。这是**参考实现**
+(L13) 自身的缺陷，不在本轮 L13a 的范围内，但必须在下一轮修。
+
+**修法方向**：
+
+1. 回滚单位改成**每个 decl**，且只回滚失败的 decl（就是 L13a `elab_decls` 的
+   continue-on-failure 纪律）——成功 decl 的值可能引用本次新建的 meta，不能截；
+2. 或者 meta 回滚**不低于任何已存值引用的最高 meta 索引**（给 decl 表条目登记水位，
+   或对值做一次「无游离 meta」检查后再截）；
+3. `lookup_meta` 的越界只能算症状：把它变成誠實的内部错误（不是 panic）是兜底，
+   真正的修法是 1 或 2。
 （附注：`docs/prelude-round-4-2026-10-10.md`、`docs/hdl-stream-fsm-design.md` 里把
 SwitchKey 记为占位 enum 的段落描述的是删除前的状态，保留作历史记录。）
 
