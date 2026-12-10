@@ -2232,9 +2232,39 @@ fn project(v: &Val, name: &Span<SmolStr>) -> Option<Val> {
     }
 }
 
-/// quote/rename 卡住 match 的分支体时用的 decl 表：所有全局值换成指向自身的
-/// 中性 `Val::Decl`，防止递归定义在求值分支体时被重展开。enum 类型本体的值
-/// （`Val::Sum`）保持原样——构造子值的 `typ` 槽需要真实的 Sum 值。
+/// 该全局值是否是**构造子函数**：`λ(隐式参数, 字段) → SumCase{…}`。
+///
+/// enum 的构造子登记为「对 binders 折叠的 `Raw::Lam`，体是 `Raw::SumCase`」。
+/// 空构造子（`false`/`true`/`zero`）折叠后不带 `Lam`，值就是 `Val::SumCase`；
+/// 带参构造子（`succ`/`cons`/`nil`）的值是 `Val::Lam`。
+///
+/// **存根表不得 stub 它**（2026-12-10 跨章修复，L13a 实测归因）：
+/// 存根表的唯一目的是阻断**递归定义**的无界 δ 展开；构造子函数不是递归定义、
+/// 体是规范形、再展开也不增长。把它 stub 成中性 `Decl` 只会让
+/// `match (succ k) {…}` 这类**以构造子为 scrutinee 的 ι-redex 在存根表下永远
+/// 归约不了** ⇒ `quote` 读回成「卡在构造子上的 match」，与已归约形态差恰好
+/// 一步 ι，判等永远失败；`quote` 也因此**不是同余**，读回规则随之失效。
+fn is_ctor_like(v: &Val) -> bool {
+    let Val::Lam(_, _, clos) = v else {
+        return false;
+    };
+    let mut tm: &Tm = &clos.1;
+    loop {
+        match tm {
+            Tm::Lam(_, _, body) => tm = body,
+            Tm::SumCase { .. } => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// quote/rename 卡住 match 的分支体时用的 decl 表：把**可展开的递归定义**换成
+/// 指向自身的中性 `Val::Decl`，防止其在求值分支体时被重展开。
+///
+/// **规范形一律保留**（和类型头 `Sum`、空构造子值 `SumCase`、字面量）以及
+/// **构造子函数**（见 [`is_ctor_like`]）——它们不含 redex，保留既是 ι 能进行
+/// 的前提，也无 δ 风险。幂等性不变：递归定义归一为 `Decl(自身名, [])`，
+/// 对简化表再简化逐项不变（缓存安全）。
 ///
 /// 生产入口走 [`Infer::simpl_decl_cached`]（按 `Decls::ver` 旁表缓存）；本
 /// 函数保持纯构建语义（供缓存 miss 与直接调用）。
@@ -2242,9 +2272,13 @@ fn simpl_decl(decl: &Decls) -> Decls {
     let map = decl
         .iter()
         .map(|(k, e)| {
-            let val = match &e.val {
-                Val::Sum(..) => e.val.clone(),
-                _ => Val::Decl(k.clone(), List::new()),
+            let val = if matches!(e.val, Val::Sum(..))
+                || is_ctor_like(&e.val)
+                || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
+            {
+                e.val.clone()
+            } else {
+                Val::Decl(k.clone(), List::new())
             };
             (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
         })

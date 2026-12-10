@@ -2714,13 +2714,59 @@ fn project(v: &Val, name: &Span<SmolStr>) -> Option<Val> {
 ///
 /// 生产入口走 [`Infer::simpl_decl_cached`]（按 `Decls::ver` 旁表缓存）；本
 /// 函数保持纯构建语义（供缓存 miss 与直接调用）。
+/// 该全局值是否是**构造子函数**：`λ(隐式参数, 字段) → SumCase{…}`。
+///
+/// enum 的构造子登记为「对 binders 折叠的 `Raw::Lam`，体是 `Raw::SumCase`」
+/// （见 `elaboration.rs:511-543`）。空构造子（`false`/`true`/`zero`，无参无字段）
+/// 折叠后**不带 `Lam`**，其值就是 `Val::SumCase`；带参构造子（`succ`/`cons`/`nil`）
+/// 的值是 `Val::Lam`。
+///
+/// 为什么要区分（2026-12-10）：存根表存在的理由只有一个——阻断**递归定义**的
+/// 无界 δ 展开。构造子函数**不是递归定义**、体是规范形、再展开也不会增长，
+/// 把它 stub 成中性 `Decl` 只会让 `match (succ k) {…}` 这类**以构造子为
+/// scrutinee 的 ι-redex 在存根表下永远归约不了**，于是被 `quote` 读回成一个
+/// 「卡在构造子上的 match」——与另一侧已归约的形态差恰好一步 ι（实测
+/// `examples/adder_proof` 的 `vec_adder_correct`，合法前缀复现 `prefix_20`）。
+///
+/// 判定只需看**闭包体 Tm 骨架**（Lam 链末端是 `SumCase`），不 force、不求值、
+/// 不查表 ⇒ 构建一次耗时 O(层数)，与 simpl 本身同阶。
+fn is_ctor_like(v: &Val) -> bool {
+    let Val::Lam(_, _, clos) = v else {
+        return false;
+    };
+    let mut tm: &Tm = &clos.1;
+    loop {
+        match tm {
+            Tm::Lam(_, _, body) => tm = body,
+            Tm::SumCase { .. } => return true,
+            _ => return false,
+        }
+    }
+}
+
 fn simpl_decl(decl: &Decls) -> Decls {
     let map = decl
         .iter()
         .map(|(k, e)| {
-            let val = match &e.val {
-                Val::Sum(..) => e.val.clone(),
-                _ => Val::Decl(k.clone(), List::new()),
+            // ── 只 stub **可展开的递归定义**，规范形一律保留（2026-12-10 修复）──
+            // 存根表存在的唯一理由：阻断递归定义的无界 δ 展开。故被 stub 掉的
+            // 必须是"还能再展开"的东西；**规范形**（和类型头 `Sum`、空构造子值
+            // `SumCase`、字面量）和**构造子函数**（`λ(隐式参数, 字段) → SumCase`）
+            // 都不含 redex、再 force 也不增长，保留它们没有 δ 风险。
+            //
+            // 反之若 stub 掉构造子函数（`succ`/`cons`/`nil` 的值是 `Lam`），
+            // `match (succ k) {…}` 这类**以构造子为 scrutinee 的 ι-redex 在存根表下
+            // 就永远归约不了** ⇒ `quote` 读回成「卡在构造子上的 match」，与另一侧
+            // 已归约的形态差恰好一步 ι（实测 `examples/adder_proof` 的
+            // `vec_adder_correct`，合法前缀复现 `target/tmp/prefix_20.typort`）。
+            // 这同时让 `quote` 恢复成**同余**——读回才重新是可靠的判等依据。
+            let val = if matches!(e.val, Val::Sum(..))
+                || is_ctor_like(&e.val)
+                || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
+            {
+                e.val.clone()
+            } else {
+                Val::Decl(k.clone(), List::new())
             };
             (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
         })
@@ -2962,11 +3008,27 @@ pub(crate) enum ReadbackGate {
     Never,
 }
 
+/// 读回判等的触发条件。
+///
+/// **默认 `Always`**（2026-12-10 修复后改）：`quote` 在修正存根表（只 stub
+/// 递归定义、保留规范形与构造子函数）之后**重新成为同余**——同一个值在任何
+/// 位置都读回成同一个项，两侧读回相同 ⇒ 两侧同义。于是读回是一条**健全**的
+/// 判等规则，不再需要靠「env 长度不同」这种表示层的启发式来当触发器。
+///
+/// 历史：默认曾是 `EnvLen`，理由是 `quote` 昂贵、且当时它**不是**同余
+/// （存根表下 ι-redex 不归约），无条件读回会把「结构快路径本可命中的情形」
+/// 拖成两次深 quote。修正存根表之后这个理由不再成立：实测
+/// `examples/adder_proof.typort` 与 `target/tmp/prefix_20.typort` 只有在
+/// 无条件读回下才判 Ok（默认 EnvLen 仍 Err）。
+///
+/// 代价：读回本身仍受 `MATCH_CMP_BUDGET`（每顶层调用 64 次）与
+/// `lossy_readback` 守卫约束，故不会无界；实测该示例 debug 39 s → 108 s。
+/// 若需退货：`L13A_READBACK_GATE=envlen`。
 pub(crate) static READBACK_GATE: std::sync::LazyLock<ReadbackGate> =
     std::sync::LazyLock::new(|| match std::env::var("L13A_READBACK_GATE").ok().as_deref() {
-        Some("always") => ReadbackGate::Always,
+        Some("envlen") => ReadbackGate::EnvLen,
         Some("never") => ReadbackGate::Never,
-        _ => ReadbackGate::EnvLen,
+        _ => ReadbackGate::Always,
     });
 
 /// `L13A_COMPOSE_MODE=fixpoint`：unify 侧把嵌套卡住 match 折叠到不动点再比较。
