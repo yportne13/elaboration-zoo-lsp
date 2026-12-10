@@ -136,6 +136,9 @@ pub enum Decl {
         /// impl 里的关联类型赋值（特性 #12）：`type Elem = X`。
         /// 按 trait 的声明序补进实例的隐式参数；缺省时用 trait 的默认值。
         assoc: Vec<(Span<SmolStr>, Option<Raw>)>,
+        /// `static def`（特性 #14）：**不挂 `this`**，按限定名 `Type.method`
+        /// 登记成顶层 def（实例方法走记录 + trait_wrap，静态方法走字典名）。
+        statics: Vec<Decl>,
         need_create: bool,
     },
 }

@@ -661,6 +661,7 @@ impl Infer {
                 trait_params,
                 methods,
                 assoc,
+                statics,
                 need_create,
             } => {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
@@ -854,6 +855,48 @@ impl Infer {
                         body: ret,
                     },
                 )?;
+                // ── `static def`（缺口特性 #14）──────────────────────────
+                // 静态方法**不挂 `this`**：不参与记录，按限定名 `Type.method`
+                // 登记成顶层 def（L12 的字典名已经是扁平键，构造子就用 `Name.mk`）。
+                // 只支持实例类型写成裸名（`impl Foo { … }`）的情形：泛型实例
+                // （`impl[T] … for T`）的静态方法需要按实例实例化命名空间，
+                // 那是另一层机制，这里明确不支持而不是静默登记到错误的名字下。
+                let mut c = c;
+                if !statics.is_empty() {
+                    let Some(type_key) = (match &name {
+                        Raw::Var(n) => Some(n.data.to_string()),
+                        _ => None,
+                    }) else {
+                        return Err(Error::new(
+                            "`static def` 只支持实例类型为裸类型名（例：impl Foo { static def f … }）"
+                                .to_owned(),
+                        ));
+                    };
+                    for st in statics.iter() {
+                        let Decl::Def {
+                            name: m_name,
+                            params: m_params,
+                            ret_type: m_ret,
+                            body: m_body,
+                        } = st
+                        else {
+                            continue;
+                        };
+                        let qualified = m_name
+                            .clone()
+                            .map(|_| SmolStr::new(format!("{}.{}", type_key, m_name.data)));
+                        let (_, _, nc) = self.infer_owned(
+                            c,
+                            Decl::Def {
+                                name: qualified,
+                                params: m_params.clone(),
+                                ret_type: m_ret.clone(),
+                                body: m_body.clone(),
+                            },
+                        )?;
+                        c = nc;
+                    }
+                }
                 Ok((DeclTm::TraitImpl, Val::U(0), c))
             }
         }

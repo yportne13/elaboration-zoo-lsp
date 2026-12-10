@@ -3203,5 +3203,47 @@ impl Has for Nat {
     );
 }
 
+// 缺口特性 #14：static 方法（不挂 this，按限定名调用）
+// --------------------------------------------------------------------------------
+
+/// `impl Foo { static def f … }` 登记成 `Foo.f`，不占实例记录，也不吃 `this`。
+#[test]
+fn test_static_method_is_callable_via_qualified_name() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+impl Nat {
+    static def fresh(x: Nat): Nat = x
+}
+
+println(Nat.fresh zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "静态方法应按限定名可调用，实际: {out}");
+}
+
+/// static 不是实例方法：`zero.fresh` 不应被解析（否则说明它混进了记录）。
+#[test]
+fn test_static_method_is_not_an_instance_method() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+impl Nat {
+    static def fresh(x: Nat): Nat = x
+}
+
+println(zero.fresh zero)
+"#,
+    );
+    assert!(!err.is_empty(), "静态方法不应能按实例访问，实际: {err}");
+}
+
+
 
 

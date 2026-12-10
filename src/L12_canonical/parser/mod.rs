@@ -1075,10 +1075,12 @@ fn p_pi_impl_binder_option<'a: 'b, 'b>(
         .parse(input, state)
 }
 
-/// impl 体里的一项：方法定义或缺省/赋值（特性 #12：`type Elem = X`）。
+/// impl 体里的一项：方法定义、关联类型赋值（特性 #12 `type Elem = X`）
+/// 或静态方法（特性 #14 `static def …`）。
 enum ImplItem {
     Method(Decl),
     Assoc(Span<SmolStr>, Option<Raw>),
+    Static(Decl),
 }
 
 /// trait 体里的一项：方法（签名 + 可选默认体，特性 #11）或关联类型声明（特性 #12）。
@@ -1164,7 +1166,16 @@ fn p_impl_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
             let _ = kw;
             ImplItem::Assoc(name, value)
         });
-    p_def.map(ImplItem::Method).or(assoc).parse(input, state)
+    // `static def …`（特性 #14）：L12 没有 static 关键字（Ident 文本），按文本识别
+    let stat = (
+        smolstr(Ident),
+        p_def,
+    )
+        .map(|(kw, d)| {
+            let _ = kw;
+            ImplItem::Static(d)
+        });
+    p_def.map(ImplItem::Method).or(assoc).or(stat).parse(input, state)
 }
 fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     let for_form = (
@@ -1181,10 +1192,12 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
         .map(|(_, params, trait_name, trait_params, _, name, items)| {
             let mut methods = Vec::new();
             let mut assoc = Vec::new();
+            let mut statics = Vec::new();
             for item in items {
                 match item {
                     ImplItem::Method(d) => methods.push(d),
                     ImplItem::Assoc(n, v) => assoc.push((n, v)),
+                    ImplItem::Static(d) => statics.push(d),
                 }
             }
             Decl::ImplDecl {
@@ -1194,6 +1207,7 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 trait_params,
                 methods,
                 assoc,
+                statics,
                 need_create: false,
             }
         });
@@ -1206,10 +1220,12 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
         .map(|(kw, params, name, items)| {
             let mut methods = Vec::new();
             let mut assoc = Vec::new();
+            let mut statics = Vec::new();
             for item in items {
                 match item {
                     ImplItem::Method(d) => methods.push(d),
                     ImplItem::Assoc(n, v) => assoc.push((n, v)),
+                    ImplItem::Static(d) => statics.push(d),
                 }
             }
             let synth = match &name {
@@ -1226,6 +1242,7 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 trait_name: kw.map(|_| SmolStr::new(&synth)),
                 methods,
                 assoc,
+                statics,
                 need_create: true,
             }
         });
