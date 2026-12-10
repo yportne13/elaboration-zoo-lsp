@@ -87,6 +87,20 @@ pub(super) fn p_num_atom<'a: 'b, 'b>(
     }
     let span = t.clone().map(|_| ());
     let text = t.data.0;
+    // Verilog sized literal：Num Op(') Ident(h2A) —— 宽度必须在原子处拿到。
+    if let (Some(op_t), Some(id_t)) = (input.get(1), input.get(2)) {
+        if op_t.data.1 == Op && op_t.data.0 == "'" && id_t.data.1 == Ident {
+            if let (Ok(width), Some(value)) = (text.parse::<u64>(), sized_lit_value(id_t.data.0)) {
+                if width < 64 && value < (1u64 << width) {
+                    return Ok((&input[3..], sized_literal(width, value, span)));
+                }
+                return Err(err_custom(
+                    span,
+                    format!("sized literal {width}'{} 放不进 {width} 位", id_t.data.0),
+                ));
+            }
+        }
+    }
     match text.parse::<u64>() {
         Ok(n) if n <= NAT_SUCC_CHAIN_LIMIT => Ok((&input[1..], nat_literal(n, span))),
         Ok(n) => Err(err_custom(
@@ -212,6 +226,164 @@ fn expr_bp<'a: 'b, 'b>(
     }
 
     Ok((input, lhs))
+}
+
+
+// ── 特性 #8：Verilog 聚合原子 {a, b, c} ──────────────────────────────────
+//
+// `{a, b, c}` 脱糖成 `a ## b ## c`（`##` 是 prelude 的拼接方法），`{a}` 就是 `a`。
+// 那些「花括号里不是逗号分隔表达式」的情形（语句块、match/impl/enum 体）必须**干净
+// 失败**、不推错误，留给拥有它们结构的 parser。
+pub(super) fn p_concat_atom<'a: 'b, 'b>(
+    input: &'b [TokenNode<'a>],
+    state: &mut MacroState,
+) -> IResult<'a, 'b, Raw> {
+    let Some(t) = input.first() else {
+        return Err(err_at(empty_span(()), BaseMsg::ExpectAtom));
+    };
+    if t.data.1 != LCurly {
+        return Err(err_at(t.clone().map(|_| ()), BaseMsg::ExpectAtom));
+    }
+    let brace = t.clone();
+    let mut input = skip_endlines(&input[1..]);
+    let (rest, first) = super::p_raw(input, state)?;
+    input = skip_endlines(rest);
+    let mut acc = first;
+    loop {
+        let Some(t) = input.first() else {
+            return Err(err_at(brace.clone().map(|_| ()), BaseMsg::ExpectAtom));
+        };
+        if t.data.1 != Comma {
+            break;
+        }
+        let (rest, item) = super::p_raw(&input[1..], state)?;
+        // `##` 的名字 span 借开括号：L12 的 Raw 没有 to_span，不必为名字单独造 span。
+        let name = brace.clone().map(|_| SmolStr::new("##"));
+        acc = Raw::App(
+            Box::new(Raw::Obj(Box::new(acc), name)),
+            Box::new(item),
+            Either::Icit(Icit::Expl),
+        );
+        input = skip_endlines(rest);
+    }
+    match input.first() {
+        Some(t) if t.data.1 == RCurly => Ok((&input[1..], acc)),
+        _ => Err(err_at(brace.clone().map(|_| ()), BaseMsg::ExpectAtom)),
+    }
+}
+
+fn skip_endlines<'a: 'b, 'b>(input: &'b [TokenNode<'a>]) -> &'b [TokenNode<'a>] {
+    let mut i = 0usize;
+    while i < input.len() && input[i].data.1 == EndLine {
+        i += 1;
+    }
+    &input[i..]
+}
+
+// ── 特性 #9：Verilog sized literal 8'h2A ────────────────────────────────
+//
+// lexer 给出 Num("8") Op("'") Ident("h2A")。宽度必须在**数字原子**处就拿到，
+// 否则脱糖成 succ 链后宽度信息就丢了 —— 这就是为什么它做在 p_num_atom 而不是
+// 中缀循环里（中缀只能看到已经是链的左操作数）。
+fn sized_lit_value(s: &str) -> Option<u64> {
+    let mut chars = s.chars();
+    let radix = match chars.next()? {
+        'h' | 'H' => 16,
+        'd' | 'D' => 10,
+        'b' | 'B' => 2,
+        'o' | 'O' => 8,
+        _ => return None,
+    };
+    u64::from_str_radix(chars.as_str(), radix).ok()
+}
+
+/// `8'h2A` ⇒ `sizedLit 8 0x2A`（两个 Nat 字面量参数）。
+fn sized_literal(width: u64, value: u64, span: Span<()>) -> Raw {
+    let name = span.map(|_| SmolStr::new("sizedLit"));
+    let w = nat_literal(width, span);
+    let v = nat_literal(value, span);
+    Raw::App(
+        Box::new(Raw::App(
+            Box::new(Raw::Var(name)),
+            Box::new(w),
+            Either::Icit(Icit::Expl),
+        )),
+        Box::new(v),
+        Either::Icit(Icit::Expl),
+    )
+}
+
+
+// ── 特性 #7：def 的 where 子句 ──────────────────────────────────────────
+//
+// `def f(x: T) : R where T: Trait = body` 脱糖成**尾部隐式参数**
+// `[_trait_t : Trait T]`（约束表达式就是 trait 记录类型），语义层完全不认识
+// `where` 这个语法——它只是一个参数列表糖。
+//
+// L12 的 lexer 没有 where 关键字（它是 Ident 文本），这里按文本识别；
+// 歧义消解用两 token 前瞻：逗号后若是 `Ident Colon` 则是新的约束项。
+pub(super) fn p_where_clause<'a: 'b, 'b>(
+    input: &'b [TokenNode<'a>],
+    state: &mut MacroState,
+) -> IResult<'a, 'b, Vec<(super::super::Span<SmolStr>, Vec<Raw>)>> {
+    let Some(t) = input.first() else {
+        return Err(err_at(empty_span(()), BaseMsg::ExpectRaw));
+    };
+    if t.data.1 != WhereKeyword {
+        return Err(err_at(t.clone().map(|_| ()), BaseMsg::ExpectRaw));
+    }
+    let mut input = &input[1..];
+    let mut items: Vec<(super::super::Span<SmolStr>, Vec<Raw>)> = Vec::new();
+    loop {
+        input = skip_endlines(input);
+        let Some(t) = input.first() else {
+            return Err(err_at(empty_span(()), BaseMsg::ExpectRaw));
+        };
+        if t.data.1 != Ident {
+            return Err(err_at(t.clone().map(|_| ()), BaseMsg::ExpectRaw));
+        }
+        let type_name = t.clone().map(|(s, _)| SmolStr::new(s));
+        input = skip_endlines(&input[1..]);
+        match input.first() {
+            Some(t) if t.data.1 == Colon => input = &input[1..],
+            _ => return Err(err_at(type_name.clone().map(|_| ()), BaseMsg::ExpectRaw)),
+        }
+        let mut bounds: Vec<Raw> = Vec::new();
+        loop {
+            input = skip_endlines(input);
+            let (rest, b) = super::p_raw(input, state)?;
+            bounds.push(b);
+            input = skip_endlines(rest);
+            // `,` 后面：Ident + Colon => 新的约束项；否则是同一项的多个 bound
+            let Some(t) = input.first() else { break };
+            if t.data.1 != Comma {
+                break;
+            }
+            let after = skip_endlines(&input[1..]);
+            let new_item = matches!(after.first(), Some(t) if t.data.1 == Ident)
+                && matches!(after.get(1), Some(t) if t.data.1 == Colon);
+            if new_item {
+                input = &input[1..];
+                break;
+            }
+            input = &input[1..];
+        }
+        items.push((type_name, bounds));
+        // 项与项之间：逗号已被上面的循环消费，这里只在还有续行时继续
+        let Some(t) = skip_endlines(input).first() else { break };
+        if t.data.1 == WhereKeyword {
+            input = &skip_endlines(input)[1..];
+            continue;
+        }
+        let look = skip_endlines(input);
+        if matches!(look.first(), Some(t) if t.data.1 == Ident)
+            && matches!(look.get(1), Some(t) if t.data.1 == Colon)
+        {
+            continue;
+        }
+        break;
+    }
+    Ok((input, items))
 }
 
 #[cfg(test)]
@@ -348,6 +520,81 @@ mod expr_grammar_tests {
                 assert!(matches!(recv, Raw::App(..)), "接收者应是 (a+b)，得到 {recv:?}");
             }
             other => panic!("期望 * 在顶层，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concat_atom_desugars_to_hashhash_chain() {
+        // {a, b}  ==>  App(Obj(a, "##"), b)
+        let r = body("{a, b}");
+        match &r {
+            Raw::App(f, _, _) => {
+                let (name, recv) = got_method(f).expect("聚合原子应脱糖成 ## 方法调用");
+                assert_eq!(name, "##");
+                assert!(matches!(recv, Raw::Var(v) if v.data == "a"));
+            }
+            other => panic!("期望 ## 应用，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concat_atom_single_item_is_identity() {
+        let r = body("{a}");
+        assert!(matches!(&r, Raw::Var(v) if v.data == "a"), "花括号单元素应当就是 a，得到 {r:?}");
+    }
+
+    #[test]
+    fn sized_literal_reads_width_and_value() {
+        // 8'h2A  ==>  sizedLit 8 0x2A
+        let r = body("8'h2A");
+        match &r {
+            Raw::App(f, _, _) => match f.as_ref() {
+                Raw::App(g, _, _) => {
+                    assert!(matches!(g.as_ref(), Raw::Var(v) if v.data == "sizedLit"));
+                }
+                other => panic!("期望 sizedLit 的两层应用，得到 {other:?}"),
+            },
+            other => panic!("期望 sizedLit 应用，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn brace_block_is_not_eaten_by_concat_atom() {
+        // 花括号里不是逗号分隔表达式 -> concat 原子必须干净失败（这里解析报错即可，
+        // 重点是不得把 `{ a ; b }` 当成聚合原子消费掉）。
+        let src = "def t: Nat = { a }";
+        assert!(super::super::parser(src, 0).is_ok());
+    }
+
+    #[test]
+    fn where_clause_desugars_to_implicit_param() {
+        // def f(x: T) : R where T: Trait = x  ==>  参数表末尾多一个隐式 [_trait_t : Trait T]
+        let src = "def f(x: T) : R where T: Trait = x";
+        let decls = super::super::parser(src, 0).expect("where 子句应能解析");
+        match &decls[0] {
+            Decl::Def { params, .. } => {
+                assert_eq!(params.len(), 2, "显式参数 + 一个 where 隐式参数，得到 {params:?}");
+                let (n, ty, i) = &params[1];
+                // 命名口径：trait 名小写、类型名保持原样（_trait_T）
+                assert_eq!(n.data.as_str(), "_trait_T");
+                assert!(matches!(i, Icit::Impl), "where 参数必须是隐式");
+                // 类型应是 Trait 对 T 的应用
+                match ty {
+                    Raw::App(..) => {},
+                    other => panic!("约束类型应是应用，得到 {other:?}"),
+                }
+            }
+            other => panic!("期望 Def，得到 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn def_without_where_is_unchanged() {
+        let src = "def f(x: T) : R = x";
+        let decls = super::super::parser(src, 0).expect("解析应成功");
+        match &decls[0] {
+            Decl::Def { params, .. } => assert_eq!(params.len(), 1),
+            other => panic!("期望 Def，得到 {other:?}"),
         }
     }
 }

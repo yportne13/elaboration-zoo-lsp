@@ -611,6 +611,8 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         .or(smolstr(Str).map(|x| Raw::LiteralIntro(x.map(|s| unescape(&s)))))
         // 数字字面量（缺口特性 #2）：就地脱糖成 Nat.zero / Nat.succ 链
         .or(ops::p_num_atom)
+        // Verilog 聚合原子 {a, b}（缺口特性 #8）：非逗号列表时干净失败
+        .or(ops::p_concat_atom)
         .or(paren(p_raw))
         .parse(input, state)
 }
@@ -932,15 +934,66 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
         (kw(T![:]), p_raw).map(|(_, x)| x).option(),
+        // where 子句（缺口特性 #7）：解析期脱糖成尾部隐式参数，见 ops::p_where_clause
+        ops::p_where_clause.option(),
         kw(T![=]),
         kw(EndLine).option(),
         p_raw,
     )
-        .map(|(_, name, params, ret, _, _, body)| Decl::Def {
-            name,
-            params,
-            ret_type: ret.unwrap_or(Raw::Hole),
-            body,
+        .map(|(_, name, params, ret, where_clause, _, _, body)| {
+            let mut params = params;
+            if let Some(items) = where_clause {
+                for (type_name, bounds) in items {
+                    for bound in bounds {
+                        // 约束项写成 trait 记录类型： Trait Type arg1 arg2 …
+                        let trait_name = match &bound {
+                            Raw::Var(n) => n.data.clone(),
+                            Raw::App(head, _, _) => match head.as_ref() {
+                                Raw::Var(n) => n.data.clone(),
+                                _ => SmolStr::new(""),
+                            },
+                            _ => SmolStr::new(""),
+                        };
+                        let inst_name = SmolStr::new(format!(
+                            "_{}_{}",
+                            trait_name.to_lowercase(),
+                            type_name.data
+                        ));
+                        let mut app = Raw::App(
+                            Box::new(Raw::Var(type_name.clone().map(|_| trait_name.clone()))),
+                            Box::new(Raw::Var(type_name.clone())),
+                            Either::Icit(Icit::Impl),
+                        );
+                        // bound 自己的显式实参按应用序追加成隐式实参
+                        let mut args: Vec<&Raw> = Vec::new();
+                        let mut cur = &bound;
+                        while let Raw::App(head, arg, _) = cur {
+                            args.push(arg.as_ref());
+                            cur = head.as_ref();
+                        }
+                        for arg in args.into_iter().rev() {
+                            app = Raw::App(
+                                Box::new(app),
+                                Box::new(arg.clone()),
+                                Either::Icit(Icit::Impl),
+                            );
+                        }
+                        let name_span = crate::parser_lib::Span {
+                            data: inst_name,
+                            start_offset: type_name.start_offset,
+                            end_offset: type_name.end_offset,
+                            path_id: type_name.path_id,
+                        };
+                        params.push((name_span, app, Icit::Impl));
+                    }
+                }
+            }
+            Decl::Def {
+                name,
+                params,
+                ret_type: ret.unwrap_or(Raw::Hole),
+                body,
+            }
         })
         .parse(input, state)
 }
