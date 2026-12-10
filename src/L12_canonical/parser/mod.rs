@@ -1075,6 +1075,18 @@ fn p_pi_impl_binder_option<'a: 'b, 'b>(
         .parse(input, state)
 }
 
+/// impl 体里的一项：方法定义或缺省/赋值（特性 #12：`type Elem = X`）。
+enum ImplItem {
+    Method(Decl),
+    Assoc(Span<SmolStr>, Option<Raw>),
+}
+
+/// trait 体里的一项：方法（签名 + 可选默认体，特性 #11）或关联类型声明（特性 #12）。
+enum TraitItem {
+    Method(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>),
+    Assoc(Span<SmolStr>, Option<Raw>),
+}
+
 /// trait 声明：`trait Name[params] { def m(x: A): B  ... }`（方法只有签名）。
 fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     // 方法签名 + 可选默认体（`def m(x: A): B = body`；特性 #11）
@@ -1087,7 +1099,19 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
         (kw(T![:]), p_raw).map(|(_, x)| x),
         (kw(T![=]), p_raw).map(|(_, x)| x).option(),
     )
-        .map(|(_, name, params, ret, body)| (name, params, ret, body));
+        .map(|(_, name, params, ret, body)| TraitItem::Method(name, params, ret, body));
+    // 关联类型声明（特性 #12）：`type Elem` / `type Elem = 默认`。
+    // L12 没有 type 关键字（它是 Ident 文本），按文本识别。
+    let p_assoc_declare = (
+        smolstr(Ident),
+        smolstr(Ident),
+        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
+    )
+        .map(|(kw, name, default)| {
+            let _ = kw;
+            TraitItem::Assoc(name, default)
+        });
+    let p_item = p_def_declare.or(p_assoc_declare);
     (
         kw(TraitKeyword),
         smolstr(Ident),
@@ -1096,19 +1120,52 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
             .option()
             .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         p_pi_impl_binder_option,
-        brace(p_def_declare.many0_sep(kw(EndLine))),
+        brace(p_item.many0_sep(kw(EndLine))),
     )
-        .map(|(_, name, supertraits, params, methods)| Decl::TraitDecl {
-            name,
-            supertraits,
-            params,
-            methods,
+        .map(|(_, name, supertraits, mut params, items)| {
+            let mut methods = Vec::new();
+            let mut assoc_defaults = Vec::new();
+            for item in items {
+                match item {
+                    TraitItem::Method(n, p, r, b) => methods.push((n, p, r, b)),
+                    TraitItem::Assoc(span, default) => {
+                        // 脱糖成尾部隐式参数 [Elem : outParam (Type 0)]（特性 #12）
+                        let out_param = Raw::App(
+                            Box::new(Raw::Var(span.clone().map(|_| SmolStr::new("outParam")))),
+                            Box::new(Raw::U(0)),
+                            Either::Icit(Icit::Expl),
+                        );
+                        params.push((span.clone(), out_param, Icit::Impl));
+                        assoc_defaults.push((span.data.clone(), default));
+                    }
+                }
+            }
+            Decl::TraitDecl {
+                name,
+                supertraits,
+                assoc_defaults,
+                params,
+                methods,
+            }
         })
         .parse(input, state)
 }
 
 /// impl 声明：`impl Trait for T { ... }`（need_create=false）或
 /// inherent `impl T { ... }`（need_create=true，先补建同名合成 trait）。
+fn p_impl_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, ImplItem> {
+    // `type Elem = X`：L12 没有 type 关键字（Ident 文本），按文本识别
+    let assoc = (
+        smolstr(Ident),
+        smolstr(Ident),
+        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
+    )
+        .map(|(kw, name, value)| {
+            let _ = kw;
+            ImplItem::Assoc(name, value)
+        });
+    p_def.map(ImplItem::Method).or(assoc).parse(input, state)
+}
 fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     let for_form = (
         kw(ImplKeyword),
@@ -1119,23 +1176,42 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
             .map(|x| x.and_then(|r| r.ok()).unwrap_or_default()),
         kw(ForKeyword),
         p_raw,
-        brace(p_def.many0_sep(kw(EndLine))),
+        brace(p_impl_item.many0_sep(kw(EndLine))),
     )
-        .map(|(_, params, trait_name, trait_params, _, name, methods)| Decl::ImplDecl {
-            name,
-            params,
-            trait_name,
-            trait_params,
-            methods,
-            need_create: false,
+        .map(|(_, params, trait_name, trait_params, _, name, items)| {
+            let mut methods = Vec::new();
+            let mut assoc = Vec::new();
+            for item in items {
+                match item {
+                    ImplItem::Method(d) => methods.push(d),
+                    ImplItem::Assoc(n, v) => assoc.push((n, v)),
+                }
+            }
+            Decl::ImplDecl {
+                name,
+                params,
+                trait_name,
+                trait_params,
+                methods,
+                assoc,
+                need_create: false,
+            }
         });
     let inherent = (
         kw(ImplKeyword),
         p_pi_impl_binder_option,
         p_raw,
-        brace(p_def.many0_sep(kw(EndLine))),
+        brace(p_impl_item.many0_sep(kw(EndLine))),
     )
-        .map(|(kw, params, name, methods)| {
+        .map(|(kw, params, name, items)| {
+            let mut methods = Vec::new();
+            let mut assoc = Vec::new();
+            for item in items {
+                match item {
+                    ImplItem::Method(d) => methods.push(d),
+                    ImplItem::Assoc(n, v) => assoc.push((n, v)),
+                }
+            }
             let synth = match &name {
                 Raw::Var(n) => format!("$inherent${}", n.data),
                 _ => "$inherent".to_string(),
@@ -1149,6 +1225,7 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 params,
                 trait_name: kw.map(|_| SmolStr::new(&synth)),
                 methods,
+                assoc,
                 need_create: true,
             }
         });

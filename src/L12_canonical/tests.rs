@@ -3116,4 +3116,92 @@ trait Sub: Nope {
     assert!(err.contains("未声明"), "应报 supertrait 未声明，实际: {err}");
 }
 
+// 缺口特性 #12：关联类型（assoc_defaults）
+// --------------------------------------------------------------------------------
+
+/// 默认值：impl 不给 `type Elem = …` 时用 trait 里声明的默认类型。
+#[test]
+fn test_assoc_type_default_is_used_by_impl() {
+    let out = check(
+        r#"
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+}
+
+trait Has {
+    type Elem = Nat
+    def id(x: Elem): Elem
+}
+
+impl Has for Nat {
+    def id(x: Nat): Nat = x
+}
+
+println(zero.id zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "关联类型默认值应参与匹配，实际: {out}");
+}
+
+/// 显式覆盖：impl 的 `type Elem = …` 优先于默认值。
+#[test]
+fn test_assoc_type_impl_override_wins() {
+    let out = check(
+        r#"
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+}
+
+enum B {
+    b
+}
+
+trait Has {
+    type Elem = Nat
+    def id(x: Elem): Elem
+}
+
+impl Has for B {
+    type Elem = B
+    def id(x: B): B = x
+}
+
+println(b.id b)
+"#,
+    );
+    assert_eq!(out.trim(), "B::b", "impl 的关联类型赋值应覆盖默认，实际: {out}");
+}
+
+/// 既没默认值、impl 也没给 —— 必须报错，不得静默留洞。
+#[test]
+fn test_assoc_type_without_default_or_impl_errors() {
+    let err = check_err(
+        r#"
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+}
+
+trait Has {
+    type Elem
+    def id(x: Elem): Elem
+}
+
+impl Has for Nat {
+    def id(x: Nat): Nat = x
+}
+"#,
+    );
+    assert!(
+        err.contains("关联类型"),
+        "应报关联类型缺失，实际: {err}"
+    );
+}
+
+
 

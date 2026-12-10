@@ -538,12 +538,18 @@ impl Infer {
             Decl::TraitDecl {
                 name,
                 supertraits,
+                assoc_defaults,
                 mut params,
                 methods,
             } => {
                 // trait 声明 = 带 out 掩码与方法表的 enum：Self 作第一个隐式参数，
                 // 方法签名成为构造子字段（this: Self 显式接收者 + 方法参数）。
                 self.trait_solver.new_trait(name.data.to_string());
+                // 关联类型默认值（特性 #12）：impl 未给 `type X = …` 时用它
+                if !assoc_defaults.is_empty() {
+                    self.trait_assoc
+                        .insert(name.data.to_string(), assoc_defaults.clone());
+                }
                 // ── supertrait（缺口特性 #13）：环检测 + 传递合并方法表 ──────────
                 // 合并顺序 = own 方法在前、继承方法在后（记录按位置应用，顺序即
                 // 契约）；同名时自己声明的覆盖继承来的。
@@ -654,6 +660,7 @@ impl Infer {
                 trait_name,
                 trait_params,
                 methods,
+                assoc,
                 need_create,
             } => {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
@@ -677,6 +684,7 @@ impl Infer {
                         Decl::TraitDecl {
                             name: trait_name.clone(),
                             supertraits: Vec::new(),
+                            assoc_defaults: Vec::new(),
                             params: params.clone(),
                             methods: new_methods,
                         },
@@ -728,9 +736,36 @@ impl Infer {
                 };
                 self.trait_solver
                     .impl_trait_for(trait_name.data.to_string(), inst);
-                // 合成实例值：Trait.mk self traitParams... method-lambdas...
+                // 关联类型（特性 #12）：按 trait 声明序取值——impl 的 `type X = T`
+                // 优先，缺省用 trait 的默认类型，两者都没有则报错。
+                // 这些值是 trait 的 out 参数：不进求解断言（out 位被滤掉），
+                // 但要按位置喂给 Trait.mk 的隐式参数。
+                let assoc_decls = self
+                    .trait_assoc
+                    .get(trait_name.data.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut assoc_values: Vec<Raw> = Vec::with_capacity(assoc_decls.len());
+                for (assoc_name, default) in assoc_decls.iter() {
+                    let provided = assoc
+                        .iter()
+                        .find(|(n, _)| n.data == *assoc_name)
+                        .and_then(|(_, v)| v.clone());
+                    match (provided, default.clone()) {
+                        (Some(v), _) => assoc_values.push(v),
+                        (None, Some(d)) => assoc_values.push(d),
+                        (None, None) => {
+                            return Err(Error::new(format!(
+                                "关联类型 `{}` 既没有默认值、impl 也没给出（trait `{}`）",
+                                assoc_name, trait_name.data
+                            )))
+                        }
+                    }
+                }
+                // 合成实例值：Trait.mk self traitParams... assocValues... method-lambdas...
                 let mut ret = std::iter::once(name.clone())
                     .chain(trait_params.iter().cloned())
+                    .chain(assoc_values.iter().cloned())
                     .fold(
                         Raw::Var(trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
                         |ret, x| Raw::App(Box::new(ret), Box::new(x), Either::Icit(Icit::Impl)),

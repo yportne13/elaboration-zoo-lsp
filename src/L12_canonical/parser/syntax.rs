@@ -116,6 +116,10 @@ pub enum Decl {
         /// supertrait 名（`trait Sub: Base + Other { … }`；特性 #13）。
         /// 方法在 elaborator 里合并（own 在前、继承在后），并做继承环检测。
         supertraits: Vec<Span<SmolStr>>,
+        /// 关联类型声明（特性 #12）：`type Elem [= 默认类型]`。
+        /// 解析期脱糖成尾部隐式参数 `[Elem : outParam(Type 0)]`；
+        /// impl 里 `type Elem = X` 赋具体值，缺省时用这里的默认值。
+        assoc_defaults: Vec<(SmolStr, Option<Raw>)>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
     },
@@ -129,6 +133,9 @@ pub enum Decl {
         trait_name: Span<SmolStr>,
         trait_params: Vec<Raw>,
         methods: Vec<Decl>,
+        /// impl 里的关联类型赋值（特性 #12）：`type Elem = X`。
+        /// 按 trait 的声明序补进实例的隐式参数；缺省时用 trait 的默认值。
+        assoc: Vec<(Span<SmolStr>, Option<Raw>)>,
         need_create: bool,
     },
 }
