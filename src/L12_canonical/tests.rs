@@ -2972,3 +2972,61 @@ println y
     );
     assert_eq!(out.trim(), "Yes::y");
 }
+
+// 缺口特性 #11：trait 默认方法体
+// --------------------------------------------------------------------------------
+
+/// impl 不提供某方法时由 trait 的默认体补齐，且**按 trait 声明序**（记录按位置应用）。
+/// 这里默认方法排在显式方法之前：若补齐顺序错位，`first 7` 会绑到 `second` 的体。
+#[test]
+fn test_trait_default_method_body_fills_missing_impl_method() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+trait Two {
+    def first(x: Nat): Nat = x
+    def second(x: Nat): Nat
+}
+
+impl Two for Nat {
+    def second(x: Nat): Nat = x
+}
+
+println(zero.first zero)
+"#,
+    );
+    assert_eq!(
+        out.trim(),
+        "Nat::zero",
+        "默认体应把 first 补成恒等，实际输出: {out}"
+    );
+}
+
+/// 反向：既没提供、trait 也没有默认体时必须**报错**，不得静默补洞。
+#[test]
+fn test_trait_missing_method_without_default_errors() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Only {
+    def m(x: Nat): Nat
+}
+
+impl Only for Nat {
+    def other(x: Nat): Nat = x
+}
+"#,
+    );
+    assert!(
+        err.contains("has no default implementation"),
+        "应报缺默认实现的错误，实际: {err}"
+    );
+}
+

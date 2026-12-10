@@ -571,16 +571,18 @@ impl Infer {
                             methods
                                 .into_iter()
                                 .map(|x| {
+                                    // 记录字段只取签名：默认体不参与类型（特性 #11）
+                                    let (m_name, m_params, m_ret, _m_default) = x;
                                     (
-                                        x.0.clone(),
+                                        m_name.clone(),
                                         std::iter::once((
-                                            x.0.clone().map(|_| SmolStr::new("this")),
-                                            Raw::Var(x.0.map(|_| SmolStr::new("Self"))),
+                                            m_name.clone().map(|_| SmolStr::new("this")),
+                                            Raw::Var(m_name.map(|_| SmolStr::new("Self"))),
                                             Icit::Expl,
                                         ))
-                                        .chain(x.1.into_iter())
+                                        .chain(m_params.into_iter())
                                         .rev()
-                                        .fold(x.2, |a, b| {
+                                        .fold(m_ret, |a, b| {
                                             Raw::Pi(b.0.clone(), b.2, Box::new(b.1.clone()), Box::new(a))
                                         }),
                                         Icit::Expl,
@@ -613,7 +615,7 @@ impl Infer {
                                 params,
                                 ret_type,
                                 ..
-                            } => Some((name.clone(), params.clone(), ret_type.clone())),
+                            } => Some((name.clone(), params.clone(), ret_type.clone(), None)),
                             _ => None,
                         })
                         .collect::<Vec<_>>();
@@ -679,6 +681,52 @@ impl Infer {
                         Raw::Var(trait_name.clone().map(|x| SmolStr::new(format!("{x}.mk")))),
                         |ret, x| Raw::App(Box::new(ret), Box::new(x), Either::Icit(Icit::Impl)),
                     );
+                // ── 默认方法补齐（缺口特性 #11）────────────────────────────
+                // 记录按**位置**应用，所以方法表必须按 trait 声明序产出：
+                // impl 提供的方法按名字取、缺的用默认体补；trait 未声明的方法
+                // 追加到尾部（保持既有行为；L12 没有 inherent impl 概念）。
+                let trait_methods = self
+                    .trait_definition
+                    .get(trait_name.data.as_str())
+                    .cloned();
+                let mut ordered: Vec<Decl> = Vec::with_capacity(methods.len());
+                if let Some((_, _, tms)) = trait_methods.clone() {
+                    for (tm_name, tm_params, tm_ret, tm_default) in tms {
+                        let provided = methods.iter().find(|d| {
+                            matches!(d, Decl::Def { name, .. } if name.data == tm_name.data)
+                        });
+                        match (provided, tm_default) {
+                            (Some(d), _) => ordered.push(d.clone()),
+                            (None, Some(body)) => ordered.push(Decl::Def {
+                                name: tm_name,
+                                params: tm_params,
+                                ret_type: tm_ret,
+                                body,
+                            }),
+                            (None, None) => {
+                                return Err(Error::new(format!(
+                                    "method `{}` has no default implementation",
+                                    tm_name.data
+                                )))
+                            }
+                        }
+                    }
+                }
+                for d in methods.iter() {
+                    let known = trait_methods
+                        .as_ref()
+                        .map(|(_, _, tms)| match d {
+                            Decl::Def { name, .. } => {
+                                tms.iter().any(|(n, ..)| n.data == name.data)
+                            }
+                            _ => false,
+                        })
+                        .unwrap_or(false);
+                    if !known {
+                        ordered.push(d.clone());
+                    }
+                }
+                let methods = ordered;
                 for decl in methods.iter() {
                     if let Decl::Def {
                         name: def_name,
@@ -840,7 +888,7 @@ impl Infer {
                 ));
             }
         }
-        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type))) =
+        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type, _default))) =
             traits.into_iter().next()
         else {
             if has_method {

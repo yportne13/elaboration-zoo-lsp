@@ -861,7 +861,9 @@ pub struct Infer {
         (
             Vec<(Span<SmolStr>, Raw, Icit)>,
             Vec<bool>,
-            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw)>,
+            // 方法表：(名字, 参数, 返回类型, **默认体**)。默认体是特性 #11：
+            // impl 未提供该方法时按 trait 声明序补齐（记录按位置应用）。
+            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
         ),
     >,
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的

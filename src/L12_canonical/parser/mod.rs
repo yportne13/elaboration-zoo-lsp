@@ -1077,6 +1077,7 @@ fn p_pi_impl_binder_option<'a: 'b, 'b>(
 
 /// trait 声明：`trait Name[params] { def m(x: A): B  ... }`（方法只有签名）。
 fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
+    // 方法签名 + 可选默认体（`def m(x: A): B = body`；特性 #11）
     let p_def_declare = (
         kw(DefKeyword),
         smolstr(Ident),
@@ -1084,8 +1085,9 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
         (kw(T![:]), p_raw).map(|(_, x)| x),
+        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
     )
-        .map(|(_, name, params, ret)| (name, params, ret));
+        .map(|(_, name, params, ret, body)| (name, params, ret, body));
     (
         kw(TraitKeyword),
         smolstr(Ident),

@@ -106,11 +106,15 @@ pub enum Decl {
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         cases: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Option<Raw>)>,
     },
-    /// trait 声明：只含方法签名（无体），trait 本体脱糖为单构造子 enum。
+    /// trait 声明：方法签名 + **可选默认体**（`def m(x: A): B = body`）。
+    ///
+    /// 默认体是缺口特性 #11 的载体：`impl` 没提供某个方法时由它补齐
+    /// （补齐位置在 elaborator 的 impl 臂，按 trait 声明序——记录是按位置应用的）。
+    /// 补齐逻辑见 `elaboration.rs` 的 ImplDecl 臂。
     TraitDecl {
         name: Span<SmolStr>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
-        methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw)>,
+        methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
     },
     /// impl 声明：`impl Trait for T { ... }` 或 inherent `impl T { ... }`。
     /// `name` 是实例类型（可带泛型应用），`trait_params` 是 trait 的显式
