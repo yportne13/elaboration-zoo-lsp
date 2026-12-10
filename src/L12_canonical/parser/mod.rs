@@ -13,6 +13,7 @@ use macros::*;
 mod lex;
 pub mod syntax;
 mod macros;
+mod ops;
 
 use TokenKind::*;
 
@@ -608,6 +609,8 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         .or(kw(ThisKeyword).map(|s| Raw::Var(s.map(|_| SmolStr::new("this")))))
         .or(kw(Hole).map(|_| Raw::Hole))
         .or(smolstr(Str).map(|x| Raw::LiteralIntro(x.map(|s| unescape(&s)))))
+        // 数字字面量（缺口特性 #2）：就地脱糖成 Nat.zero / Nat.succ 链
+        .or(ops::p_num_atom)
         .or(paren(p_raw))
         .parse(input, state)
 }
@@ -908,7 +911,8 @@ fn p_raw_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
     p_lam
         .or(p_let)
         .or(p_pi)
-        .or(fun_or_spine)
+        // 表达式层（缺口特性 #1）：运算符在 fun_or_spine 之上按绑定力解析
+        .or(ops::p_expr)
         .or(p_match)
         .or(p_new)
         .parse(input, state)
