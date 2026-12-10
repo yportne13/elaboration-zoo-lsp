@@ -869,6 +869,9 @@ pub struct Infer {
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的
     /// 依据——trait 与 enum 共用 Sum 表示，不进 Val/Tm）。
     pub(crate) trait_out_param: FxHashMap<String, Vec<bool>>,
+    /// trait 名 → 它的 supertrait 名（特性 #13）：用于**传递合并**方法表与
+    /// **继承环检测**（`trait A: B`、`trait B: A` 必须报错而不是无限递归）。
+    pub(crate) trait_supertraits: FxHashMap<String, Vec<String>>,
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
@@ -953,6 +956,7 @@ impl Infer {
             meta_expanding: RefCell::new(Vec::new()),
             trait_solver: Synth::new(),
             trait_definition: FxHashMap::default(),
+            trait_supertraits: FxHashMap::default(),
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
             lsp_collect: false,

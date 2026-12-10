@@ -386,6 +386,25 @@ pub(super) fn p_where_clause<'a: 'b, 'b>(
     Ok((input, items))
 }
 
+
+/// 匹配「文本等于 `text` 的 Op token」——L12 的 T! 宏没有 `+`/`*` 之类的规则
+/// （它们都落在通用 Op kind 上），所以分隔符要按文本匹配。
+pub(super) fn op_kw<'a: 'b, 'b>(
+    text: &'static str,
+) -> impl crate::parser_lib_resilient::Parser<&'b [TokenNode<'a>], Span<()>, MacroState, IError> + 'b {
+    move |input: &'b [TokenNode<'a>], _: &mut MacroState| match input.first() {
+        Some(x) if x.data.1 == Op && x.data.0 == text => {
+            let span = x.clone().map(|_| ());
+            input
+                .get(1..)
+                .map(|i| (i, span))
+                .ok_or_else(|| err_at(x.clone().map(|_| ()), BaseMsg::ExpectAtom))
+        }
+        Some(x) => Err(err_at(x.clone().map(|_| ()), BaseMsg::ExpectAtom)),
+        None => Err(err_at(empty_span(()), BaseMsg::ExpectAtom)),
+    }
+}
+
 #[cfg(test)]
 mod expr_grammar_tests {
     use super::super::syntax::{Decl, Either, Icit, Raw};

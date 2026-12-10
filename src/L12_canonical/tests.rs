@@ -3030,3 +3030,90 @@ impl Only for Nat {
     );
 }
 
+// 缺口特性 #13：supertrait（继承方法合并 + 环检测）
+// --------------------------------------------------------------------------------
+
+/// 子 trait 的方法表必须**并入**继承来的方法：impl 缺了继承方法就要报错。
+///（这条是「合并真的发生」的判据——没有合并的话 impl 只提供 sub 就够，不会报缺 base）
+#[test]
+fn test_supertrait_method_is_required_by_subtrait_impl() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Base {
+    def base: Nat
+}
+
+trait Sub: Base {
+    def sub: Nat
+}
+
+impl Sub for Nat {
+    def sub: Nat = zero
+}
+"#,
+    );
+    assert!(
+        err.contains("has no default implementation"),
+        "继承方法 base 应被并入 Sub 的方法表，实际: {err}"
+    );
+}
+
+/// 正例：impl 提供继承方法后，子 trait 的方法可正常派发。
+#[test]
+fn test_supertrait_impl_with_inherited_method_dispatches() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Base {
+    def base(x: Nat): Nat
+}
+
+trait Sub: Base {
+    def sub(x: Nat): Nat
+}
+
+impl Sub for Nat {
+    def base(x: Nat): Nat = x
+    def sub(x: Nat): Nat = x
+}
+
+println(zero.sub zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "子 trait 方法应可派发，实际: {out}");
+}
+
+/// `trait A: A` 是继承环，必须报错（不得无限递归）。
+#[test]
+fn test_supertrait_cycle_is_rejected() {
+    let err = check_err(
+        r#"
+trait A: A {
+    def m(x: A): A
+}
+"#,
+    );
+    assert!(err.contains("继承环"), "应报继承环，实际: {err}");
+}
+
+/// 未声明的 supertrait 必须报错，而不是静默当成不存在。
+#[test]
+fn test_unknown_supertrait_is_rejected() {
+    let err = check_err(
+        r#"
+trait Sub: Nope {
+    def m(x: Sub): Sub
+}
+"#,
+    );
+    assert!(err.contains("未声明"), "应报 supertrait 未声明，实际: {err}");
+}
+
+

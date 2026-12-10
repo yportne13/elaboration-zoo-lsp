@@ -537,12 +537,65 @@ impl Infer {
             }
             Decl::TraitDecl {
                 name,
+                supertraits,
                 mut params,
                 methods,
             } => {
                 // trait 声明 = 带 out 掩码与方法表的 enum：Self 作第一个隐式参数，
                 // 方法签名成为构造子字段（this: Self 显式接收者 + 方法参数）。
                 self.trait_solver.new_trait(name.data.to_string());
+                // ── supertrait（缺口特性 #13）：环检测 + 传递合并方法表 ──────────
+                // 合并顺序 = own 方法在前、继承方法在后（记录按位置应用，顺序即
+                // 契约）；同名时自己声明的覆盖继承来的。
+                let mut methods = methods;
+                if !supertraits.is_empty() {
+                    let mut inherited: Vec<(
+                        Span<SmolStr>,
+                        Vec<(Span<SmolStr>, Raw, Icit)>,
+                        Raw,
+                        Option<Raw>,
+                    )> = Vec::new();
+                    // 已访问集合从自己开始：`trait A: A` 与 `A → B → A` 都会命中
+                    let mut seen: Vec<String> = vec![name.data.to_string()];
+                    let mut stack: Vec<(String, Span<SmolStr>)> = supertraits
+                        .iter()
+                        .map(|s| (s.data.to_string(), s.clone()))
+                        .collect();
+                    while let Some((sup, sup_span)) = stack.pop() {
+                        if seen.iter().any(|x| *x == sup) {
+                            return Err(Error::new(format!(
+                                "trait 继承环：`{}` 经 `{}` 回到自身",
+                                name.data, sup
+                            )));
+                        }
+                        seen.push(sup.clone());
+                        let Some((_, _, smethods)) = self.trait_definition.get(&sup).cloned() else {
+                            return Err(Error::new(format!(
+                                "trait `{}` 未声明：不能作为 `{}` 的 supertrait",
+                                sup, name.data
+                            )));
+                        };
+                        for m in smethods.into_iter() {
+                            if !inherited.iter().any(|(n, ..)| n.data == m.0.data) {
+                                inherited.push(m);
+                            }
+                        }
+                        if let Some(grand) = self.trait_supertraits.get(&sup).cloned() {
+                            for g in grand {
+                                stack.push((g, sup_span.clone()));
+                            }
+                        }
+                    }
+                    for m in inherited {
+                        if !methods.iter().any(|(n, ..)| n.data == m.0.data) {
+                            methods.push(m);
+                        }
+                    }
+                }
+                self.trait_supertraits.insert(
+                    name.data.to_string(),
+                    supertraits.iter().map(|s| s.data.to_string()).collect(),
+                );
                 let mut param = vec![(name.clone().map(|_| SmolStr::new("Self")), Raw::Hole, Icit::Impl)];
                 param.append(&mut params);
                 let out_param = param
@@ -623,6 +676,7 @@ impl Infer {
                         cxt,
                         Decl::TraitDecl {
                             name: trait_name.clone(),
+                            supertraits: Vec::new(),
                             params: params.clone(),
                             methods: new_methods,
                         },

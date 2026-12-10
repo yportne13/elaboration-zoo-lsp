@@ -113,6 +113,9 @@ pub enum Decl {
     /// 补齐逻辑见 `elaboration.rs` 的 ImplDecl 臂。
     TraitDecl {
         name: Span<SmolStr>,
+        /// supertrait 名（`trait Sub: Base + Other { … }`；特性 #13）。
+        /// 方法在 elaborator 里合并（own 在前、继承在后），并做继承环检测。
+        supertraits: Vec<Span<SmolStr>>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
     },
