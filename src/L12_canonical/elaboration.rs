@@ -287,8 +287,12 @@ impl Infer {
             } => {
                 let mut fields: Vec<(Span<SmolStr>, Raw)> = Vec::new();
                 let mut methods: Vec<(Decl, bool)> = Vec::new();
+                let mut stmts: Vec<Raw> = Vec::new();
                 for it in items.iter() {
                     match it {
+                        // 类体语句只能含**类参数/全局**的自由变量，不含 `this`：
+                        // 它在 `create` 里求值、结果丢弃（见下面的 create 体折叠）。
+                        ClassItem::Stmt(e) => stmts.push(e.clone()),
                         ClassItem::Field(n, ty, _v) => {
                             let Some(ty) = ty else {
                                 return Err(Error::new(format!(
@@ -340,7 +344,18 @@ impl Infer {
                         Either::Icit(Icit::Expl),
                     )
                 });
-                let body = field_vals.iter().rev().fold(mk_app, |acc, (n, ty, v)| {
+                // 语句在 `Name.mk` **之前**求值：用 `_` 绑无名槽丢弃结果
+                // （与语句块里非最后语句同一编码）。
+                let body = stmts.iter().rev().fold(mk_app, |acc, e| {
+                    Raw::Let(
+                        empty_span(SmolStr::new("_")),
+                        Box::new(Raw::Hole),
+                        Box::new(e.clone()),
+                        Box::new(acc),
+                    )
+                });
+                // 字段绑定：包在最内层（mk 之前、语句之后）
+                let body = field_vals.iter().rev().fold(body, |acc, (n, ty, v)| {
                     Raw::Let(n.clone(), Box::new(ty.clone()), Box::new(v.clone()), Box::new(acc))
                 });
                 let self_ty = params

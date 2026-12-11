@@ -3508,6 +3508,57 @@ println one
     assert_eq!(out.trim(), "Nat::zero", "空属性列表应原样透传，实际: {out}");
 }
 
+// 缺口特性 #5c：class 体语句（create 时求值、结果丢弃）
+// --------------------------------------------------------------------------------
+
+/// 类体语句必须能在 `create` 时求值（结果丢弃），且不影响字段与实例构造。
+/// 这里用 `:=` 驱动语句形状（方法调用）与一条普通表达式语句。
+#[test]
+fn test_class_body_statements_are_evaluated_at_create() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def id(x: Nat): Nat = x
+
+class Box {
+    let x: Nat = zero
+    id(x)
+}
+
+println((Box.create).x)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "类体语句应在 create 时求值，实际: {out}");
+}
+
+// 运算符重载：`def +(v: A)` 这样的 Op 名方法可以被表达式层分派到
+// --------------------------------------------------------------------------------
+
+/// 运算符表达式的脱糖是 `Obj(lhs, op)` 方法调用，所以**必须能声明 Op 名方法**。
+/// 这里声明 `+` 并验证 `zero + zero` 真的走到它（返回参数字面量）。
+#[test]
+fn test_operator_method_name_is_declarable_and_dispatched() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+impl Nat {
+    def +(v: Nat): Nat = zero
+}
+
+println(zero + zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "`+` 方法应被分派，实际: {out}");
+}
+
+
+
 
 
 

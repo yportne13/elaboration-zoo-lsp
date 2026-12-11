@@ -182,6 +182,9 @@ pub enum ClassItem {
     Field(Span<SmolStr>, Option<Raw>, Raw),
     /// 方法：`def …` / `static def …`（`true` = static，不挂 this）。
     Method(Decl, bool),
+    /// 类体里的**语句**（缺口特性 #5c）：在 `create` 时求值、结果丢弃
+    /// （HDL 里典型的 `result := a + b` 这类驱动语句）。
+    Stmt(Raw),
 }
 
 /// 带属性的声明（缺口特性 #10）：目前只承载 `#[derive(...)]`。

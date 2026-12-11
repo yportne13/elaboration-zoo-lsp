@@ -934,7 +934,9 @@ fn p_raw_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
 fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     (
         kw(DefKeyword),
-        smolstr(Ident),
+        // 方法/定义名允许运算符（`def +(v: A): A`）：运算符表达式的脱糖就是
+        // 方法调用 `Obj(lhs, op)`，没有这个就声明不出被分发的那个方法。
+        smolstr(Ident).or(smolstr(Op)),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
@@ -1171,13 +1173,26 @@ fn p_class_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
         p_raw,
     )
         .map(|(_, name, ty, _, value)| ClassItem::Field(name, ty, value));
+    // 类体语句（缺口特性 #5c）：表达式，或 `lhs := rhs` 驱动语句（结果丢弃）
+    let stmt = (ops::p_expr, (kw(AssignEq), ops::p_expr).map(|(_, x)| x).option())
+        .map(|(lhs, rhs)| match rhs {
+            None => ClassItem::Stmt(lhs),
+            Some(rhs) => {
+                let op_span = empty_span(SmolStr::new(":="));
+                ClassItem::Stmt(Raw::App(
+                    Box::new(Raw::Obj(Box::new(lhs), op_span)),
+                    Box::new(rhs),
+                    Either::Icit(Icit::Expl),
+                ))
+            }
+        });
     // `static def …`（不挂 this）或普通方法
     let stat = (smolstr(Ident), p_def).map(|(kw, d)| {
         let _ = kw;
         ClassItem::Method(d, true)
     });
     let method = p_def.map(|d| ClassItem::Method(d, false));
-    field.or(method).or(stat).parse(input, state)
+    field.or(method).or(stat).or(stmt).parse(input, state)
 }
 
 /// `class Name[params] { 字段/方法 … }`（缺口特性 #5；不带 trait 头）。
