@@ -183,6 +183,8 @@ pub(crate) fn failed_decl_names(t: &Decl) -> Vec<String> {
             v
         }
         Decl::ImplDecl { .. } => vec![],
+        // 属性包装：被包裹声明的名字集（展开后身份不变）
+        Decl::Derive { decl, .. } => failed_decl_names(decl),
         // class：本名 + 各方法限定键（Phase B 展开后它们真的会进 decl 表）
         Decl::Class { name, items, .. } => {
             let mut v = vec![name.data.to_string()];

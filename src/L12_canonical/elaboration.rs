@@ -256,6 +256,20 @@ impl Infer {
     /// `docs/optimal-design/L07-upgrade-bench-2026-11-09.md`）。
     pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
+            // ── #[derive(...)]（缺口特性 #10）：目前只吸收语法，不展开 ────────
+            // 展开需要真正的展开器（L13 的 1400 行 derive.rs：两遍扫描 + 字段级语义）。
+            // **明确报错**而不是静默忽略——静默忽略等于让带派生的程序“看起来通过了”。
+            Decl::Derive { traits, decl } => {
+                if traits.is_empty() {
+                    // 空属性列表没有语义，原样透传
+                    return self.infer_owned(cxt, *decl);
+                }
+                let names: Vec<&str> = traits.iter().map(|t| t.data.as_str()).collect();
+                Err(Error::new(format!(
+                    "derive 尚未支持：{}（需要展开器；本层只吸收 `#[derive(...)]` 语法）",
+                    names.join(", ")
+                )))
+            }
             // ── class（缺口特性 #5）：纯脱糖 ────────────────────────────────
             // 目前是**最小可用**版本，边界写清楚：
             // - 字段**必须标注类型**（Phase A 的「无标注字段靠类型检查器推断」未实现；

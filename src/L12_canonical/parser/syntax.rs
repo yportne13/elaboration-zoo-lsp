@@ -138,6 +138,14 @@ pub enum Decl {
     /// `name` 是实例类型（可带泛型应用），`trait_params` 是 trait 的显式
     /// 类型实参（不含 `for` 后的实例类型本身），`need_create` 标记需先补建
     /// trait 声明（inherent impl 路径）。
+    /// `#[derive(T1, T2, …)] <decl>`（缺口特性 #10）。
+    /// 解析期只做**吸收**：属性从 token 流里吃掉、结构化存进这里；
+    /// 真正的展开（生成 trait impl 等）需要展开器，`elaboration` 侧目前
+    /// **明确报「尚未支持」**而不是静默忽略（静默忽略会让坏程序通过）。
+    Derive {
+        traits: Vec<Span<SmolStr>>,
+        decl: Box<Decl>,
+    },
     /// class 声明（缺口特性 #5）：Phase A 精化字段/方法，Phase B 展开成
     /// struct（单构造子 enum）+ `create` + inherent impl。
     Class {
@@ -176,6 +184,9 @@ pub enum ClassItem {
     Method(Decl, bool),
 }
 
+/// 带属性的声明（缺口特性 #10）：目前只承载 `#[derive(...)]`。
+///
+/// 属性在解析期被吸收进这个包装，**不**改变被包裹的声明；展开交给 elaborator。
 impl Decl {
     /// 声明名（调试用）
     pub fn name(&self) -> String {
@@ -187,6 +198,7 @@ impl Decl {
                 _ => "<impl>".to_owned(),
             },
             Decl::Class { name, .. } => name.data.to_string(),
+            Decl::Derive { decl, .. } => decl.name(),
             Decl::Println(_) => "<println>".to_owned(),
         }
     }

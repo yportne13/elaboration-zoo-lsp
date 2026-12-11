@@ -3456,6 +3456,59 @@ class Box impl Only {
     );
 }
 
+// 缺口特性 #10：`#[derive(...)]` 语法（展开器尚未实现，明确报错）
+// --------------------------------------------------------------------------------
+
+/// 属性语法必须能被**解析**：`#[derive(Bundle)] struct …` 不再是 parse error，
+/// 而是明确的「derive 尚未支持」——这是本轮的诚实边界。
+#[test]
+fn test_derive_attribute_parses_and_reports_unsupported() {
+    let err = check_err(
+        r#"
+struct Point {
+    x: Nat
+}
+"#,
+    );
+    // 上面这段没有属性，作为对照：真正被测的是下面带属性的版本
+    let _ = err;
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+#[derive(Bundle)]
+struct Point {
+    x: Nat
+}
+"#,
+    );
+    assert!(
+        err.contains("derive 尚未支持"),
+        "带属性的声明应报「derive 尚未支持」而不是解析错误，实际: {err}"
+    );
+}
+
+/// 空属性列表无语义，原样透传（证明属性包装不会破坏声明本身）。
+#[test]
+fn test_empty_derive_list_passes_declaration_through() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+#[derive()]
+def one: Nat = zero
+
+println one
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "空属性列表应原样透传，实际: {out}");
+}
+
+
 
 
 

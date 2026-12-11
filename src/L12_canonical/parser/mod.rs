@@ -1737,11 +1737,85 @@ fn p_top<'a: 'b, 'b>(
         .parse(input, state)
 }
 
+/// 声明级属性 `#[derive(A, B)]`（缺口特性 #10）。
+///
+/// 语法：`#` `[` Ident(`derive`) `(` Ident ( `,` Ident )* `)` `]`，后接一条声明。
+/// L12 的 lexer 里 `#` 是 `Op("#")`、`[`/`]` 是独立 token，`derive` 是 Ident 文本。
+fn p_derive_attr<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Vec<Span<SmolStr>>> {
+    let Some(t) = input.first() else {
+        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    };
+    if t.data.1 != Op || t.data.0 != "#" {
+        return Err(IError { msg: t.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    }
+    let rest = &input[1..];
+    let Some(b) = rest.first() else {
+        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    };
+    if b.data.1 != LSquare {
+        return Err(IError { msg: b.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    }
+    let rest = &rest[1..];
+    let Some(name) = rest.first() else {
+        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    };
+    if name.data.1 != Ident || name.data.0 != "derive" {
+        return Err(IError { msg: name.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    }
+    let rest = &rest[1..];
+    let Some(p) = rest.first() else {
+        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    };
+    if p.data.1 != LParen {
+        return Err(IError { msg: p.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    }
+    let mut input = &rest[1..];
+    let mut traits: Vec<Span<SmolStr>> = Vec::new();
+    loop {
+        let Some(t) = input.first() else {
+            return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+        };
+        if t.data.1 == RParen {
+            input = &input[1..];
+            break;
+        }
+        if t.data.1 != Ident {
+            return Err(IError { msg: t.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+        }
+        traits.push(t.clone().map(|(x, _)| SmolStr::new(x)));
+        input = &input[1..];
+        match input.first().map(|t| t.data.1) {
+            Some(Comma) => input = &input[1..],
+            Some(RParen) => continue,
+            _ => return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) }),
+        }
+    }
+    let Some(rs) = input.first() else {
+        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    };
+    if rs.data.1 != RSquare {
+        return Err(IError { msg: rs.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+    }
+    Ok((&input[1..], traits))
+}
 fn p_decl_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     // 错误原样透传：外层按契约折叠为整体 `parse error`（Custom 文案不外泄）。
     // `or_far`（而非 `or`）保留最远失败分支的错误位置——否则 `p_enum` 在
     // `def` 首 token 的期望错误会覆盖 `p_def` 在真正失败 token（如 `)`）处
     // 的错误（review R6）。
+    // 属性前缀（缺口特性 #10）：`#[derive(...)] <decl>`
+    if let Ok((rest, traits)) = p_derive_attr(input, state) {
+        // 属性自成一行：吃掉它与声明之间的换行再递归解析被标注的声明
+        let mut rest = rest;
+        while rest.first().map(|t| t.data.1) == Some(EndLine) {
+            rest = &rest[1..];
+        }
+        let (rest, inner) = p_decl_plain(rest, state)?;
+        return Ok((rest, Decl::Derive {
+            traits,
+            decl: Box::new(inner),
+        }));
+    }
     p_def
         .or_far(p_print)
         .or_far(p_enum)
