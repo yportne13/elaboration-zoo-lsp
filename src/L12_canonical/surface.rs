@@ -16,7 +16,7 @@
 use crate::parser_lib::{Span, ToSpan};
 
 use super::empty_span;
-use super::parser::syntax::{Decl, Pattern, Raw};
+use super::parser::syntax::{ClassItem, Decl, Pattern, Raw};
 
 /// 一条 hover 条目：(使用处 span, 定义处 span, 渲染串)。与 L06/L13 逐字段同型。
 pub type HoverEntry = (Span<()>, Span<()>, String);
@@ -183,6 +183,17 @@ pub(crate) fn failed_decl_names(t: &Decl) -> Vec<String> {
             v
         }
         Decl::ImplDecl { .. } => vec![],
+        // class：本名 + 各方法限定键（Phase B 展开后它们真的会进 decl 表）
+        Decl::Class { name, items, .. } => {
+            let mut v = vec![name.data.to_string()];
+            v.extend(items.iter().filter_map(|it| match it {
+                ClassItem::Method(Decl::Def { name: m, .. }, _) => {
+                    Some(format!("{}.{}", name.data, m.data))
+                }
+                _ => None,
+            }));
+            v
+        }
     }
 }
 

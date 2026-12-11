@@ -138,6 +138,13 @@ pub enum Decl {
     /// `name` 是实例类型（可带泛型应用），`trait_params` 是 trait 的显式
     /// 类型实参（不含 `for` 后的实例类型本身），`need_create` 标记需先补建
     /// trait 声明（inherent impl 路径）。
+    /// class 声明（缺口特性 #5）：Phase A 精化字段/方法，Phase B 展开成
+    /// struct（单构造子 enum）+ `create` + inherent impl。
+    Class {
+        name: Span<SmolStr>,
+        params: Vec<(Span<SmolStr>, Raw, Icit)>,
+        items: Vec<ClassItem>,
+    },
     ImplDecl {
         name: Raw,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
@@ -154,6 +161,15 @@ pub enum Decl {
     },
 }
 
+/// class 体里的一项（缺口特性 #5）。
+#[derive(Clone, Debug)]
+pub enum ClassItem {
+    /// 字段：`let 名字 [: 类型] = 值`。类型可省（由精化器推断）。
+    Field(Span<SmolStr>, Option<Raw>, Raw),
+    /// 方法：`def …` / `static def …`（`true` = static，不挂 this）。
+    Method(Decl, bool),
+}
+
 impl Decl {
     /// 声明名（调试用）
     pub fn name(&self) -> String {
@@ -164,6 +180,7 @@ impl Decl {
                 Raw::Var(n) => n.data.to_string(),
                 _ => "<impl>".to_owned(),
             },
+            Decl::Class { name, .. } => name.data.to_string(),
             Decl::Println(_) => "<println>".to_owned(),
         }
     }

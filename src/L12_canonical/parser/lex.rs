@@ -23,6 +23,8 @@ pub enum TokenKind {
     ThisKeyword,
     /// L11：`macro_rules` 声明关键字。
     MacroKeyword,
+    /// `class` 声明关键字（缺口特性 #5：HDL/SpinalHDL 风格的 class + 字段/方法）。
+    ClassKeyword,
     /// `where` 约束子句关键字（def 形参之后的 `where T: Trait`）。
     /// 必须是关键字：否则它在表达式位置会被当成应用实参（`R where T: …`
     /// 里的 `where` 被 `p_spine` 吃成 `App(R, where)`，约束子句就永远读不到）。
@@ -77,6 +79,7 @@ impl std::fmt::Display for TokenKind {
             TokenKind::ImplKeyword    => write!(f, "`impl`"),
             TokenKind::ForKeyword     => write!(f, "`for`"),
             TokenKind::ThisKeyword    => write!(f, "`this`"),
+            TokenKind::ClassKeyword    => write!(f, "`class`"),
             TokenKind::WhereKeyword    => write!(f, "`where`"),
             TokenKind::MacroKeyword   => write!(f, "`macro_rules`"),
             TokenKind::Hole           => write!(f, "`_`"),
@@ -111,7 +114,7 @@ pub type Token<'a> = Span<(&'a str, TokenKind)>;
 
 use TokenKind::*;
 
-const KEYWORD: [(&str, TokenKind); 15] = [
+const KEYWORD: [(&str, TokenKind); 16] = [
     ("def", DefKeyword),
     ("let", LetKeyword),
     ("println", PrintlnKeyword),
@@ -127,6 +130,7 @@ const KEYWORD: [(&str, TokenKind); 15] = [
     ("this", ThisKeyword),
     ("macro_rules", MacroKeyword),
     ("where", WhereKeyword),
+    ("class", ClassKeyword),
 ];
 
 const OP: [(&str, TokenKind); 16] = [

@@ -10,7 +10,7 @@ use super::{
     Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, Tm, Val,
     cxt::DeclEntry,
     empty_span, lvl2ix,
-    parser::syntax::{Decl, Either, Icit, Raw},
+    parser::syntax::{ClassItem, Decl, Either, Icit, Raw},
     pattern_match::Compiler,
     pretty::pretty_tm,
     surface,
@@ -256,6 +256,114 @@ impl Infer {
     /// `docs/optimal-design/L07-upgrade-bench-2026-11-09.md`）。
     pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
+            // ── class（缺口特性 #5）：纯脱糖 ────────────────────────────────
+            // 目前是**最小可用**版本，边界写清楚：
+            // - 字段**必须标注类型**（Phase A 的「无标注字段靠类型检查器推断」未实现；
+            //   `Val → Raw` 没有通用回写路径，需要 L13 的 `Raw::Tm` 式预检查项）。
+            // - 不带 trait 头（`class X: Trait` 未支持）。
+            // - 方法体里引用字段请写 `this.field`（不做裸字段名捕获重写）。
+            // 生成的声明：`enum Name[params] { mk(field: T, …) }`、
+            // `def create[params]: Name[params]`（体内按声明序 let 链后 `Name.mk`）、
+            // 以及一个 inherent impl（静态方法走限定名，实例方法挂 this）。
+            Decl::Class {
+                name,
+                params,
+                items,
+            } => {
+                let mut fields: Vec<(Span<SmolStr>, Raw)> = Vec::new();
+                let mut methods: Vec<(Decl, bool)> = Vec::new();
+                for it in items.iter() {
+                    match it {
+                        ClassItem::Field(n, ty, _v) => {
+                            let Some(ty) = ty else {
+                                return Err(Error::new(format!(
+                                    "class 字段 `{}` 需要类型标注（class 的 Phase A 类型推断尚未实现）",
+                                    n.data
+                                )));
+                            };
+                            fields.push((n.clone(), ty.clone()));
+                        }
+                        ClassItem::Method(d, is_static) => methods.push((d.clone(), *is_static)),
+                    }
+                }
+                // 1) struct：单构造子 enum，构造子名 `Name.mk`，字段全显式
+                let mut cxt = cxt;
+                let (_, _, nc) = self.infer_owned(
+                    cxt,
+                    Decl::Enum {
+                        name: name.clone(),
+                        params: params.clone(),
+                        cases: vec![(
+                            name.clone().map(|n| SmolStr::new(format!("{n}.mk"))),
+                            fields
+                                .iter()
+                                .map(|(n, t)| (n.clone(), t.clone(), Icit::Expl))
+                                .collect(),
+                            None,
+                        )],
+                    },
+                )?;
+                cxt = nc;
+                // 2) create：按声明序 let 链绑定字段，再 `Name.mk` 应用
+                let field_vals: Vec<(Span<SmolStr>, Raw, Raw)> = items
+                    .iter()
+                    .filter_map(|it| match it {
+                        ClassItem::Field(n, ty, v) => Some((
+                            n.clone(),
+                            ty.clone().unwrap_or(Raw::Hole),
+                            v.clone(),
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                // 零字段的 class：`create` 体就是裸构造子（不许越界取 field_vals[0]）
+                let mk_head = Raw::Var(name.clone().map(|n| SmolStr::new(format!("{n}.mk"))));
+                let mk_app = field_vals.iter().fold(mk_head, |acc, (n, _, _)| {
+                    Raw::App(
+                        Box::new(acc),
+                        Box::new(Raw::Var(n.clone())),
+                        Either::Icit(Icit::Expl),
+                    )
+                });
+                let body = field_vals.iter().rev().fold(mk_app, |acc, (n, ty, v)| {
+                    Raw::Let(n.clone(), Box::new(ty.clone()), Box::new(v.clone()), Box::new(acc))
+                });
+                let self_ty = params
+                    .iter()
+                    .fold(Raw::Var(name.clone()), |acc, p| {
+                        Raw::App(
+                            Box::new(acc),
+                            Box::new(Raw::Var(p.0.clone())),
+                            Either::Icit(Icit::Impl),
+                        )
+                    });
+                let (_, _, nc) = self.infer_owned(
+                    cxt,
+                    Decl::Def {
+                        name: name.clone().map(|n| SmolStr::new(format!("{n}.create"))),
+                        params: params.clone(),
+                        ret_type: self_ty.clone(),
+                        body,
+                    },
+                )?;
+                cxt = nc;
+                // 3) 方法：inherent impl（静态方法走限定名，实例方法挂 this）
+                let (_, _, c) = self.infer_owned(
+                    cxt,
+                    Decl::ImplDecl {
+                        name: self_ty,
+                        params: params.clone(),
+                        trait_name: name.clone().map(|n| SmolStr::new(format!("$trait_name${n}"))),
+                        trait_params: params.iter().map(|p| Raw::Var(p.0.clone())).collect(),
+                        methods: methods.iter().filter(|(_, st)| !*st).map(|(d, _)| d.clone()).collect(),
+                        assoc: Vec::new(),
+                        statics: methods.iter().filter(|(_, st)| *st).map(|(d, _)| d.clone()).collect(),
+                        need_create: true,
+                    },
+                )?;
+                Ok((DeclTm::TraitImpl, Val::U(0), c))
+            }
+
             Decl::Def {
                 name,
                 params,

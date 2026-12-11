@@ -1,6 +1,6 @@
 use smol_str::SmolStr;
 use lex::{TokenKind, TokenNode};
-use syntax::{Decl, Either, Icit, Pattern, Raw};
+use syntax::{ClassItem, Decl, Either, Icit, Pattern, Raw};
 
 use std::rc::Rc;
 use rustc_hash::FxHashMap as HashMap;
@@ -1127,7 +1127,7 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
             .option()
             .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         p_pi_impl_binder_option,
-        brace(p_item.many0_sep(kw(EndLine))),
+        brace(p_item.many0_sep(kw(EndLine).many1())),
     )
         .map(|(_, name, supertraits, mut params, items)| {
             let mut methods = Vec::new();
@@ -1160,6 +1160,42 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
 
 /// impl 声明：`impl Trait for T { ... }`（need_create=false）或
 /// inherent `impl T { ... }`（need_create=true，先补建同名合成 trait）。
+/// class 体里的一项（缺口特性 #5）。
+fn p_class_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, ClassItem> {
+    // 字段：`let x [: T] = v`
+    let field = (
+        kw(LetKeyword),
+        smolstr(Ident),
+        (kw(T![:]), p_raw).map(|(_, x)| x).option(),
+        kw(T![=]),
+        p_raw,
+    )
+        .map(|(_, name, ty, _, value)| ClassItem::Field(name, ty, value));
+    // `static def …`（不挂 this）或普通方法
+    let stat = (smolstr(Ident), p_def).map(|(kw, d)| {
+        let _ = kw;
+        ClassItem::Method(d, true)
+    });
+    let method = p_def.map(|d| ClassItem::Method(d, false));
+    field.or(method).or(stat).parse(input, state)
+}
+
+/// `class Name[params] { 字段/方法 … }`（缺口特性 #5；不带 trait 头）。
+fn p_class<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
+    (
+        kw(ClassKeyword),
+        smolstr(Ident),
+        p_pi_impl_binder_option,
+        // 项之间允许连续空行（注释行被剥离后仍产生 EndLine）
+        brace(p_class_item.many0_sep(kw(EndLine).many1())),
+    )
+        .map(|(_, name, params, items)| Decl::Class {
+            name,
+            params,
+            items,
+        })
+        .parse(input, state)
+}
 fn p_impl_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, ImplItem> {
     // `type Elem = X`：L12 没有 type 关键字（Ident 文本），按文本识别
     let assoc = (
@@ -1702,6 +1738,7 @@ fn p_decl_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
         .or_far(p_enum)
         .or_far(p_struct)
         .or_far(p_trait_def)
+        .or_far(p_class)
         .or_far(p_impl)
         .parse(input, state)
 }

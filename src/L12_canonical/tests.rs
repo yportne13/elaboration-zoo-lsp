@@ -3333,6 +3333,75 @@ fn test_assign_desugars_to_method_call() {
     assert!(has_assign(body), ":= 应脱糖成方法调用 Obj(x, \":=\")，实际体: {body:?}");
 }
 
+// 缺口特性 #5：class（最小可用：字段 + create + 方法/静态方法）
+// --------------------------------------------------------------------------------
+
+/// 字段 + `create` + 字段投影：`Foo.create` 造实例，`.field` 读回。
+#[test]
+fn test_class_fields_and_create() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+class Box {
+    let x: Nat = zero
+    let y: Nat = zero
+}
+
+println((Box.create).x)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "class 字段投影应生效，实际: {out}");
+}
+
+/// 方法挂 this：方法体里用 `this.field` 读字段；静态方法走限定名 `T.m`。
+#[test]
+fn test_class_methods_and_statics() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+class Box {
+    let x: Nat = zero
+    // 零参实例方法在 L12 的 `x.m` 投影里不会自动应用 this（既有行为），
+    // 所以这里用带一个显式参数的方法形状。
+    def get(k: Nat): Nat = this.x
+    static def fresh(): Nat = zero
+}
+
+println((Box.create).get zero)
+println(Box.fresh)
+"#,
+    );
+    let lines: Vec<&str> = out.trim().lines().collect();
+    assert_eq!(lines, vec!["Nat::zero", "Nat::zero"], "class 方法与静态方法应可用，实际: {out}");
+}
+
+/// 无类型标注的字段必须报错（Phase A 推断尚未实现，不得静默放过）。
+#[test]
+fn test_class_field_without_type_annotation_errors() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+class Box {
+    let x = zero
+}
+"#,
+    );
+    assert!(
+        err.contains("需要类型标注"),
+        "无标注字段应报错，实际: {err}"
+    );
+}
+
+
 
 /// 名字拼错必须报错，不能静默按位置兜底（否则坏程序会被接受）。
 #[test]
