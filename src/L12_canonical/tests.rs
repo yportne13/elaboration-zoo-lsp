@@ -3401,6 +3401,62 @@ class Box {
     );
 }
 
+// 缺口特性 #5b：class 的 `impl Trait` 头
+// --------------------------------------------------------------------------------
+
+/// 头部 `impl Trait` 生成 class 派生的 trait impl：
+/// ① class 里 trait 未声明的方法**不进记录**（归 inherent impl、仍可调用）；
+/// ② trait 方法可经 `trait_wrap` 派发（`s.show`）。
+#[test]
+fn test_class_impl_trait_header_and_extra_method() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Show {
+    def show(k: Nat): Nat
+}
+
+class Box impl Show {
+    let x: Nat = zero
+    def show(k: Nat): Nat = this.x
+    def extra(k: Nat): Nat = k
+}
+
+// 具体接收者派发（泛型记录参数上的方法投影是 L12 的既有局限，不在此断言）
+println((Box.create).show zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "class 派生 trait impl 应可派发，实际: {out}");
+}
+
+/// 反向：trait 声明了方法、class 没实现也没有默认体 ⇒ 必须报错。
+#[test]
+fn test_class_impl_trait_missing_method_errors() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Only {
+    def only(k: Nat): Nat
+}
+
+class Box impl Only {
+    let x: Nat = zero
+}
+"#,
+    );
+    assert!(
+        err.contains("has no default implementation"),
+        "缺实现应报错，实际: {err}"
+    );
+}
+
+
 
 
 /// 名字拼错必须报错，不能静默按位置兜底（否则坏程序会被接受）。

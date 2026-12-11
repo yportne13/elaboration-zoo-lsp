@@ -268,6 +268,7 @@ impl Infer {
             Decl::Class {
                 name,
                 params,
+                traits,
                 items,
             } => {
                 let mut fields: Vec<(Span<SmolStr>, Raw)> = Vec::new();
@@ -347,7 +348,31 @@ impl Infer {
                     },
                 )?;
                 cxt = nc;
-                // 3) 方法：inherent impl（静态方法走限定名，实例方法挂 this）
+                // 3) 头部每个 `impl Trait` 生成一个 **class 派生** 的 trait impl。
+                //    from_class=true 让 impl 臂先丢弃 trait 未声明的方法（它们归
+                //    inherent impl），再按 trait 声明序补齐——否则记录按位置绑错字段。
+                for (t_name, t_params) in traits.iter() {
+                    let (_, _, nc) = self.infer_owned(
+                        cxt.clone(),
+                        Decl::ImplDecl {
+                            name: self_ty.clone(),
+                            params: params.clone(),
+                            trait_name: t_name.clone(),
+                            trait_params: t_params.clone(),
+                            methods: methods
+                                .iter()
+                                .filter(|(_, st)| !*st)
+                                .map(|(d, _)| d.clone())
+                                .collect(),
+                            assoc: Vec::new(),
+                            statics: Vec::new(),
+                            from_class: true,
+                            need_create: false,
+                        },
+                    )?;
+                    cxt = nc;
+                }
+                // 4) 方法：inherent impl（静态方法走限定名，实例方法挂 this）
                 let (_, _, c) = self.infer_owned(
                     cxt,
                     Decl::ImplDecl {
@@ -358,6 +383,7 @@ impl Infer {
                         methods: methods.iter().filter(|(_, st)| !*st).map(|(d, _)| d.clone()).collect(),
                         assoc: Vec::new(),
                         statics: methods.iter().filter(|(_, st)| *st).map(|(d, _)| d.clone()).collect(),
+                        from_class: false,
                         need_create: true,
                     },
                 )?;
@@ -770,6 +796,7 @@ impl Infer {
                 methods,
                 assoc,
                 statics,
+                from_class,
                 need_create,
             } => {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
@@ -911,6 +938,11 @@ impl Infer {
                     }
                 }
                 for d in methods.iter() {
+                    // class 派生的 impl：trait 未声明的方法**丢弃**（它们属于 class
+                    // 的 inherent impl）。不丢就会按位置挤进记录、绑错字段。
+                    if from_class {
+                        continue;
+                    }
                     let known = trait_methods
                         .as_ref()
                         .map(|(_, _, tms)| match d {

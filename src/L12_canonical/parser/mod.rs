@@ -1186,12 +1186,19 @@ fn p_class<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         kw(ClassKeyword),
         smolstr(Ident),
         p_pi_impl_binder_option,
+        // 头部 `impl Trait[T], Trait2`（缺口特性 #5b）
+        (kw(ImplKeyword),
+            (smolstr(Ident), square(p_raw.many0_sep(kw(T![,]))).option().map(|x| x.unwrap_or_default()))
+                .many0_sep(kw(T![,])))
+            .option()
+            .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         // 项之间允许连续空行（注释行被剥离后仍产生 EndLine）
         brace(p_class_item.many0_sep(kw(EndLine).many1())),
     )
-        .map(|(_, name, params, items)| Decl::Class {
+        .map(|(_, name, params, traits, items)| Decl::Class {
             name,
             params,
+            traits,
             items,
         })
         .parse(input, state)
@@ -1249,6 +1256,7 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 methods,
                 assoc,
                 statics,
+                from_class: false,
                 need_create: false,
             }
         });
@@ -1284,6 +1292,7 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 methods,
                 assoc,
                 statics,
+                from_class: false,
                 need_create: true,
             }
         });

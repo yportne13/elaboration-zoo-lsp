@@ -143,6 +143,8 @@ pub enum Decl {
     Class {
         name: Span<SmolStr>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
+        /// 头部 `impl Trait[T], …`：每个 trait 生成一个 trait impl（特性 #5b）。
+        traits: Vec<(Span<SmolStr>, Vec<Raw>)>,
         items: Vec<ClassItem>,
     },
     ImplDecl {
@@ -157,6 +159,10 @@ pub enum Decl {
         /// `static def`（特性 #14）：**不挂 `this`**，按限定名 `Type.method`
         /// 登记成顶层 def（实例方法走记录 + trait_wrap，静态方法走字典名）。
         statics: Vec<Decl>,
+        /// 由 `class` 的 `impl Trait` 头派生（特性 #5b）。
+        /// `true` 时方法表要先**丢弃 trait 未声明的方法**（那些归 inherent impl），
+        /// 再按 trait 声明序补齐/排序——否则记录会按位置绑错字段。
+        from_class: bool,
         need_create: bool,
     },
 }
