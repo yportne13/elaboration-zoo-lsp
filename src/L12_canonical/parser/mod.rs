@@ -805,8 +805,8 @@ fn p_match<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         kw(MatchKeyword),
         p_raw,
         brace(
-            (kw(CaseKeyword), p_pattern, kw(T![=>]), kw(EndLine).option(), p_raw)
-                .map(|(_, pattern, _, _, body)| (pattern, body))
+            (kw(CaseKeyword), p_pattern, kw(T![=>]), ops::p_def_body)
+                .map(|(_, pattern, _, body)| (pattern, body))
                 // 臂间允许连续空行：注释行经 preprocess 剥成空白后仍产生
                 // EndLine，单 EndLine 分隔会把「臂间注释」打成语法错误
                 .many0_sep(kw(EndLine).many1()),
@@ -942,10 +942,10 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
         // where 子句（缺口特性 #7）：解析期脱糖成尾部隐式参数，见 ops::p_where_clause
         ops::p_where_clause.option(),
         kw(T![=]),
-        kw(EndLine).option(),
-        p_raw,
+        // 体：`{ stmt… last }` 语句块（缺口特性 #3）或普通表达式
+        ops::p_def_body,
     )
-        .map(|(_, name, params, ret, where_clause, _, _, body)| {
+        .map(|(_, name, params, ret, where_clause, _, body)| {
             let mut params = params;
             if let Some(items) = where_clause {
                 for (type_name, bounds) in items {

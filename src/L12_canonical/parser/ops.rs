@@ -405,6 +405,175 @@ pub(super) fn op_kw<'a: 'b, 'b>(
     }
 }
 
+
+// ── 特性 #4：`:=` 驱动语句（方法调用脱糖） ────────────────────────────
+//
+// `lhs := rhs` 与其它运算符同构：脱糖成 `App(Obj(lhs, ":="), rhs)`，由
+// `trait_wrap` 按方法名分发——`:=` 就是一个叫 `:=` 的方法，不需要新的语义机制。
+// 绑定力取最低（1），因而 `x := a + b` 的右侧吃整个表达式。
+//
+// 词法上 `:=` 是独立 token kind（AssignEq），不是通用 Op，所以在 Pratt 循环里
+// 单独认它。
+
+// ── 特性 #3：`{ stmt … last }` 语句块 ─────────────────────────────────
+//
+// L12 的块体折叠成**嵌套 `Raw::Let`**（右折），与 L13 的块语义一致的地方是：
+// - `let x [: T] = v` 是定义式绑定，作用域覆盖后续语句；
+// - `lhs := rhs` 这类驱动语句丢弃结果，用 `_` 绑一个无名槽；
+// - 块的**值** = 最后一项：若是表达式就是它本身，若最后一项是 `let`，
+//   值就是被绑定的那个名字（L13 的 block 同款规则）。
+/// **体位置**的解析器（缺口特性 #3）：def 体 / match 臂体。
+///
+/// 只在这些位置提供语句块语义——**不能**做成原子，否则 `match e { … }` 的臂块
+/// 会被应用实参链（`p_arg` → `p_atom`）当成 `e {…}` 吃下去（实测踩过）。
+///
+/// 分发规则：跳过前导 EndLine；若下一个 token 是 `{` 且花括号内容确实是
+/// 「语句…最后表达式」形态，按语句块折叠；否则回退到普通表达式 `p_raw`
+/// （聚合原子 `{a, b}` 在块解析失败时由后者接手）。
+pub(super) fn p_def_body<'a: 'b, 'b>(
+    input: &'b [TokenNode<'a>],
+    state: &mut MacroState,
+) -> IResult<'a, 'b, Raw> {
+    let lead = skip_endlines(input);
+    if lead.first().map(|t| t.data.1) == Some(LCurly) {
+        if let Ok(r) = parse_block_items(lead, state) {
+            return Ok(r);
+        }
+    }
+    // 回退：保持原「可选一个 EndLine 后接表达式」的语义
+    let after = match input.first() {
+        Some(t) if t.data.1 == EndLine => &input[1..],
+        _ => input,
+    };
+    super::p_raw(after, state)
+}
+
+/// 已确认以 `{` 开头：解析语句块并折叠成嵌套 `Raw::Let`。
+fn parse_block_items<'a: 'b, 'b>(
+    lead: &'b [TokenNode<'a>],
+    state: &mut MacroState,
+) -> IResult<'a, 'b, Raw> {
+    let brace = lead[0].clone();
+    let mut input = skip_endlines(&lead[1..]);
+    // 每项：Expr(raw) | Let(name, ty, val) | Assign(raw)
+    enum Item {
+        Expr(Raw),
+        Let(Raw, Raw), // (binder-var, value)；类型一律 Hole（由精化器推断）
+    }
+    let mut items: Vec<Item> = Vec::new();
+    let mut last_binder: Option<Raw> = None;
+    loop {
+        input = skip_endlines(input);
+        let Some(t) = input.first() else {
+            return Err(err_at(brace.clone().map(|_| ()), BaseMsg::ExpectAtom));
+        };
+        if t.data.1 == RCurly {
+            input = &input[1..];
+            break;
+        }
+        if t.data.1 == LetKeyword {
+            // `let x [: T] = v`（类型可省略；省略时用 Hole 让精化器推断）
+            let kw_span = t.clone();
+            let rest = skip_endlines(&input[1..]);
+            let Some(b) = rest.first() else {
+                return Err(err_at(kw_span.map(|_| ()), BaseMsg::ExpectAtom));
+            };
+            if b.data.1 != Ident && b.data.1 != Hole {
+                return Err(err_at(b.clone().map(|_| ()), BaseMsg::ExpectAtom));
+            }
+            let name = b.clone().map(|(s, _)| SmolStr::new(s));
+            let rest = skip_endlines(&rest[1..]);
+            let (rest, ty) = match rest.first() {
+                Some(t) if t.data.1 == Colon => {
+                    let (r, ty) = p_expr(&rest[1..], state)?;
+                    (skip_endlines(r), ty)
+                }
+                _ => (rest, Raw::Hole),
+            };
+            match rest.first() {
+                Some(t) if t.data.1 == Eq => input = skip_endlines(&rest[1..]),
+                _ => return Err(err_at(name.clone().map(|_| ()), BaseMsg::ExpectAtom)),
+            }
+            let (r, v) = p_expr(input, state)?;
+            input = skip_endlines(r);
+            // 可选 `;`：块内语句允许写分号
+            if input.first().map(|t| t.data.1) == Some(Semi) {
+                input = skip_endlines(&input[1..]);
+            }
+            last_binder = Some(Raw::Var(name.clone()));
+            items.push(Item::Let(Raw::Var(name), v));
+            let _ = ty;
+            continue;
+        }
+        // 表达式或 `:=` 驱动语句
+        let (r, e) = p_expr(input, state)?;
+        input = skip_endlines(r);
+        let is_assign = input.first().map(|t| t.data.1) == Some(AssignEq);
+        let e = if is_assign {
+            let op = input[0].clone();
+            let (r2, rhs) = p_expr(&input[1..], state)?;
+            input = skip_endlines(r2);
+            Raw::App(
+                Box::new(Raw::Obj(Box::new(e), op.map(|_| SmolStr::new(":=")))),
+                Box::new(rhs),
+                Either::Icit(Icit::Expl),
+            )
+        } else {
+            e
+        };
+        if input.first().map(|t| t.data.1) == Some(Semi) {
+            input = skip_endlines(&input[1..]);
+        }
+        // 最后一项（紧跟 `}`）作为块值；否则丢弃（`_` 绑无名槽）
+        if input.first().map(|t| t.data.1) == Some(RCurly) {
+            items.push(Item::Expr(e));
+            input = &input[1..];
+            break;
+        }
+        items.push(Item::Expr(e));
+    }
+    // 右折成嵌套 let；块值取最后一项（最后是 let 时取被绑定的名字）
+    let mut acc = match items.pop() {
+        Some(Item::Expr(e)) => e,
+        Some(Item::Let(n, v)) => {
+            // 最后一项是 `let`：块值 = 被绑定的名字，且这次绑定必须真的发生
+            // （否则块体里的引用会因为绑定被折叠掉而「名字不在作用域」）。
+            let name_span = match n {
+                Raw::Var(s) => s,
+                _ => brace.clone().map(|_| SmolStr::new("_")),
+            };
+            Raw::Let(
+                name_span.clone(),
+                Box::new(Raw::Hole),
+                Box::new(v),
+                Box::new(Raw::Var(name_span)),
+            )
+        }
+        None => last_binder.unwrap_or(Raw::Hole),
+    };
+    while let Some(item) = items.pop() {
+        acc = match item {
+            Item::Let(n, v) => Raw::Let(
+                match n {
+                    Raw::Var(s) => s,
+                    _ => brace.clone().map(|_| SmolStr::new("_")),
+                },
+                Box::new(Raw::Hole),
+                Box::new(v),
+                Box::new(acc),
+            ),
+            // 非最后的表达式/驱动语句：结果丢弃，用 `_` 绑一个无名槽
+            Item::Expr(e) => Raw::Let(
+                brace.clone().map(|_| SmolStr::new("_")),
+                Box::new(Raw::Hole),
+                Box::new(e),
+                Box::new(acc),
+            ),
+        };
+    }
+    Ok((input, acc))
+}
+
 #[cfg(test)]
 mod expr_grammar_tests {
     use super::super::syntax::{Decl, Either, Icit, Raw};

@@ -3266,6 +3266,74 @@ fn test_pattern_named_arg_survives_into_ast() {
     assert_eq!(named.get_icit(), Icit::Impl);
 }
 
+// 缺口特性 #3 / #4：语句块与 `:=` 驱动语句
+// --------------------------------------------------------------------------------
+
+/// 块体的 `let` 链与块值：`{ let y = x \n y }` 折叠成嵌套 let，值是最后一项。
+#[test]
+fn test_block_body_let_chain_value() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def pick(x: Nat): Nat = {
+    let y = x
+    y
+}
+
+println(pick zero)"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "块体应折叠成 let 链且取最后一项，实际: {out}");
+}
+
+/// 块体最后一项是 `let` 时，块值 = 被绑定的名字（与既有块语义一致）。
+#[test]
+fn test_block_body_last_let_yields_binder() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def pick(x: Nat): Nat = {
+    let y = x
+}
+
+println(pick zero)"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "最后一项是 let 时应取绑定名，实际: {out}");
+}
+
+/// `:=` 脱糖成方法调用：`x := v` ==> `App(Obj(x, ":="), v)`（AST 形状断言）。
+///
+/// 只断言解析产物：精化要求作用域里真有名为 `:=` 的方法（L12 没有内建），
+/// 所以这里在**解析层**验证脱糖，而不是跑完整 check。
+#[test]
+fn test_assign_desugars_to_method_call() {
+    use crate::L12_canonical::parser::syntax::Raw as R;
+    let src = "def drive(x: T): T = { x := x }";
+    let decls = crate::L12_canonical::parser::parser(src, 0).expect("块与 := 应能解析");
+    let body = match &decls[0] {
+        crate::L12_canonical::parser::syntax::Decl::Def { body, .. } => body,
+        other => panic!("期望 Def，得到 {other:?}"),
+    };
+    // 体的任意位置（块值或 let 链的值）出现 Obj(_, ":=") 即说明脱糖发生。
+    fn has_assign(r: &R) -> bool {
+        match r {
+            R::Obj(_, op) => op.data.as_str() == ":=",
+            R::App(f, a, _) => has_assign(f) || has_assign(a),
+            R::Lam(_, _, b) => has_assign(b),
+            R::Let(_, t, v, b) => has_assign(t) || has_assign(v) || has_assign(b),
+            R::Match(s, arms) => has_assign(s) || arms.iter().any(|(_, b)| has_assign(b)),
+            _ => false,
+        }
+    }
+    assert!(has_assign(body), ":= 应脱糖成方法调用 Obj(x, \":=\")，实际体: {body:?}");
+}
+
+
 /// 名字拼错必须报错，不能静默按位置兜底（否则坏程序会被接受）。
 #[test]
 fn test_pattern_named_arg_unknown_name_errors() {
