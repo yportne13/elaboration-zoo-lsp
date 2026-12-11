@@ -254,21 +254,67 @@ impl Infer {
     /// `make_mut`（强计数恒 2 ⇒ 深拷），在 strchain/global 的 2^(k+1) 个
     /// 顶层 def 上是 O(D²)；改为所有权传递后降至 O(D)（见
     /// `docs/optimal-design/L07-upgrade-bench-2026-11-09.md`）。
+    /// 把「已检查的项 + 它的类型」登记进预检查表，返回可嵌进 `Raw` 的索引。
+    pub(crate) fn intern_quoted(&self, tm: Tm, ty: Val) -> u32 {
+        let mut q = self.quoted.borrow_mut();
+        q.push((tm, ty));
+        (q.len() - 1) as u32
+    }
+
     pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
-            // ── #[derive(...)]（缺口特性 #10）：目前只吸收语法，不展开 ────────
-            // 展开需要真正的展开器（L13 的 1400 行 derive.rs：两遍扫描 + 字段级语义）。
-            // **明确报错**而不是静默忽略——静默忽略等于让带派生的程序“看起来通过了”。
+            // ── #[derive(...)]（缺口特性 #10）：展开 v1 ─────────────────────
+            // 能**无歧义**做到的只有一类：trait 的**所有方法都有默认体**、且没有额外
+            // 类型参数（Self 之外）。这时「派生」= 生成空 impl，由默认体自动补齐
+            // （特性 #11 的机制）。其它情形**明确报错**——不猜、不静默。
+            // 结构化派生（如 HDL 的 `#[derive(Bundle)]` 按字段生成 out/in）需要字段级
+            // 展开器，属独立工程（见 docs/L12-features-2026-12-11.md §4）。
             Decl::Derive { traits, decl } => {
                 if traits.is_empty() {
                     // 空属性列表没有语义，原样透传
                     return self.infer_owned(cxt, *decl);
                 }
-                let names: Vec<&str> = traits.iter().map(|t| t.data.as_str()).collect();
-                Err(Error::new(format!(
-                    "derive 尚未支持：{}（需要展开器；本层只吸收 `#[derive(...)]` 语法）",
-                    names.join(", ")
-                )))
+                let decl_name = decl.name();
+                let (_, _, nc) = self.infer_owned(cxt.clone(), *decl)?;
+                let mut c = nc;
+                for t in traits.iter() {
+                    let Some((tparams, _, tms)) =
+                        self.trait_definition.get(t.data.as_str()).cloned()
+                    else {
+                        return Err(Error::new(format!(
+                            "derive 的 trait `{}` 未声明（无法派生）",
+                            t.data
+                        )));
+                    };
+                    if tparams.len() > 1 {
+                        return Err(Error::new(format!(
+                            "derive 暂不支持带额外类型参数的 trait `{}`（需要按参数实例化）",
+                            t.data
+                        )));
+                    }
+                    if let Some((m, _, _, _)) = tms.iter().find(|(_, _, _, d)| d.is_none()) {
+                        return Err(Error::new(format!(
+                            "derive 无法派生 `{}`：方法 `{}` 没有默认体（结构化派生器尚未实现）",
+                            t.data, m.data
+                        )));
+                    }
+                    let (_, _, nc2) = self.infer_owned(
+                        c,
+                        Decl::ImplDecl {
+                            name: Raw::Var(empty_span(SmolStr::new(decl_name.clone()))),
+                            params: Vec::new(),
+                            trait_name: t.clone(),
+                            trait_params: Vec::new(),
+                            methods: Vec::new(),
+                            assoc: Vec::new(),
+                            statics: Vec::new(),
+                            from_class: false,
+                            need_create: false,
+                        },
+                    )?;
+                    c = nc2;
+                }
+                Ok((DeclTm::TraitImpl, Val::U(0), c))
             }
             // ── class（缺口特性 #5）：纯脱糖 ────────────────────────────────
             // 目前是**最小可用**版本，边界写清楚：
@@ -293,15 +339,26 @@ impl Infer {
                         // 类体语句只能含**类参数/全局**的自由变量，不含 `this`：
                         // 它在 `create` 里求值、结果丢弃（见下面的 create 体折叠）。
                         ClassItem::Stmt(e) => stmts.push(e.clone()),
-                        ClassItem::Field(n, ty, _v) => {
-                            let Some(ty) = ty else {
-                                return Err(Error::new(format!(
-                                    "class 字段 `{}` 需要类型标注（class 的 Phase A 类型推断尚未实现）",
-                                    n.data
-                                )));
-                            };
-                            fields.push((n.clone(), ty.clone()));
-                        }
+                        ClassItem::Field(n, ty, v) => match ty {
+                            // 标注了类型：直接用（值在 Phase B 的 create 里会再检查一遍）
+                            Some(t) => fields.push((n.clone(), t.clone())),
+                            // **Phase A 推断**（缺口特性 #5 补齐）：以 `Hole` 作期望类型，
+                            // 检查字段值让精化器解出它的类型；解出的类型经 force+quote
+                            // 回写成 `Tm`，登记进预检查表，生成的 enum 用 `Raw::Quoted(idx)`
+                            // 引用它——这样字段类型既不是空洞、也不必要求用户标注。
+                            None => {
+                                let ty_tm = self.check_ty(&cxt, Raw::Hole)?;
+                                let ty_val = self.eval(cxt.decl(), &cxt.env, &ty_tm);
+                                let v_tm = self.check(&cxt, v.clone(), ty_val.clone())?;
+                                let _ = v_tm;
+                                let solved = self.force(cxt.decl(), ty_val.clone());
+                                let ty_tm2 = self.quote(cxt.decl(), cxt.lvl, solved.clone());
+                                // 存的是**类型项**：它自己的类型是宇宙（`Quoted` 只作类型用，
+                                // 例如生成 enum 的字段类型），不是字段值的类型值。
+                                let idx = self.intern_quoted(ty_tm2, Val::U(0));
+                                fields.push((n.clone(), Raw::Quoted(idx)));
+                            }
+                        },
                         ClassItem::Method(d, is_static) => methods.push((d.clone(), *is_static)),
                     }
                 }
@@ -1256,6 +1313,15 @@ impl Infer {
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
+        // 预检查项（缺口特性 #5 的 Phase A 载体）：直接取回已检查的项与类型。
+        // 它只由本模块在 class Phase A 里 intern，parser 不产生。
+        if let Raw::Quoted(idx) = &t {
+            let entry = self.quoted.borrow().get(*idx as usize).cloned();
+            return match entry {
+                Some((tm, ty)) => Ok((tm, ty)),
+                None => Err(Error::new(format!("预检查项索引越界：{idx}"))),
+            };
+        }
         match t {
             // 变量：先局部（名字表），再全局（decl 表）
             Raw::Var(x) => {
@@ -1636,6 +1702,11 @@ impl Infer {
                     typ_val,
                 ))
             }
+
+            // 预检查项已在函数开头早退；此臂只为穷尽性（不得 panic）
+            Raw::Quoted(_) => Err(Error::new(
+                "预检查项在当前上下文不可用（内部不变量：Phase A 的 intern 早退应已命中）".to_owned(),
+            )),
         }
     }
 }

@@ -117,7 +117,7 @@ pub(crate) fn raw_span(t: &Raw) -> Span<()> {
             x.to_span(),
             span_union(raw_span(a), span_union(raw_span(t2), raw_span(u))),
         ),
-        Raw::U(_) | Raw::Hole => empty_span(()),
+        Raw::U(_) | Raw::Hole | Raw::Quoted(_) => empty_span(()),
         // match：scrutinee ∪ 各臂（模式 span ∪ 体 span）
         Raw::Match(scrut, arms) => arms.iter().fold(raw_span(scrut), |acc, (p, body)| {
             span_union(acc, span_union(pattern_span(p), raw_span(body)))

@@ -85,6 +85,11 @@ impl Pattern {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Raw {
+    /// 预检查项索引（缺口特性 #5 的 Phase A 载体）：**只由 elaborator 构造**，
+    /// parser 从不产生。它指向 `Infer` 上的 `(项, 类型)` 表——用来把「已经检查过、
+    /// 但表示成值而不是语法」的东西回写成 `Raw`（class 的无标注字段靠它拿到字段类型）。
+    /// 用索引而不是内联 `Tm`/`Val` 是为了保留本 enum 的 `PartialEq/Eq/Hash` 派生。
+    Quoted(u32),
     Var(Span<SmolStr>),
     Obj(Box<Raw>, Span<SmolStr>),
     Lam(Span<SmolStr>, Either, Box<Raw>),

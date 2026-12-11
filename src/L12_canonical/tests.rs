@@ -3381,10 +3381,10 @@ println(Box.fresh)
     assert_eq!(lines, vec!["Nat::zero", "Nat::zero"], "class 方法与静态方法应可用，实际: {out}");
 }
 
-/// 无类型标注的字段必须报错（Phase A 推断尚未实现，不得静默放过）。
+/// 无类型标注的字段由 **Phase A** 自动推断（`Raw::Quoted` 回写成字段类型）。
 #[test]
-fn test_class_field_without_type_annotation_errors() {
-    let err = check_err(
+fn test_class_field_type_is_inferred_when_unannotated() {
+    let out = check(
         r#"
 enum Nat {
     zero
@@ -3393,11 +3393,14 @@ enum Nat {
 class Box {
     let x = zero
 }
+
+println((Box.create).x)
 "#,
     );
-    assert!(
-        err.contains("需要类型标注"),
-        "无标注字段应报错，实际: {err}"
+    assert_eq!(
+        out.trim(),
+        "Nat::zero",
+        "无标注字段应被推断为 Nat，实际: {out}"
     );
 }
 
@@ -3460,35 +3463,78 @@ class Box impl Only {
 // --------------------------------------------------------------------------------
 
 /// 属性语法必须能被**解析**：`#[derive(Bundle)] struct …` 不再是 parse error，
-/// 而是明确的「derive 尚未支持」——这是本轮的诚实边界。
+/// 未声明的 derive 必须**明确报错**（不得静默忽略）。
 #[test]
-fn test_derive_attribute_parses_and_reports_unsupported() {
-    let err = check_err(
-        r#"
-struct Point {
-    x: Nat
-}
-"#,
-    );
-    // 上面这段没有属性，作为对照：真正被测的是下面带属性的版本
-    let _ = err;
+fn test_derive_unknown_trait_errors() {
     let err = check_err(
         r#"
 enum Nat {
     zero
 }
 
-#[derive(Bundle)]
+#[derive(NotATrait)]
 struct Point {
     x: Nat
 }
 "#,
     );
     assert!(
-        err.contains("derive 尚未支持"),
-        "带属性的声明应报「derive 尚未支持」而不是解析错误，实际: {err}"
+        err.contains("未声明"),
+        "未声明的 derive trait 应明确报错，实际: {err}"
     );
 }
+
+/// **可派生**：trait 的所有方法都有默认体、且无额外类型参数 ⇒ derive 生成空 impl，
+/// 由默认体补齐（特性 #11 的补齐机制）。这里用 `#[derive(Defaultish)]` 造一个实例。
+#[test]
+fn test_derive_trait_with_all_default_methods() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+trait Defaultish {
+    def pick(k: Nat): Nat = k
+}
+
+#[derive(Defaultish)]
+struct Point {
+    x: Nat
+}
+
+// trait 方法是**实例**方法：在 Point 的实例上派发（derive 注册了实例）
+println((new Point(zero)).pick zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "derive 应生成由默认体补齐的 impl，实际: {out}");
+}
+
+/// **不可派生**：trait 有方法没有默认体 ⇒ 明确报错（不许凭空生成）。
+#[test]
+fn test_derive_trait_without_defaults_errors() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+trait NeedsImpl {
+    def only(k: Nat): Nat
+}
+
+#[derive(NeedsImpl)]
+struct Point {
+    x: Nat
+}
+"#,
+    );
+    assert!(
+        err.contains("没有默认体"),
+        "缺默认体的 trait 应报错，实际: {err}"
+    );
+}
+
 
 /// 空属性列表无语义，原样透传（证明属性包装不会破坏声明本身）。
 #[test]

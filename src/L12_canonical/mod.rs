@@ -872,6 +872,9 @@ pub struct Infer {
     /// trait 名 → 它的 supertrait 名（特性 #13）：用于**传递合并**方法表与
     /// **继承环检测**（`trait A: B`、`trait B: A` 必须报错而不是无限递归）。
     pub(crate) trait_supertraits: FxHashMap<String, Vec<String>>,
+    /// 预检查项表（缺口特性 #5 的 Phase A 载体）：`Raw::Quoted(idx)` 指进来。
+    /// 条目 = (项, 类型值)，两都在 intern 时的上下文层级下。只增不减。
+    pub(crate) quoted: std::cell::RefCell<Vec<(Tm, Val)>>,
     /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
     /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
     pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
@@ -961,6 +964,7 @@ impl Infer {
             trait_definition: FxHashMap::default(),
             trait_supertraits: FxHashMap::default(),
             trait_assoc: FxHashMap::default(),
+            quoted: std::cell::RefCell::new(Vec::new()),
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
             lsp_collect: false,
