@@ -3535,6 +3535,45 @@ struct Point {
     );
 }
 
+// 整合烟测：新特性组合成一个真实程序（运算符重载 + match + 递归 def）
+// --------------------------------------------------------------------------------
+
+/// 这段镜像 prelude 的 nat.typort 核心：`enum Nat` + 递归 `nat_add` + `+` 运算符方法。
+/// 它验证的是**组合**：Operators 脱糖 → `Obj(lhs, "+")` → trait/inherent 派发 →
+/// 递归 def 求值。任何一环没接上，`two + two` 都不会等于 `4`。
+#[test]
+fn test_integration_operator_overloaded_nat_add() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def nat_add(x: Nat, y: Nat): Nat =
+    match y {
+        case zero => x
+        case succ(n) => succ (nat_add x n)
+    }
+
+impl Nat {
+    // `this` 是 impl 方法隐含的接收者（与 trait 记录字段的 `lam this` 同源）
+    def +(that: Nat): Nat = nat_add this that
+}
+
+def two = succ (succ zero)
+
+println(two + two)
+"#,
+    );
+    assert_eq!(
+        out.trim(),
+        "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+        "2 + 2 应求值为 4，实际: {out}"
+    );
+}
+
+
 
 /// 空属性列表无语义，原样透传（证明属性包装不会破坏声明本身）。
 #[test]

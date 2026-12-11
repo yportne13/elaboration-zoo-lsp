@@ -1208,7 +1208,11 @@ fn p_class<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
             .option()
             .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         // 项之间允许连续空行（注释行被剥离后仍产生 EndLine）
-        brace(p_class_item.many0_sep(kw(EndLine).many1())),
+        brace((
+        kw(EndLine).many0(),
+        p_class_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+    )
+        .map(|(_, v)| v)),
     )
         .map(|(_, name, params, traits, items)| Decl::Class {
             name,
@@ -1250,7 +1254,11 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
             .map(|x| x.and_then(|r| r.ok()).unwrap_or_default()),
         kw(ForKeyword),
         p_raw,
-        brace(p_impl_item.many0_sep(kw(EndLine))),
+        brace((
+        kw(EndLine).many0(),
+        p_impl_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+    )
+        .map(|(_, v)| v)),
     )
         .map(|(_, params, trait_name, trait_params, _, name, items)| {
             let mut methods = Vec::new();
@@ -1279,7 +1287,11 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
         kw(ImplKeyword),
         p_pi_impl_binder_option,
         p_raw,
-        brace(p_impl_item.many0_sep(kw(EndLine))),
+        brace((
+        kw(EndLine).many0(),
+        p_impl_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+    )
+        .map(|(_, v)| v)),
     )
         .map(|(kw, params, name, items)| {
             let mut methods = Vec::new();
