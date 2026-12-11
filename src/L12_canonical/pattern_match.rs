@@ -89,6 +89,12 @@ fn pat_span(pat: &Pattern) -> Option<Span<()>> {
             end_offset: name.end_offset,
             path_id: name.path_id,
         }),
+        Pattern::Named(n, _) => Some(Span {
+            data: (),
+            start_offset: n.start_offset,
+            end_offset: n.end_offset,
+            path_id: n.path_id,
+        }),
     }
 }
 
@@ -511,6 +517,8 @@ impl Compiler {
                 Ok(Walk::Matched(PatternDetail::Any(span), cxt))
             }
             Pattern::Con(name, subs, _) => self.walk_con(infer, name, subs, head_ty, head_val, cxt),
+            // 顶层出现名参：只是「这个名字的隐式实参」的外壳，按内层走
+            Pattern::Named(_, p) => self.walk(infer, (*p).clone(), head_ty, head_val, cxt),
         }
     }
 
@@ -622,29 +630,44 @@ impl Compiler {
                         ty = infer.closure_apply(cxt.decl(), &closure, u);
                         continue;
                     }
-                    // 用户子模式按 icit 对齐：隐式绑定器可以缺省（自动通配），
-                    // 显式绑定器必须提供；子模式必须与绑定器顺序一致
-                    let sub = match bicit {
-                        Icit::Impl => {
-                            let matches_impl = sub_queue
-                                .first()
-                                .map(|p| p.get_icit() == Icit::Impl)
-                                .unwrap_or(false);
-                            if matches_impl {
-                                Some(sub_queue.remove(0))
-                            } else {
-                                None
+                    // 用户子模式对齐：**先按名字**（特性 #15 的 `[name = p]`），
+                    // 再按 icit 位置。隐式绑定器可以缺省（自动通配）；显式绑定器
+                    // 必须提供。
+                    let named_idx = sub_queue.iter().position(|p| {
+                        matches!(p, Pattern::Named(n, _) if n.data == bname.data)
+                    });
+                    let sub = if let Some(idx) = named_idx {
+                        Some(sub_queue.remove(idx))
+                    } else {
+                        // 有名字的子模式但都不是这个绑定器的名字 ⇒ 留给后续绑定器
+                        // （乱序写法 `[B=q, A=p]` 在这里靠名字命中，不会错位）
+                        match bicit {
+                            Icit::Impl => {
+                                let matches_impl = sub_queue
+                                    .first()
+                                    .map(|p| {
+                                        !matches!(p, Pattern::Named(..))
+                                            && p.get_icit() == Icit::Impl
+                                    })
+                                    .unwrap_or(false);
+                                if matches_impl {
+                                    Some(sub_queue.remove(0))
+                                } else {
+                                    None
+                                }
                             }
+                            Icit::Expl => match sub_queue.first() {
+                                Some(p) if p.get_icit() == Icit::Expl => {
+                                    Some(sub_queue.remove(0))
+                                }
+                                _ => {
+                                    return Err(Error::new(format!(
+                                        "构造子 {} 缺少字段 {} 的模式",
+                                        name.data, bname.data
+                                    )))
+                                }
+                            },
                         }
-                        Icit::Expl => match sub_queue.first() {
-                            Some(p) if p.get_icit() == Icit::Expl => Some(sub_queue.remove(0)),
-                            _ => {
-                                return Err(Error::new(format!(
-                                    "构造子 {} 缺少字段 {} 的模式",
-                                    name.data, bname.data
-                                )))
-                            }
-                        },
                     };
                     // 绑定器的"值"：一律 fresh rigid（模式变量，可被特化方程解出）
                     let u = Val::vvar(cxt.lvl);
@@ -670,6 +693,20 @@ impl Compiler {
                             );
                             self.solvable.push(lvl);
                             (PatternDetail::Any(span), c)
+                        }
+                        // 名参外壳（特性 #15）：按内层模式处理（名字已在上面用于对齐）
+                        Some(Pattern::Named(_, inner)) => {
+                            match self.walk(
+                                infer,
+                                (*inner).clone(),
+                                dom.clone(),
+                                u.clone(),
+                                &cxt,
+                            )? {
+                                Walk::Matched(detail, c) => (detail, c),
+                                // 不可达/判不出：原样上抛（不要把它当成本层的绑定）
+                                other => return Ok(other),
+                            }
                         }
                         Some(Pattern::Con(cn, csubs, _)) => {
                             let field_sum =
@@ -905,6 +942,7 @@ fn covers(pat: &Pattern, ctor: &str, ctor_names: &[SmolStr]) -> bool {
     }
     match pat {
         Pattern::Any(..) => true,
+        Pattern::Named(_, p) => covers(p, ctor, ctor_names),
         Pattern::Con(name, _, _) => !ctor_names.iter().any(|c| c.as_str() == name.data.as_str()) || name.data == ctor,
     }
 }
@@ -913,6 +951,7 @@ fn covers(pat: &Pattern, ctor: &str, ctor_names: &[SmolStr]) -> bool {
 fn is_catch_all(pat: &Pattern, ctor_names: &[SmolStr]) -> bool {
     match pat {
         Pattern::Any(..) => true,
+        Pattern::Named(_, p) => is_catch_all(p, ctor_names),
         Pattern::Con(name, subs, _) => subs.is_empty() && !ctor_names.iter().any(|c| c.as_str() == name.data.as_str()),
     }
 }

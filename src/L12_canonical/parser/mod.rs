@@ -786,7 +786,12 @@ fn p_pattern<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> 
         .or((
             smolstr(Ident),
             paren(p_pattern.many0_sep(kw(T![,])))
-                .or(square(p_pattern.map(|x| x.to_impl()).many0_sep(kw(T![,]))))
+                .or(square(
+                    (smolstr(Ident), kw(T![=]), p_pattern)
+                        .map(|(n, _, p)| Pattern::Named(n, Box::new(p)))
+                        .or(p_pattern.map(|x| x.to_impl()))
+                        .many0_sep(kw(T![,])),
+                ))
                 .many0()
                 .map(|x| x.concat()),
         )

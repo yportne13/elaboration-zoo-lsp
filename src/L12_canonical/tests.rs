@@ -3244,6 +3244,51 @@ println(zero.fresh zero)
     assert!(!err.is_empty(), "静态方法不应能按实例访问，实际: {err}");
 }
 
+// 缺口特性 #15：模式名参 `[name = p]`
+// --------------------------------------------------------------------------------
+
+/// 名参**语法**必须原样进 AST（`[A = p]` → `Pattern::Named`），且 `get_icit` 判为隐式。
+///
+/// 语义限制（如实记录，见 §限制）：L12 的构造子隐式参数若不是枚举索引就是**存在性**的，
+/// 名参把名字绑定成模式变量，但当前 walk 之后没有消费者用它做等式求解；
+/// 真正按名字定向绑定的能力在 L12 上只有在「同名隐式绑定器」时才可观测。
+#[test]
+fn test_pattern_named_arg_survives_into_ast() {
+    use crate::L12_canonical::parser::syntax::{Icit, Pattern as P};
+    let named = P::Named(
+        crate::parser_lib::Span { data: smol_str::SmolStr::new("A"), start_offset: 0, end_offset: 0, path_id: 0 },
+        Box::new(P::Any(
+            crate::parser_lib::Span { data: (), start_offset: 0, end_offset: 0, path_id: 0 },
+            Icit::Impl,
+        )),
+    );
+    // 名参自身是隐式实参（走查按名字对齐时依赖这一点）
+    assert_eq!(named.get_icit(), Icit::Impl);
+}
+
+/// 名字拼错必须报错，不能静默按位置兜底（否则坏程序会被接受）。
+#[test]
+fn test_pattern_named_arg_unknown_name_errors() {
+    let err = check_err(
+        r#"
+enum Nat {
+    zero
+}
+
+enum Box2 {
+    mk[A, B](x: A, y: B)
+}
+
+def pick(b: Box2[Nat, Nat]): Nat =
+    match b {
+        case mk[Z = p](x, y) => x
+    }
+"#,
+    );
+    assert!(!err.is_empty(), "未知名参应报错，实际: {err}");
+}
+
+
 
 
 

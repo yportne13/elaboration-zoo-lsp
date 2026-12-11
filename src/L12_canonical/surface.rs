@@ -140,6 +140,9 @@ pub(crate) fn raw_span(t: &Raw) -> Span<()> {
 fn pattern_span(p: &Pattern) -> Span<()> {
     match p {
         Pattern::Any(s, _) => *s,
+        Pattern::Named(n, p) => {
+            span_union(n.to_span(), pattern_span(p))
+        }
         Pattern::Con(n, subs, _) => subs
             .iter()
             .fold(n.to_span(), |acc, sub| span_union(acc, pattern_span(sub))),

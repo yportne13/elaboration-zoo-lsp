@@ -17,6 +17,12 @@ pub enum Either {
 pub enum Pattern {
     Any(Span<()>, Icit),
     Con(Span<SmolStr>, Vec<Pattern>, Icit),
+    /// **模式名参**（缺口特性 #15）：`[name = p]`。
+    ///
+    /// 语义 = 「把 p 作为构造子隐式参数 name 的实参」。绑定按**名字**解析，
+    /// 所以 `[B=q, A=p]` 这种乱序写法与 `[A=p, B=q]` 等价；找不到同名
+    /// 隐式参数时判错（不静默按位置绑定）。
+    Named(Span<SmolStr>, Box<Pattern>),
 }
 
 impl Pattern {
@@ -24,6 +30,8 @@ impl Pattern {
         match self {
             Pattern::Any(span, _) => Pattern::Any(span, Icit::Impl),
             Pattern::Con(name, pats, _) => Pattern::Con(name, pats, Icit::Impl),
+            // 名参本身就是隐式实参，内层也按隐式处理
+            Pattern::Named(n, p) => Pattern::Named(n, Box::new(p.to_impl())),
         }
     }
 
@@ -34,6 +42,7 @@ impl Pattern {
     pub fn pretty(&self) -> String {
         match self {
             Pattern::Any(..) => "_".to_owned(),
+            Pattern::Named(n, p) => format!("[{}={}]", n.data, p.pretty()),
             Pattern::Con(name, subs, _) => {
                 let mut s = name.data.to_string();
                 if !subs.is_empty() {
@@ -54,6 +63,7 @@ impl Pattern {
     pub fn get_icit(&self) -> Icit {
         match self {
             Pattern::Any(_, icit) | Pattern::Con(_, _, icit) => *icit,
+            Pattern::Named(..) => Icit::Impl,
         }
     }
 }
@@ -62,6 +72,7 @@ impl Pattern {
     pub fn to_raw(&self) -> Raw {
         match self {
             Pattern::Any(_, _) => Raw::Hole,
+            Pattern::Named(_, p) => p.to_raw(),
             Pattern::Con(name, pats, _) => pats.iter()
                 .fold(Raw::Var(name.clone()), |ret, p| Raw::App(
                     Box::new(ret),
