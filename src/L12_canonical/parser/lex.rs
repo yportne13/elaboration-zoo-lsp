@@ -192,10 +192,21 @@ fn string(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
     ))
 }
 
+/// 单独的 `_` 是 Hole；但 `_1` / `_l0` 这类**以下划线开头的标识符**不是——
+/// `_` 后面紧跟标识符字符时必须整体按 Ident 读（否则 `struct Tuple2 { _1: A }`
+/// 会切成 `Hole` + `Num`，字段名解析不出来：真实 prelude 就靠这个字段名）。
+fn hole_only(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
+    let (rest, tok) = is('_').map(|x| x.map(|t| (t, Hole))).parse(input)?;
+    match rest.data.chars().next() {
+        Some(c) if c.is_alphanumeric() || c == '_' => None,
+        _ => Some((rest, tok)),
+    }
+}
+
 fn ident(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
     is(';')
         .map(|x| x.map(|t| (t, Semi)))
-        .or(is('_').map(|x| x.map(|t| (t, Hole))))
+        .or(hole_only)
         .or(pmatch(|c: char| c.is_alphabetic() || c == '_')
             .with(pmatch(|c: char| c.is_alphanumeric() || c == '_').option())
             .map(|(head, tail)| {

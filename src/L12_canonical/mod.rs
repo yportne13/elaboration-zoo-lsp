@@ -172,6 +172,7 @@ mod struct_eq;
 mod elaboration;
 mod observe;
 pub(crate) mod parser;
+pub mod prelude;
 mod pattern_match;
 pub(crate) mod pretty;
 mod raw_pretty;

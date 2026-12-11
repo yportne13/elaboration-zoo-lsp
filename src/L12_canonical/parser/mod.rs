@@ -9,6 +9,7 @@ use serde::{Serialize, Deserialize};
 use crate::parser_lib_resilient::*;
 
 use macros::*;
+pub use macros::MacroRule;
 
 mod lex;
 pub mod syntax;
@@ -427,6 +428,82 @@ pub fn parser_with_span(input: &str, id: u32) -> Result<Vec<Decl>, ParseError> {
     }
 }
 
+
+
+/// 带**外部宏表**的解析入口（跨文件装载用）：返回 (声明, 导出宏表)。
+///
+/// 与 [`parser_with_span`] 的唯一区别是宏表进出：`global` 里的规则对本文件可见，
+/// 本文件里 `#[macro_export]` 的宏进入返回的导出表（与 L13 的装载器同口径）。
+/// 这不是"新增语法"，而是 prelude 逐文件装载的必要条件——没有它，前一个文件定义的
+/// 宏对后一个文件不可见，`calc` 之类就永远是 `name not in scope`。
+pub fn parser_with_macros(
+    input: &str,
+    id: u32,
+    global: &HashMap<String, Rc<Vec<MacroRule>>>,
+) -> Result<(Vec<Decl>, HashMap<String, Rc<Vec<MacroRule>>>), ParseError> {
+    let clean: HashMap<String, Rc<Vec<MacroRule>>> = global
+        .iter()
+        .filter(|(k, _)| !k.starts_with("__exported__"))
+        .map(|(k, v)| (k.clone(), Rc::clone(v)))
+        .collect();
+    match lex::lex(Span {
+        data: input,
+        start_offset: 0,
+        end_offset: input.len() as u32,
+        path_id: id,
+    }) {
+        Some((_, ret)) => {
+            let mut err_collect: MacroState = (vec![], Rc::new(clean), vec![]);
+            Rc::make_mut(&mut err_collect.1)
+                .entry("stringify".to_owned())
+                .or_insert_with(|| {
+                    Rc::new(vec![MacroRule {
+                        matcher: MacroMatcher::Metavar {
+                            name: empty_span(SmolStr::new("")),
+                            fragment: MacroFragment::Ident,
+                        },
+                        transcriber: MacroTranscriber::BuiltIn,
+                        def_start_offset: None,
+                        def_end_offset: None,
+                        def_path_id: None,
+                    }])
+                });
+            match p_top.many1_sep(kw(EndLine).many1()).parse(&ret, &mut err_collect) {
+                Ok((rest, opts)) => {
+                    let decls: Vec<Decl> = opts.into_iter().flatten().collect();
+                    if rest.is_empty() {
+                        // 导出表：只有带 `#[macro_export]` 哨兵的条目
+                        let table = err_collect.1;
+                        let exports: HashMap<String, Rc<Vec<MacroRule>>> = table
+                            .iter()
+                            .filter(|(k, _)| {
+                                !k.starts_with("__exported__")
+                                    && table.contains_key(&format!("__exported__{}", k))
+                            })
+                            .map(|(k, v)| (k.clone(), Rc::clone(v)))
+                            .collect();
+                        Ok((decls, exports))
+                    } else {
+                        let t = &rest[0];
+                        Err((
+                            format!(
+                                "parse error: leftover token `{}` @ {},{}",
+                                t.data.0, t.start_offset, t.end_offset
+                            ),
+                            Some(t.to_span()),
+                        ))
+                    }
+                }
+                Err(e) => {
+                    let span = span_of(&e.msg)
+                        .or_else(|| err_collect.0.first().and_then(|c| span_of(&c.msg)));
+                    Err(("parse error".to_owned(), span))
+                }
+            }
+        }
+        None => Err(("parse error".to_owned(), None)),
+    }
+}
 macro_rules! T {
     [def] => { $crate::L12_canonical::parser::TokenKind::DefKeyword };
     [let] => { $crate::L12_canonical::parser::TokenKind::LetKeyword };
@@ -640,9 +717,24 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             .many0_sep(kw(T![,]))
     ).map(|x| x.ok().unwrap_or_default());
 
+    // **调用语法** `f(a, b)`（L13 表面大量使用，例如 `Eq(Self, U)`）：
+    // 一对括号里的逗号列表 ⇒ 依次应用（`f a b`），与并置应用等价。
+    // 必须排在单原子实参之前，否则 `(a, b)` 会被 p_atom 的括号原子吃掉后失败。
+    let call_args = (
+        kw(LParen),
+        p_raw.many1_sep(kw(Comma)),
+        kw(RParen),
+    )
+        .map(|(_, items, _)| {
+            items
+                .into_iter()
+                .map(|t| (Either::Icit(Icit::Expl), t))
+                .collect::<Vec<_>>()
+        });
+
     let explicit_arg = p_atom.map(|t| vec![(Either::Icit(Icit::Expl), t)]);
 
-    let arg_parser = named_impl_arg.or(explicit_arg);
+    let arg_parser = named_impl_arg.or(call_args).or(explicit_arg);
 
     arg_parser.parse(input, state)
 }
@@ -1018,7 +1110,9 @@ fn p_enum<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
-        brace(
+        brace((
+            // 前导空行（注释剥离后产生）容忍
+            kw(EndLine).many0(),
             (
                 smolstr(Ident),
                 p_pi_binder
@@ -1030,7 +1124,8 @@ fn p_enum<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 // EndLine，单 EndLine 分隔会把「case 间注释」打成语法错误
                 // （同 match 臂；L08 p_enum 同款，回合对齐）
                 .many1_sep(kw(EndLine).many1()),
-        ),
+        )
+            .map(|(_, v)| v)),
     )
         .map(|(_, name, params, fields)| Decl::Enum {
             name,
@@ -1050,14 +1145,17 @@ fn p_struct<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> I
         kw(StructKeyword),
         smolstr(Ident),
         p_pi_impl_binder.option().map(|x| x.unwrap_or_default()),
-        brace(
+        brace((
+            // 前导空行（注释剥离后产生的 EndLine）也要容忍
+            kw(EndLine).many0(),
             (smolstr(Ident), kw(T![:]), p_raw)
                 .map(|(name, _, ty)| (name, ty))
                 // 字段按行分隔、无逗号；连续空行也容忍（注释行经 preprocess
                 // 剥成空白后仍产生 EndLine，单 EndLine 分隔会把「字段间注释」
                 // 打成语法错误）。
                 .many0_sep(kw(EndLine).many1()),
-        ),
+        )
+            .map(|(_, v)| v)),
     )
         .map(|(_, name, params, fields)| Decl::Enum {
             name: name.clone(),
@@ -1101,7 +1199,8 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
     // 方法签名 + 可选默认体（`def m(x: A): B = body`；特性 #11）
     let p_def_declare = (
         kw(DefKeyword),
-        smolstr(Ident),
+        // 方法名允许运算符（prelude 的 `trait Add { def +(that: T): O }` 依赖这条）
+        smolstr(Ident).or(smolstr(Op)),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
@@ -1129,7 +1228,11 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
             .option()
             .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         p_pi_impl_binder_option,
-        brace(p_item.many0_sep(kw(EndLine).many1())),
+        brace((
+        kw(EndLine).many0(),
+        p_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+    )
+        .map(|(_, v)| v)),
     )
         .map(|(_, name, supertraits, mut params, items)| {
             let mut methods = Vec::new();
