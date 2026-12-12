@@ -945,11 +945,14 @@ impl Infer {
                 );
                 let mut trait_param = vec![self_typ];
                 for a in trait_params.iter() {
-                    let (a_checked, _) = self.check_universe(&cxt, a.clone())?;
-                    let a_eval = self.force(
-                        cxt.decl(),
-                        self.eval(cxt.decl(), &cxt.env, &a_checked),
-                    );
+                    // 这里取的是**参数的值**作为实例实参，不要求它是宇宙：
+                    // `impl[T, len: Nat] Vec[T] len` 里 `len` 是**值级**参数（类型是 `Nat`），
+                    // 用 `check_universe` 会把「必须是类型」这条错误地套在它身上
+                    // （实测报 `expected universe, got Nat`）。
+                    // 推断后取值：类型参数取到的仍是「它的类型值」，值参数取到的是它本身。
+                    let inf = self.infer_expr(&cxt, a.clone());
+                    let (a_tm, _) = self.insert(&cxt, inf)?;
+                    let a_eval = self.force(cxt.decl(), self.eval(cxt.decl(), &cxt.env, &a_tm));
                     trait_param.push(a_eval);
                 }
                 let out_param = self

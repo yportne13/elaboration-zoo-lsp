@@ -115,12 +115,14 @@ mod prelude_load_tests {
 
     /// **待完成**：整份 core prelude（第 11 个文件 `vec.typort` 起）。
     ///
-    /// `vec` 是**索引类型**（`enum Vec[A](len: Nat)`）上的 inherent impl
-    /// （`impl[T, len: Nat] Vec[T] len`）——值级索引参数进入 impl 参数表后，
-    /// `check_universe` 报 `expected universe, got Nat`。这是值层/精化器的缺口，
-    /// 不是表面语法能补的（详见 docs `L12-features-2026-12-11.md` §9）。
+    /// 已经修掉的那一层：值级索引参数进 impl 参数表时被 `check_universe` 当成类型
+    /// （`expected universe, got Nat`）——现在取参数的**值**作实例实参，`impl[T, len: Nat]
+    /// Vec[T] len` 可精化。
+    ///
+    /// 当前卡点：`vec` 里的 `snoc` 方法派发（`ys.snoc x`）报 `cannot project field snoc`
+    /// ——索引族上的方法派发/求解（依赖 Self 的类型族参数），是更深的求解器缺口。
     #[test]
-    #[ignore = "core prelude 装载停在第 11 个文件 vec（索引类型 inherent impl，值层缺口）"]
+    #[ignore = "core prelude 装载停在第 11 个文件 vec 的 snoc 派发（索引族方法求解缺口）"]
     fn core_prelude_loads_and_operator_overload_works() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(
