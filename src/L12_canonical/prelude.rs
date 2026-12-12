@@ -102,7 +102,7 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
 mod prelude_load_tests {
     use super::*;
 
-    /// **绿**：真实 core prelude 的前 **12** 个文件可装载：
+    /// **绿**：真实 core prelude 的前 **13** 个文件可装载：
     /// `op` / `eq` / `nat` / `calc` / `bool` / `option` / `result` / `order` /
     /// `void` / `decidable`。
     ///
@@ -115,12 +115,12 @@ mod prelude_load_tests {
     /// - `Self` 返回类型的 trait 方法投影（`trait Not { def ! : Self }`）；
     /// - 零构造子枚举（`enum Void {}`）。
     #[test]
-    fn prelude_first_twelve_files_load() {
+    fn prelude_first_thirteen_files_load() {
         let mut infer = Infer::new();
-        let r = load_list(&mut infer, &PRELUDE_CORE[..12]);
+        let r = load_list(&mut infer, &PRELUDE_CORE[..13]);
         assert!(
             r.is_ok(),
-            "core prelude 前 12 个文件应能装载，实际: {:?}",
+            "core prelude 前 13 个文件应能装载，实际: {:?}",
             r.err().map(|e| e.0)
         );
     }
@@ -130,9 +130,9 @@ mod prelude_load_tests {
     /// 用到：`+` 运算符重载（`op`/`nat` 的 trait Add + primop）、递归 def（nat_add）、
     /// 以及 `bool` 的 `nat_to_bool`。任何一环退化都会让输出变样。
     #[test]
-    fn prelude_first_twelve_files_run_user_program() {
+    fn prelude_first_thirteen_files_run_user_program() {
         let out = run_with_list(
-            &PRELUDE_CORE[..12],
+            &PRELUDE_CORE[..13],
             r#"
 def two: Nat = succ (succ zero)
 println(two + two)
@@ -159,10 +159,10 @@ println(nat_to_bool zero)
     /// 前者取参数的值作实例实参；后者走**命名空间派发**（inherent 方法另有
     /// `Type.method` 限定 def，`Obj` 兜底按接收者类型的具体参数显式应用）。
     ///
-    /// 当前卡在第 13 个文件 `list.typort`：`can't unify List[Product[…]] == List[?…]`
-    /// ——疑似把接收者类型参数的值 quote 回 `Raw` 时的**层级/脊柱**不对（见 docs §14）。
+    /// 当前卡在第 14 个文件 `string.typort`：`str_repeat` 里 `+` 的投影落在非 `Sum`
+    /// 接收者上（见 docs §16；与「部分应用」残留同源，属下一层）。
     #[test]
-    #[ignore = "core prelude 装载停在第 13 个文件 list（参数值回写的 unify 缺口）"]
+    #[ignore = "core prelude 装载停在第 14 个文件 string 的 str_repeat（`+` 投影落在非 Sum 接收者上）"]
     fn core_prelude_loads_and_operator_overload_works() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(

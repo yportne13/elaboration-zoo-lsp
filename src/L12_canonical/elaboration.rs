@@ -25,6 +25,58 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
         _ => None,
     }
 }
+
+/// 一级结构匹配：`pat` 是**类型表达式求值后的值**（内含 impl 参数的 `Rigid`），
+/// `goal` 是具体类型值。把 `Rigid(lvl)` 解进 `subst`；其余按 `Sum`/`SumCase`/`Pi`/`U`
+/// 同构比较。失败即不匹配（绝不回退成猜测）。
+fn match_val_pat(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<u32, Val>) -> bool {
+    // 归一：构造子值类型（`SumCase`）的**族**是它的 `typ`。
+    if let Val::SumCase { typ, .. } = goal {
+        return match_val_pat(pat, typ, subst);
+    }
+    if let Val::SumCase { typ, .. } = pat {
+        return match_val_pat(typ, goal, subst);
+    }
+    match (pat, goal) {
+        (Val::Rigid(l, sp), _) if sp.is_empty() => match subst.get(&l.0) {
+            Some(bound) => vals_same(bound, goal),
+            None => {
+                subst.insert(l.0, goal.clone());
+                true
+            }
+        },
+        (Val::U(a), Val::U(b)) => a == b,
+        (Val::Sum(n1, ps1, _), Val::Sum(n2, ps2, _)) => {
+            n1.data == n2.data
+                && ps1.len() == ps2.len()
+                && ps1
+                    .iter()
+                    .zip(ps2.iter())
+                    .all(|((_, v1, _, _), (_, v2, _, _))| match_val_pat(v1, v2, subst))
+        }
+        (Val::Pi(_, _, d1, _), Val::Pi(_, _, d2, _)) => match_val_pat(d1, d2, subst),
+        (a, b) => vals_same(a, b),
+    }
+}
+
+/// 匹配中「同一刚性变量再次出现」时的同构校验（不做额外归约）。
+fn vals_same(a: &Val, b: &Val) -> bool {
+    match (a, b) {
+        (Val::U(x), Val::U(y)) => x == y,
+        (Val::Rigid(x, xs), Val::Rigid(y, ys)) => x == y && xs.len() == ys.len(),
+        (Val::Sum(n1, p1, _), Val::Sum(n2, p2, _)) => {
+            n1.data == n2.data
+                && p1.len() == p2.len()
+                && p1
+                    .iter()
+                    .zip(p2.iter())
+                    .all(|((_, a, _, _), (_, b, _, _))| vals_same(a, b))
+        }
+        (Val::SumCase { case_name: c1, .. }, Val::SumCase { case_name: c2, .. }) => c1.data == c2.data,
+        _ => false,
+    }
+}
+
 impl Infer {
     fn insert_go(&mut self, cxt: &Cxt, t: Tm, va: Val) -> Result<(Tm, Val), Error> {
         match self.force(cxt.decl(), va) {
@@ -1205,15 +1257,6 @@ impl Infer {
         }
     }
 
-    /// 取 Raw 的**类型头**名字：`Vec` / `Vec[T]` / `Vec[T] len` 都给出 `Vec`。
-fn raw_head_name(r: &Raw) -> Option<SmolStr> {
-    match r {
-        Raw::Var(n) => Some(n.data.clone()),
-        Raw::App(h, ..) => raw_head_name(h),
-        Raw::Pi(..) | Raw::Lam(..) => None,
-        _ => None,
-    }
-}
 /// 构造子返回类型良构性：实例化构造子类型的全部绑定器后，ret 的
     /// WHNF 必须是 `enum_name` 的 `Sum`，且其隐式参数位逐一等于 telescope
     /// 内的 bare rigid。允许构造子重绑定参数（`p[A,B](a,b) -> Pack[A][B]
@@ -1221,6 +1264,80 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
     /// 拒绝参数位为非变量的特化（`c -> Foo[Bool]`）与非本 enum 的 ret
     /// （`c -> Nat`）：后者向构造子名字空间注入永不匹配任何模式的
     /// phantom 值，对覆盖检查完备的 match 在封闭输入上卡死。
+    /// **命名空间派发**：用 `Type.method` 限定 def 做 inherent 方法派发。
+    ///
+    /// 存在理由：inherent 方法的记录派发（`trait_wrap` 的通用路径）会留下
+    /// **部分应用**（尾部字典隐式 `$$` 没填），接收者类型随之变成 `Π($$$ : …)`，
+    /// 一旦再投影就全线失败（`xs.foldl` / `ys.snoc`）；而且索引族/复合自类型上的
+    /// 实例匹配要解「刚性对刚性」的等式，普通匹配做不到。
+    ///
+    /// 限定 def 是一等公民函数：`this` 的 domain 写着自类型形状（如
+    /// `List[Product[T, B]]`），与接收者类型做一级结构匹配即可解出**全部** impl
+    /// 参数，然后逐个显式应用——不依赖隐式插入，也不经过求解器。
+    ///
+    /// `None` = 不适用（无限定 def / 形状对不上）；`Some(r)` = 已尝试，结果交给调用方。
+    fn namespace_project(
+        &mut self,
+        cxt: &Cxt,
+        f: &Span<SmolStr>,
+        recv: &Raw,
+        recv_ty: Val,
+    ) -> Option<Result<(Tm, Val), Error>> {
+        let decl = cxt.decl();
+        // 归一：构造子值类型（`SumCase`）的**族**才是 `Sum`——GADT 分支里的接收者
+        // （`case cons(x, xs) => xs.foldl`）就是这种形态，不归一会被直接判「不适用」。
+        let recv_norm = match &recv_ty {
+            Val::SumCase { typ, .. } => self.force_deep(decl, (*typ).as_ref().clone()),
+            _ => recv_ty.clone(),
+        };
+        let sname = match &recv_norm {
+            Val::Sum(n, _, _) => n.clone(),
+            _ => return None,
+        };
+        let qualified = format!("{}.{}", sname.data, f.data);
+
+        let def_ty = cxt.decl_get(&qualified)?.ty.clone();
+        // 用 fresh rigid 逐个应用 closure，搭出 `this` 的**符号 domain**
+        // （直接取未实例化的 `bdom` 会让层级/引用全错）。
+        let mut walk = self.force(decl, def_ty.clone());
+        let mut binders: Vec<(Lvl, Icit)> = Vec::new();
+        let mut self_pat: Option<Val> = None;
+        loop {
+            let Val::Pi(bname, icit, bdom, closure) = self.force(decl, walk.clone()) else {
+                break;
+            };
+            if bname.data == "this" {
+                self_pat = Some((*bdom).clone());
+                break;
+            }
+            let lvl = Lvl(cxt.lvl.0 + binders.len() as u32);
+            binders.push((lvl, icit));
+            let fresh = Val::Rigid(lvl, List::new());
+            walk = self.closure_apply(decl, &closure, fresh);
+        }
+
+        let pat = self.force_deep(decl, self_pat?);
+        let mut subst: rustc_hash::FxHashMap<u32, Val> = Default::default();
+        if !match_val_pat(&pat, &recv_norm, &mut subst) {
+            return None;
+        }
+        let mut app: Raw = Raw::Var(f.clone().map(|_| SmolStr::new(&qualified)));
+        let mut cur_ty = self.force(decl, def_ty);
+        for (lvl, icit) in binders.iter() {
+            let Val::Pi(_, _, bdom, closure) = self.force(decl, cur_ty.clone()) else {
+                return None;
+            };
+            let v = self.force_deep(decl, subst.get(&lvl.0)?.clone());
+            let idx = {
+                let tm = self.quote(decl, cxt.lvl, v.clone());
+                self.intern_quoted(tm, (*bdom).clone())
+            };
+            app = Raw::App(Box::new(app), Box::new(Raw::Quoted(idx)), Either::Icit(*icit));
+            cur_ty = self.closure_apply(decl, &closure, v);
+        }
+        let app = Raw::App(Box::new(app), Box::new(recv.clone()), Either::Icit(Icit::Expl));
+        Some(self.infer_expr(cxt, app))
+    }
     fn check_ctor_wf(
         &mut self,
         cxt: &Cxt,
@@ -1300,6 +1417,20 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
         if !typ_ok {
             return Ok(None);
         }
+        // ── inherent 方法：先走**命名空间派发** ─────────────────────────
+        // 必须在「候选求解」之前判：inherent 的毯式实例在索引族/复合自类型上常常
+        // 解不出来（`synth` 返回 None），那份「has no object」的错误会把后面的
+        // 命名空间路径整个挡掉。
+        //
+        // 只对**声明了该方法的 inherent trait** 生效：非 inherent trait（`Add` 等）
+        // 今天走通用路径是对的，抢过来反而会回归（`string` 的 `+`）。
+        if self.trait_definition.iter().any(|(n, (_, _, ms))| {
+            n.starts_with("$inherent") && ms.iter().any(|m| m.0.data == t.data)
+        }) {
+            if let Some(r) = self.namespace_project(cxt, &t, &x, recv_typ.clone()) {
+                return r.map(Some);
+            }
+        }
         // 通配实参（out 位/后续参数）：未解 Flex 在 val_match 里匹配一切。
         let wildcard = Val::Flex(MetaVar(u32::MAX), List::new());
         // clone 方法表（旧实现同款；trait_wrap 每调用一次的已知成本项）
@@ -1348,6 +1479,23 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
             }
             return Ok(None);
         };
+        //
+        // 通用记录路径（下面那段合成）在多参数 trait 上会留下**部分应用**
+        // （尾部字典 `$$` 靠隐式插入，插不进去），接收者类型随之变成
+        // `Π($$$ : …)`；索引族/复合自类型还会撞上「刚性对刚性」的实例匹配。
+        //
+        // inherent 方法的限定 def 是一等公民：它的 `this` domain 写着自类型形状，
+        // 与接收者类型做一级结构匹配即可解出全部 impl 参数，再逐个显式应用。
+        // 非 inherent trait（`Add` 等）不在此列——它们今天走通用路径是对的。
+        // 注意：parser 给**非裸类型名**（`impl[T, len] Vec[T] len`）合成的名字是
+        // `$inherent`（无类型后缀），裸名才是 `$inherent$Type`；唯一化再追加 `#n`。
+        // 所以门限必须用前缀 `$inherent`（而不是 `$inherent$`）。
+        if trait_name.starts_with("$inherent") {
+            let recv_deep = self.force_deep(decl, recv_typ.clone());
+            if let Some(r) = self.namespace_project(cxt, &t, &x, recv_deep) {
+                return r.map(Some);
+            }
+        }
         // 合成项：let $m : Π(params ++ [$this: Self, $$: Trait self params] ++ methodParams)
         //              -> ret = λ... . $$.$m $this args ; $m x
         // `Self` 必须绑到**接收者的具体类型**上：否则它是未约束的隐式 binder，
@@ -1556,44 +1704,6 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
                                     };
                                     ty = self.closure_apply(decl, &closure, u);
                                 }
-                            }
-                        }
-                        // ── **命名空间派发**（不经过 trait 求解器）──────────────
-                        // inherent impl 的实例方法同时登记成 `Type.method` 顶层 def（见
-                        // impl 臂）。这里按接收者类型的**具体参数**（`Val::Sum` 的 params）
-                        // 显式喂给该 def 的前若干 Pi，再传 `this`。
-                        //
-                        // 为什么这条对**索引族**是对的：索引（`Vec[T] len` 的 `len`）就写在
-                        // 接收者类型的参数槽里，取出来即可，不必解「刚性对刚性」的实例等式
-                        // —— 而那正是 trait_wrap 在索引族上失败的原因。
-                        let qualified = format!("{}.{}", sname.data, f.data);
-                        if let Some(e) = cxt.decl_get(&qualified) {
-                            let mut app: Raw = Raw::Var(f.clone().map(|_| SmolStr::new(&qualified)));
-                            let mut def_ty = self.force(decl, e.ty.clone());
-                            let mut ok = true;
-                            for (_, v, t, _) in params.iter() {
-                                let Val::Pi(_, icit, _, closure) = self.force(decl, def_ty.clone()) else {
-                                    ok = false;
-                                    break;
-                                };
-                                let idx = {
-                                    let tm = self.quote(decl, cxt.lvl, v.as_ref().clone());
-                                    self.intern_quoted(tm, t.as_ref().clone())
-                                };
-                                app = Raw::App(
-                                    Box::new(app),
-                                    Box::new(Raw::Quoted(idx)),
-                                    Either::Icit(icit),
-                                );
-                                def_ty = self.closure_apply(decl, &closure, v.as_ref().clone());
-                            }
-                            if ok {
-                                app = Raw::App(
-                                    Box::new(app),
-                                    Box::new((*x).clone()),
-                                    Either::Icit(Icit::Expl),
-                                );
-                                return self.infer_expr(cxt, app);
                             }
                         }
                         match self.trait_wrap(cxt, f.clone(), ty_orig, x, tm)? {
