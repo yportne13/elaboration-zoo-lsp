@@ -102,7 +102,7 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
 mod prelude_load_tests {
     use super::*;
 
-    /// **绿**：真实 core prelude 的前 **10** 个文件可装载：
+    /// **绿**：真实 core prelude 的前 **12** 个文件可装载：
     /// `op` / `eq` / `nat` / `calc` / `bool` / `option` / `result` / `order` /
     /// `void` / `decidable`。
     ///
@@ -115,12 +115,12 @@ mod prelude_load_tests {
     /// - `Self` 返回类型的 trait 方法投影（`trait Not { def ! : Self }`）；
     /// - 零构造子枚举（`enum Void {}`）。
     #[test]
-    fn prelude_first_ten_files_load() {
+    fn prelude_first_twelve_files_load() {
         let mut infer = Infer::new();
-        let r = load_list(&mut infer, &PRELUDE_CORE[..10]);
+        let r = load_list(&mut infer, &PRELUDE_CORE[..12]);
         assert!(
             r.is_ok(),
-            "core prelude 前 10 个文件应能装载，实际: {:?}",
+            "core prelude 前 12 个文件应能装载，实际: {:?}",
             r.err().map(|e| e.0)
         );
     }
@@ -130,9 +130,9 @@ mod prelude_load_tests {
     /// 用到：`+` 运算符重载（`op`/`nat` 的 trait Add + primop）、递归 def（nat_add）、
     /// 以及 `bool` 的 `nat_to_bool`。任何一环退化都会让输出变样。
     #[test]
-    fn prelude_first_ten_files_run_user_program() {
+    fn prelude_first_twelve_files_run_user_program() {
         let out = run_with_list(
-            &PRELUDE_CORE[..10],
+            &PRELUDE_CORE[..12],
             r#"
 def two: Nat = succ (succ zero)
 println(two + two)
@@ -155,14 +155,14 @@ println(nat_to_bool zero)
     }
     /// **待完成**：整份 core prelude（第 11 个文件 `vec.typort` 起）。
     ///
-    /// 已经修掉的那一层：值级索引参数进 impl 参数表时被 `check_universe` 当成类型
-    /// （`expected universe, got Nat`）——现在取参数的**值**作实例实参，`impl[T, len: Nat]
-    /// Vec[T] len` 可精化。
+    /// `vec` 的「值级索引参数」与「索引族方法派发」两层都已修：
+    /// 前者取参数的值作实例实参；后者走**命名空间派发**（inherent 方法另有
+    /// `Type.method` 限定 def，`Obj` 兜底按接收者类型的具体参数显式应用）。
     ///
-    /// 当前卡点：`vec` 里的 `snoc` 方法派发（`ys.snoc x`）报 `cannot project field snoc`
-    /// ——索引族上的方法派发/求解（依赖 Self 的类型族参数），是更深的求解器缺口。
+    /// 当前卡在第 13 个文件 `list.typort`：`can't unify List[Product[…]] == List[?…]`
+    /// ——疑似把接收者类型参数的值 quote 回 `Raw` 时的**层级/脊柱**不对（见 docs §14）。
     #[test]
-    #[ignore = "core prelude 装载停在第 11 个文件 vec 的 snoc 派发（索引族方法求解缺口）"]
+    #[ignore = "core prelude 装载停在第 13 个文件 list（参数值回写的 unify 缺口）"]
     fn core_prelude_loads_and_operator_overload_works() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(

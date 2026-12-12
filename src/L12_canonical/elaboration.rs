@@ -17,6 +17,14 @@ use super::{
     typeclass::{Assertion, Instance},
     unification::PartialRenaming,
 };
+/// 取 Raw 的**类型头**名字：`Vec` / `Vec[T]` / `Vec[T] len` 都给出 `Vec`。
+fn raw_head_name(r: &Raw) -> Option<SmolStr> {
+    match r {
+        Raw::Var(n) => Some(n.data.clone()),
+        Raw::App(h, ..) => raw_head_name(h),
+        _ => None,
+    }
+}
 impl Infer {
     fn insert_go(&mut self, cxt: &Cxt, t: Tm, va: Val) -> Result<(Tm, Val), Error> {
         match self.force(cxt.decl(), va) {
@@ -938,6 +946,56 @@ impl Infer {
                         a_eval,
                     );
                 }
+                // ── inherent 实例方法 → `Type.method` 顶层 def（命名空间派发）──
+                // 必须在**记录的方法体精化之前**登记：方法体内部的 `ys.snoc x` 会按命名空间
+                // 派发到这里，晚登记就派发不到。同时把方法登记成限定名 def，让 `Obj` 的兜底路径可以按接收者类型的
+                // 具体参数显式应用它（实参就从 `Val::Sum` 的参数槽里取，不经求解器）。
+                //
+                // def 的参数序 = impl 参数 ++ [`this`: Self] ++ 方法参数，与记录的字段
+                // λ 同序；因此方法体（引用 `this` 与 impl 参数）在这两种形态下都成立。
+                //
+                // **只在 inherent impl（`need_create`）登记**：trait impl 的方法名已经在
+                // 记录里，再登记同名限定 def 会直接 `redefine`。
+                if need_create {
+                    let mut cr = cxt.clone();
+                    let type_key = raw_head_name(&name);
+                    if let Some(type_key) = type_key {
+                        let self_ty = name.clone();
+                        for d in methods.iter() {
+                            let Decl::Def {
+                                name: m_name,
+                                params: m_params,
+                                ret_type: m_ret,
+                                body: m_body,
+                            } = d
+                            else {
+                                continue;
+                            };
+                            let mut def_params = params.clone();
+                            def_params.push((
+                                m_name.clone().map(|_| SmolStr::new("this")),
+                                self_ty.clone(),
+                                Icit::Expl,
+                            ));
+                            def_params.extend(m_params.iter().cloned());
+                            let qualified = m_name
+                                .clone()
+                                .map(|_| SmolStr::new(format!("{}.{}", type_key, m_name.data)));
+                            let (_, _, nc) = self.infer_owned(
+                                cr,
+                                Decl::Def {
+                                    name: qualified,
+                                    params: def_params,
+                                    ret_type: m_ret.clone(),
+                                    body: m_body.clone(),
+                                },
+                            )?;
+                            cr = nc;
+                        }
+                    }
+                    // 关键：把带登记的上下文**回写**——否则录制出的 def 只存在于克隆里
+                    cxt = cr;
+                }
                 let self_typ = self.check_universe(&cxt, name.clone())?.0;
                 let self_typ = self.force(
                     cxt.decl(),
@@ -1091,7 +1149,7 @@ impl Infer {
                     ),
                     |a, b| Raw::App(Box::new(a), Box::new(b.clone()), Either::Icit(Icit::Impl)),
                 );
-                let (_, _, c) = self.infer_owned(
+                let (_, _, mut c) = self.infer_owned(
                     cxt,
                     Decl::Def {
                         name: trait_name.clone().map(|_| SmolStr::new(&typ_name)),
@@ -1147,7 +1205,16 @@ impl Infer {
         }
     }
 
-    /// 构造子返回类型良构性：实例化构造子类型的全部绑定器后，ret 的
+    /// 取 Raw 的**类型头**名字：`Vec` / `Vec[T]` / `Vec[T] len` 都给出 `Vec`。
+fn raw_head_name(r: &Raw) -> Option<SmolStr> {
+    match r {
+        Raw::Var(n) => Some(n.data.clone()),
+        Raw::App(h, ..) => raw_head_name(h),
+        Raw::Pi(..) | Raw::Lam(..) => None,
+        _ => None,
+    }
+}
+/// 构造子返回类型良构性：实例化构造子类型的全部绑定器后，ret 的
     /// WHNF 必须是 `enum_name` 的 `Sum`，且其隐式参数位逐一等于 telescope
     /// 内的 bare rigid。允许构造子重绑定参数（`p[A,B](a,b) -> Pack[A][B]
     /// a b`——使用点经特化方程解回枚举参数，v3_multi_index_gadt 钉），
@@ -1489,6 +1556,44 @@ impl Infer {
                                     };
                                     ty = self.closure_apply(decl, &closure, u);
                                 }
+                            }
+                        }
+                        // ── **命名空间派发**（不经过 trait 求解器）──────────────
+                        // inherent impl 的实例方法同时登记成 `Type.method` 顶层 def（见
+                        // impl 臂）。这里按接收者类型的**具体参数**（`Val::Sum` 的 params）
+                        // 显式喂给该 def 的前若干 Pi，再传 `this`。
+                        //
+                        // 为什么这条对**索引族**是对的：索引（`Vec[T] len` 的 `len`）就写在
+                        // 接收者类型的参数槽里，取出来即可，不必解「刚性对刚性」的实例等式
+                        // —— 而那正是 trait_wrap 在索引族上失败的原因。
+                        let qualified = format!("{}.{}", sname.data, f.data);
+                        if let Some(e) = cxt.decl_get(&qualified) {
+                            let mut app: Raw = Raw::Var(f.clone().map(|_| SmolStr::new(&qualified)));
+                            let mut def_ty = self.force(decl, e.ty.clone());
+                            let mut ok = true;
+                            for (_, v, t, _) in params.iter() {
+                                let Val::Pi(_, icit, _, closure) = self.force(decl, def_ty.clone()) else {
+                                    ok = false;
+                                    break;
+                                };
+                                let idx = {
+                                    let tm = self.quote(decl, cxt.lvl, v.as_ref().clone());
+                                    self.intern_quoted(tm, t.as_ref().clone())
+                                };
+                                app = Raw::App(
+                                    Box::new(app),
+                                    Box::new(Raw::Quoted(idx)),
+                                    Either::Icit(icit),
+                                );
+                                def_ty = self.closure_apply(decl, &closure, v.as_ref().clone());
+                            }
+                            if ok {
+                                app = Raw::App(
+                                    Box::new(app),
+                                    Box::new((*x).clone()),
+                                    Either::Icit(Icit::Expl),
+                                );
+                                return self.infer_expr(cxt, app);
                             }
                         }
                         match self.trait_wrap(cxt, f.clone(), ty_orig, x, tm)? {
