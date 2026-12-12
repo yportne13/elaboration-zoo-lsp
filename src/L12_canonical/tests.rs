@@ -3674,3 +3674,28 @@ def pick(b: Box2[Nat, Nat]): Nat =
 
 
 
+
+#[test]
+fn tmp_dbg_zeroparam_trait_dispatch() {
+    let out = check(
+        r#"
+enum Boolean {
+    true
+    false
+}
+
+trait Not {
+    def ! : Self
+}
+
+impl Not for Boolean {
+    def ! : Boolean = false
+}
+
+def inv(b: Boolean): Boolean = !b
+
+println(inv true)
+"#,
+    );
+    println!("OUT={out}");
+}

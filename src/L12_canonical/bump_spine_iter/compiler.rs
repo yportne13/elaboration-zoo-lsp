@@ -85,6 +85,8 @@ fn sum_case_names(v: V) -> Vec<String> {
 /// 顶层覆盖判定：通配 / 变量模式覆盖一切；Con 只覆盖同名构造子。
 fn covers(pat: &Pattern, ctor: &str, ctor_names: &[String]) -> bool {
     match pat {
+        // 命名实参模式不改变覆盖关系（只是给子模式起名字）
+        Pattern::Named(_, p) => covers(p, ctor, ctor_names),
         Pattern::Any(..) => true,
         Pattern::Con(name, _, _) => {
             !ctor_names.iter().any(|c| c == &name.data) || name.data == ctor
@@ -95,6 +97,7 @@ fn covers(pat: &Pattern, ctor: &str, ctor_names: &[String]) -> bool {
 /// 通配臂：覆盖所有取值的臂（其后的臂不可达）。
 fn is_catch_all(pat: &Pattern, ctor_names: &[String]) -> bool {
     match pat {
+        Pattern::Named(_, p) => is_catch_all(p, ctor_names),
         Pattern::Any(..) => true,
         Pattern::Con(name, subs, _) => {
             subs.is_empty() && !ctor_names.iter().any(|c| c == &name.data)
@@ -417,6 +420,12 @@ impl<'a> Compiler<'a> {
         cxt: &Cxt<'a>,
     ) -> Result<Walk<'a>, Error> {
         match pat {
+            // 命名实参模式（特性 #15）在**绑定路径**上会改变变量名，孪生实现尚未承载：
+            // 明确报不支持，绝不按位置静默绑定（那会给出错误答案）。
+            Pattern::Named(name, _) => Err(Error::new(format!(
+                "twin: 模式命名实参 `{}` 尚未支持",
+                name.data
+            ))),
             Pattern::Any(span, _) => {
                 let lvl = cxt.lvl;
                 let a_t = mach.quote(bump, &cxt.decl.borrow(), cxt.lvl, head_ty);
@@ -562,6 +571,12 @@ impl<'a> Compiler<'a> {
                         let c2 = mach.bind_name(bump, &cxt, &bname2, d_t, dom_v);
                         self.solvable.push(lvl2);
                         (PatternDetail::Any(empty_span(())), c2)
+                    }
+                    Some(Pattern::Named(n, _)) => {
+                        return Err(Error::new(format!(
+                            "twin: 模式命名实参 `{}` 尚未支持",
+                            n.data
+                        )))
                     }
                     Some(Pattern::Any(span, _)) => {
                         let lvl2 = cxt.lvl;

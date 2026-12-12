@@ -161,9 +161,14 @@ fn expr_bp<'a: 'b, 'b>(
             let r_bp = prefix_bp(text).unwrap();
             let op = input[0].clone();
             let (rest, rhs) = expr_bp(r_bp, &input[1..], state)?;
+            // 前缀脱糖方法名与 L13 完全同口径：`-`→`neg`、`~`→`not`、`&`→`andR`、
+            // `|`→`orR`、`^`→`xorR`，**其余前缀运算符用符号本身**。
+            // 真实 prelude 里 `trait Not { def ! : Self }` 声明的方法名就是 `!`，
+            // 所以 `!(!b)` 必须脱糖成 `Obj(b, "!")` 而不是 `Obj(b, "not")`
+            // （早先写成 `~ | !` 一起映射到 `not`，会把 `!` 派发到不存在的方法上）。
             let name = match text {
                 "-" => "neg",
-                "~" | "!" => "not",
+                "~" => "not",
                 "&" => "andR",
                 "|" => "orR",
                 "^" => "xorR",

@@ -669,9 +669,12 @@ where
 {
     (
         kw(LCurly),
-        kw(EndLine).option(),
+        // **任意多** EndLine：连续换行被 lexer 合并成**一个** EndLine token，
+        // 而「注释行隔开」的换行是两个 token。只容许一个会让「体首/体尾有注释」
+        // 的声明解析失败（真实 prelude 里到处都是这种写法）。
+        kw(EndLine).many0(),
         p,
-        kw(EndLine).option(),
+        kw(EndLine).many0(),
         kw(RCurly),
     )
         .map(|c| c.2)
@@ -1123,9 +1126,11 @@ fn p_enum<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 // case 间允许连续空行：注释行经 preprocess 剥成空白后仍产生
                 // EndLine，单 EndLine 分隔会把「case 间注释」打成语法错误
                 // （同 match 臂；L08 p_enum 同款，回合对齐）
-                .many1_sep(kw(EndLine).many1()),
+                // **零构造子**合法（`enum Void {}` 是不可居留类型，真实 prelude 就有）
+                .many1_sep(kw(EndLine).many1())
+                .option(),
         )
-            .map(|(_, v)| v)),
+            .map(|(_, v)| v.unwrap_or_default())),
     )
         .map(|(_, name, params, fields)| Decl::Enum {
             name,
@@ -1733,7 +1738,7 @@ fn p_macro_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
                 def_end_offset: None,
                 def_path_id: None,
             })
-            .many1_sep((kw(T![;]), kw(EndLine).option()))  // 规则用 ; 分隔
+            .many1_sep((kw(T![;]), kw(EndLine).many0()))  // 规则用 ; 分隔（后随空行/注释行也容忍）
         ),
     ))
     .parse(input, state) {
@@ -1990,6 +1995,9 @@ fn test_leftover_located() {
 #[test]
 fn test_whole_file_fail() {
     // 坏 decl 折叠为整体 `parse error`（契约被 blackbox 钉死）。
-    let input = "enum Void {\n}\n";
+    //
+    // 输入不能再用 `enum Void {\n}`：**零构造子枚举是合法语法**（真实 prelude 的
+    // `enum Void {}` 就是不可居留类型）。这里换成真正非法的输入——缺右花括号。
+    let input = "enum Void {\n    zero\n";
     assert_eq!(parser(input, 0).unwrap_err(), "parse error");
 }

@@ -1480,6 +1480,13 @@ impl Machine {
                 Ok((bump.alloc(Tm::Let(name, a_tm, t_tm, u_tm)), uty))
             }
 
+            // 预检查项（`Raw::Quoted`）是 class Phase A 的载体：孪生实现尚未承载，
+            // 明确报不支持（不静默当成 `_`，那会给出错误答案）。
+            Raw::Quoted(_) => {
+                return Err(Error::new(
+                    "twin: 预检查项 `Raw::Quoted`（class Phase A）尚未支持".to_owned(),
+                ))
+            }
             Raw::Hole => {
                 let new_meta = self.fresh_meta(bump, cxt, v_u(0));
                 let a = self.eval_fresh(bump, &decls, cxt.env, new_meta);
@@ -1788,6 +1795,20 @@ impl Machine {
         d: &Decl,
     ) -> Result<(DeclOut<'a>, Cxt<'a>), Error> {
         match d {
+            // 特性 #5/#10 的声明（class / derive 属性）孪生实现尚未承载：
+            // 明确报不支持，不静默当作空声明。
+            Decl::Class { name, .. } => {
+                return Err(Error::new(format!(
+                    "twin: class `{}` 尚未支持",
+                    name.data
+                )))
+            }
+            Decl::Derive { decl, .. } => {
+                return Err(Error::new(format!(
+                    "twin: derive 属性（`{}`）尚未支持",
+                    decl.name()
+                )))
+            }
             Decl::Def {
                 name,
                 params,
@@ -2028,7 +2049,24 @@ impl Machine {
                 name,
                 params,
                 methods,
+                supertraits,
+                assoc_defaults,
             } => {
+                // 孪生实现（参考实现）尚未承载特性 #12/#13：
+                // 超 trait 与关联类型默认值在这里**明确报不支持**，不静默忽略
+                // （否则带这些声明的程序会在孪生侧得到一个「看起来通过」的错误答案）。
+                if !supertraits.is_empty() {
+                    return Err(Error::new(format!(
+                        "twin: trait `{}` 的 supertrait 尚未支持",
+                        name.data
+                    )));
+                }
+                if !assoc_defaults.is_empty() {
+                    return Err(Error::new(format!(
+                        "twin: trait `{}` 的关联类型尚未支持",
+                        name.data
+                    )));
+                }
                 let mut params = params.clone();
                 // trait 声明 = 带 out 掩码/方法表的 enum（Self 作第一个隐式参数，
                 // 方法签名成为构造子字段：this: Self 显式接收者 + 方法参数）。
@@ -2050,9 +2088,14 @@ impl Machine {
                         _ => false,
                     })
                     .collect::<Vec<_>>();
+                // 孪生的 `definition` 表是 3 元组（无默认体）：这里剥掉第 4 元素。
+                let methods3 = methods
+                    .iter()
+                    .map(|(n, p, t, _)| (n.clone(), p.clone(), t.clone()))
+                    .collect::<Vec<_>>();
                 self.tstate
                     .definition
-                    .insert(name.data.to_string(), (param.clone(), out_param.clone(), methods.clone()));
+                    .insert(name.data.to_string(), (param.clone(), out_param.clone(), methods3));
                 self.tstate.out_param.insert(name.data.to_string(), out_param);
                 let cases = vec![(
                     name.clone().map(|x| SmolStr::new(format!("{x}.mk"))),
@@ -2091,8 +2134,31 @@ impl Machine {
                 trait_name,
                 trait_params,
                 methods,
+                assoc,
+                statics,
+                from_class,
                 need_create,
             } => {
+                // 参考实现尚未承载特性 #12/#14/#5b：关联类型、静态方法、
+                // class 派生 impl 的 retain 归一化在这里**明确报不支持**。
+                if !assoc.is_empty() {
+                    return Err(Error::new(format!(
+                        "twin: impl `{}` 的关联类型尚未支持",
+                        trait_name.data
+                    )));
+                }
+                if !statics.is_empty() {
+                    return Err(Error::new(format!(
+                        "twin: impl `{}` 的 static 方法尚未支持",
+                        trait_name.data
+                    )));
+                }
+                if *from_class {
+                    return Err(Error::new(format!(
+                        "twin: class 派生的 impl `{}`（retain 归一化）尚未支持",
+                        trait_name.data
+                    )));
+                }
                 let base = cxt;
                 let mut cxt = Cxt {
                     env: base.env,
@@ -2113,7 +2179,7 @@ impl Machine {
                                 params,
                                 ret_type,
                                 ..
-                            } => Some((name.clone(), params.clone(), ret_type.clone())),
+                            } => Some((name.clone(), params.clone(), ret_type.clone(), None)),
                             _ => None,
                         })
                         .collect();
@@ -2124,6 +2190,8 @@ impl Machine {
                             name: trait_name.clone(),
                             params: params.clone(),
                             methods: new_methods,
+                            supertraits: Vec::new(),
+                            assoc_defaults: Vec::new(),
                         },
                     )?;
                     cxt = nc;

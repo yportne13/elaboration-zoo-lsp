@@ -888,6 +888,22 @@ impl Infer {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
                 // 为参数的 def（构造 trait 的单构造子 enum 值）。
                 let mut cxt = cxt;
+                // 同一类型可以有**多个** inherent impl 块（真实 prelude 里 `bool.typort`
+                // 就有两个 `impl Boolean`）。每个块合成一个 trait，名字必须互不相同，
+                // 否则第二个块会撞 `$inherent$<T>` 的 redefine。
+                //
+                // 为什么唯一化是安全的：`trait_wrap` 的派发路径是「按**方法名**遍历
+                // trait 定义 + 求解断言」，不看 trait 名的字面；各块方法名不同 ⇒ 无歧义。
+                let trait_name = if need_create
+                    && self.trait_definition.contains_key(trait_name.data.as_str())
+                {
+                    let n = self.inherent_seq;
+                    self.inherent_seq += 1;
+                    trait_name.clone().map(|x| SmolStr::new(format!("{x}#{n}")))
+                } else {
+                    trait_name.clone()
+                };
+                let trait_name = &trait_name;
                 if need_create {
                     let new_methods = methods
                         .iter()
@@ -1231,23 +1247,28 @@ impl Infer {
                 args[0] = recv_typ.clone();
             }
             self.trait_solver.clean();
-            if self
-                .trait_solver
-                .synth(Assertion {
-                    name: trait_name.clone(),
-                    arguments: args,
-                })
-                .is_some()
-            {
+            // 保留求解器给出的**实例名**（`Instance.lvl`）：它就是 `$$`（记录字典）
+            // 那一项的实参。只当布尔判定用会丢信息——投影结果的类型会停在
+            // `Π($$ : Trait …)` 上（`def ! : Self` 这类方法因此在下一层投影失败）。
+            let solved = self.trait_solver.synth(Assertion {
+                name: trait_name.clone(),
+                arguments: args.clone(),
+            });
+            if solved.is_some() {
                 traits.push((
                     trait_name.clone(),
                     trait_params.clone(),
                     method.clone(),
+                    solved.clone().unwrap(),
                 ));
             }
         }
-        let Some((trait_name, trait_params, (methods_name, methods_params, ret_type, _default))) =
-            traits.into_iter().next()
+        let Some((
+            trait_name,
+            trait_params,
+            (methods_name, methods_params, ret_type, _default),
+            inst_lvl,
+        )) = traits.into_iter().next()
         else {
             if has_method {
                 return Err(Error::new(format!(
@@ -1259,6 +1280,15 @@ impl Infer {
         };
         // 合成项：let $m : Π(params ++ [$this: Self, $$: Trait self params] ++ methodParams)
         //              -> ret = λ... . $$.$m $this args ; $m x
+        // `Self` 必须绑到**接收者的具体类型**上：否则它是未约束的隐式 binder，
+        // 应用结果的类型会停在 `Flex` 上（外层再投影就 `cannot project field`）。
+        // 真实 prelude 的 `trait Not { def ! : Self }` 正是这种「返回 Self」的形状。
+        // 用预检查项（`Raw::Quoted`）承载具体类型：它自己的类型是宇宙，正好可作 binder 类型。
+        let self_raw = {
+            let tm = self.quote(decl, cxt.lvl, recv_typ.clone());
+            let idx = self.intern_quoted(tm, Val::U(0));
+            Raw::Quoted(idx)
+        };
         let params = {
             let mut params = trait_params.clone();
             params.push((
@@ -1294,6 +1324,33 @@ impl Infer {
             ),
             |ret, (x, icit)| Raw::App(Box::new(ret), Box::new(x), Either::Icit(icit)),
         );
+        // 只有 `Self` 一个参数的 trait：参数表里没有未知量，可以把 `Self` 与字典
+        // **完全显式**地传进去 ⇒ 投影结果的类型是具体的（`def ! : Self` 这类形状因此可用）。
+        // 多参数 trait 不走这条：其余参数（`Ok`/`Err`/`O` …）的值只能靠隐式插入与求解，
+        // 显式传 `Self` 反而会把它们的 meta 解错（实测 `result.ok_to_option` 的
+        // `Result[E, r]` vs `Result[A, E]`）。
+        let explicit_self = trait_params.len() == 1;
+        let applied = if explicit_self {
+            Raw::App(
+                Box::new(Raw::App(
+                    Box::new(Raw::App(
+                        Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
+                        Box::new(self_raw.clone()),
+                        Either::Icit(Icit::Impl),
+                    )),
+                    x.clone(),
+                    Either::Icit(Icit::Expl),
+                )),
+                Box::new(Raw::Var(inst_lvl)),
+                Either::Icit(Icit::Impl),
+            )
+        } else {
+            Raw::App(
+                Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
+                x.clone(),
+                Either::Icit(Icit::Expl),
+            )
+        };
         let decl_raw = Raw::Let(
             methods_name.clone().map(|x| SmolStr::new(format!("${x}"))),
             Box::new(params.iter().rev().fold(ret_type.clone(), |a, b| {
@@ -1302,11 +1359,10 @@ impl Infer {
             Box::new(params.iter().rev().fold(body, |a, b| {
                 Raw::Lam(b.0.clone(), Either::Icit(b.2), Box::new(a))
             })),
-            Box::new(Raw::App(
-                Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
-                x,
-                Either::Icit(Icit::Expl),
-            )),
+            // `Self` 是记录的隐式首参：把**接收者的类型**作为它的实参传进去。
+            // 不传的话 `Self` 会停在未约束的 meta 上，应用结果的类型就不是具体类型
+            // （`trait Not { def ! : Self }` 这类「返回 Self」的方法会因此在外层投影失败）。
+            Box::new(applied),
         );
         Ok(Some(self.infer_expr(cxt, decl_raw)?))
     }

@@ -90,27 +90,37 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
 mod prelude_load_tests {
     use super::*;
 
-    /// **绿**：L12 用自己的 parser/elaborator 装载真实 prelude 的前三个文件
-    /// `op` / `eq` / `nat`（运算符 trait、等式、Nat 与递归 def）。
+    /// **绿**：真实 core prelude 的前 **10** 个文件可装载：
+    /// `op` / `eq` / `nat` / `calc` / `bool` / `option` / `result` / `order` /
+    /// `void` / `decidable`。
     ///
-    /// 这三个文件恰好覆盖本轮补的关键能力：Op 名方法（`def +`）、调用语法
-    /// `Eq(Self, U)`、`_1` 这类下划线开头的字段名、体列表对空行的容忍。
+    /// 这 10 个文件覆盖了本轮补的关键能力，任何一个退化都会让这条测试亮红灯：
+    /// - Op 名方法（`trait Add { def +(that: T): O }`）、运算符重载；
+    /// - 调用语法 `Eq(Self, U)`；`_1` 这类下划线开头字段名；
+    /// - 体列表/宏体对**空行与注释行**的容忍（`brace` 的 `EndLine.many0()`）；
+    /// - 跨文件宏累积（`calc` 的 `#[macro_export]` 对后续文件可见）；
+    /// - 同一类型的**多个 inherent impl 块**（`bool.typort` 两处 `impl Boolean`）；
+    /// - `Self` 返回类型的 trait 方法投影（`trait Not { def ! : Self }`）；
+    /// - 零构造子枚举（`enum Void {}`）。
     #[test]
-    fn prelude_op_eq_nat_load() {
+    fn prelude_first_ten_files_load() {
         let mut infer = Infer::new();
-        let r = load_list(&mut infer, &PRELUDE_CORE[..3]);
+        let r = load_list(&mut infer, &PRELUDE_CORE[..10]);
         assert!(
             r.is_ok(),
-            "op/eq/nat 应能装载，实际: {:?}",
+            "core prelude 前 10 个文件应能装载，实际: {:?}",
             r.err().map(|e| e.0)
         );
     }
 
-    /// **待完成**：整份 core prelude + 用户源。当前停在 `calc.typort` 的宏 matcher
-    /// （`$( $x: raw = $y: raw by $p: raw … )+` 这种带 `{` 组的嵌套 matcher，
-    /// L12 的宏引擎还不能匹配）——宏引擎级别的缺口，见 docs §8。
+    /// **待完成**：整份 core prelude（第 11 个文件 `vec.typort` 起）。
+    ///
+    /// `vec` 是**索引类型**（`enum Vec[A](len: Nat)`）上的 inherent impl
+    /// （`impl[T, len: Nat] Vec[T] len`）——值级索引参数进入 impl 参数表后，
+    /// `check_universe` 报 `expected universe, got Nat`。这是值层/精化器的缺口，
+    /// 不是表面语法能补的（详见 docs `L12-features-2026-12-11.md` §9）。
     #[test]
-    #[ignore = "prelude 装载停在第 4 个文件 calc 的宏 matcher（宏引擎缺口）"]
+    #[ignore = "core prelude 装载停在第 11 个文件 vec（索引类型 inherent impl，值层缺口）"]
     fn core_prelude_loads_and_operator_overload_works() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(
