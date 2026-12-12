@@ -3676,7 +3676,9 @@ def pick(b: Box2[Nat, Nat]): Nat =
 
 
 #[test]
-fn tmp_dbg_zeroparam_trait_dispatch() {
+fn test_zero_param_trait_method_dispatch() {
+    // 零额外参数的 trait（trait Not { def ! : Self }`）只有在**方法体/接收者**
+    // 两侧都走通时才有意义：这里断言 `!b` 真的派发到 `impl Not for Boolean`。
     let out = check(
         r#"
 enum Boolean {
@@ -3697,7 +3699,35 @@ def inv(b: Boolean): Boolean = !b
 println(inv true)
 "#,
     );
-    println!("OUT={out}");
+    assert_eq!(out.trim(), "Boolean::false", "零参 trait 方法应可派发，实际: {out}");
 }
 
+/// 索引族（`enum Vec[A](len: Nat)`）+ 索引 inherent impl（`impl[T, len: Nat] Vec[T] len`）。
+///
+/// 这一条钉住的是「值级索引参数进 impl 参数表」：早先实现把参数实参当**类型**检查，
+/// 报 `expected universe, got Nat`。
+#[test]
+fn test_indexed_enum_and_indexed_impl_elaborate() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Vec[A](len: Nat) {
+    nil -> Vec[A] zero
+}
+
+impl[T, len: Nat] Vec[T] len {
+    def tag(k: Nat): Nat = len
+}
+
+"#,
+    );
+    // 只钉「**精化**通过」这一层：方法*派发*（`nil.tag zero`）目前仍报
+    // `cannot project field tag` —— 毯式实例在依赖族上的匹配是已知开放问题
+    // （真实 prelude 的 `vec.snoc` 同一个根因，见 docs §10）。
+    assert_eq!(out, "", "索引 enum 与索引 impl 应能精化，实际输出: {out:?}");
+}
 
