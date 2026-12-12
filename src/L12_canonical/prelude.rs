@@ -67,10 +67,17 @@ pub fn load_list(
     Ok((cxt, macros))
 }
 
-/// 用 core prelude 装载后的上下文跑用户源；返回 println 输出（与 `run` 同口径）。
-pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
+/// 用**指定** prelude 子集装载后的上下文跑用户源；返回 println 输出（与 `run` 同口径）。
+///
+/// 与 [`run_with_core_prelude`] 的差别只有 prelude 文件集：测试用它把「已能装载的范围」
+/// 变成**端到端可跑**的证据，而不是停在「装载成功」。
+pub fn run_with_list(
+    files: &[(&'static str, &'static str)],
+    src: &str,
+    path_id: u32,
+) -> Result<String, Error> {
     let mut infer = Infer::new();
-    let (mut cxt, macros) = load_core(&mut infer)?;
+    let (mut cxt, macros) = load_list(&mut infer, files)?;
     let src = &super::preprocess(src);
     let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
         .map_err(|(m, _)| Error::new(m))?;
@@ -84,6 +91,11 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
         }
     }
     Ok(out)
+}
+
+/// 用 core prelude 装载后的上下文跑用户源（整核；见 `run_with_list`）。
+pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
+    run_with_list(PRELUDE_CORE, src, path_id)
 }
 
 #[cfg(test)]
@@ -113,6 +125,34 @@ mod prelude_load_tests {
         );
     }
 
+    /// **端到端**：前 10 个真实 prelude 文件 + 一段用户程序（不再是「装载成功」而已）。
+    ///
+    /// 用到：`+` 运算符重载（`op`/`nat` 的 trait Add + primop）、递归 def（nat_add）、
+    /// 以及 `bool` 的 `nat_to_bool`。任何一环退化都会让输出变样。
+    #[test]
+    fn prelude_first_ten_files_run_user_program() {
+        let out = run_with_list(
+            &PRELUDE_CORE[..10],
+            r#"
+def two: Nat = succ (succ zero)
+println(two + two)
+println(nat_to_bool (succ zero))
+println(nat_to_bool zero)
+"#,
+            0,
+        )
+        .expect("前 10 个 prelude 文件应能跑用户程序");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+                "Boolean::true",
+                "Boolean::false",
+            ],
+            "实际输出: {out}"
+        );
+    }
     /// **待完成**：整份 core prelude（第 11 个文件 `vec.typort` 起）。
     ///
     /// 已经修掉的那一层：值级索引参数进 impl 参数表时被 `check_universe` 当成类型
