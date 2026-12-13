@@ -3919,3 +3919,31 @@ println use_flex
     );
     assert_eq!(out.trim(), "Nat::zero", "Flex 接收者的 trait 派发应可用，实际: {out}");
 }
+/// 调用实参表**跨行**：`pick(p._1,` + 换行 + `p._2)`。
+/// 逗号分隔不容许 EndLine 时会退化成元组字面量，`Eq` 类调用只拿一个实参
+/// （真实症状：`expected universe; got (y: Tuple2) → Type 0`）。
+#[test]
+fn test_multiline_call_args() {
+    let out = check(
+        r#"
+struct Tuple2[A, B] {
+    _1: A
+    _2: B
+}
+
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def pick(a: Nat, b: Nat): Nat = a
+
+def g(p: Tuple2[Nat, Nat]): Nat =
+    pick(p._1,
+         p._2)
+
+println g (new Tuple2(zero, succ zero))
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "跨行实参表应可解析，实际: {out}");
+}

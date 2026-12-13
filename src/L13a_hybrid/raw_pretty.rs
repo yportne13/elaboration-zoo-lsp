@@ -172,6 +172,13 @@ fn pattern(p: &Pattern) -> String {
 }
 
 /// 从 def 的签名（params + ret_type）拼出源码形态的类型串。
+/// 单条 `Raw` → 源码文本（诊断用：错误里指出**哪一个**注解被拒）。
+pub fn raw_to_string(t: &Raw) -> String {
+    let mut out = String::new();
+    go(LETP, t, &mut out);
+    out
+}
+
 pub fn def_type_from_source(
     params: &[(crate::parser_lib::Span<SmolStr>, Raw, Icit)],
     ret: &Raw,

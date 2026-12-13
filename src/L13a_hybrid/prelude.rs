@@ -98,6 +98,16 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
     run_with_list(PRELUDE_CORE, src, path_id)
 }
 
+
+    /// 回归：宏转写的**重复体按出现次数展开**（`calc` 三步链）。
+    /// 旧 `splice_transcriber` 只取第一组捕获 ⇒ 重复体只展开一次：
+    /// 2 步链不显形、3 步起全错（`adder_proof` 的 `add_left_eq` 即此）。
+    #[test]
+    fn test_three_step_calc_chain() {
+        let src = "def three(n: Nat): Eq(n + 0) (0 + n) =\n    calc {\n        n + 0 = n by add_zero_right(n)\n        n = n by rfl\n        n = 0 + n by symm(add_zero_left(n))\n    }\n";
+        let out = crate::L13a_hybrid::prelude::run_with_core_prelude(src, 0).expect("三步 calc 链应通过");
+        assert!(out.is_empty() || out.trim().is_empty(), "实际输出: {out}");
+    }
 #[cfg(test)]
 mod prelude_load_tests {
     use super::*;

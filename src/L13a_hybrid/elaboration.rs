@@ -246,6 +246,8 @@ impl Infer {
     /// `U(0)`（空 spine 直接解；非空 spine 经带 occurs 的 rename 造 λ 解）。
     /// `def`/`enum` 类型、`let` 注解、Π 的域与余域都走这里。
     pub fn check_universe(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, u32), Error> {
+        let ann_at = surface::raw_span(&t);
+        let ann_src = super::raw_pretty::raw_to_string(&t);
         let x = self.infer_expr(cxt, t);
         let (t_inferred, inferred_type) = self.insert(cxt, x)?;
         match inferred_type {
@@ -301,9 +303,16 @@ impl Infer {
                 // 结构且不可读（这是 L07 elaboration.rs:190-192 写明的原始理由，
                 // L09 重写 check_universe 时把机制和理由一起丢了）。前缀
                 // "expected universe, got" 被 blackbox 钉住，只改尾部。
+                //
+                // 尾注补**被检查注解的源位置**：这条错误要回答「哪一段注解被判不是宇宙」，
+                // 只印类型值往往看不出是哪个语法节点（`(y: Tuple2) → Type 0` 这类）。
+                let at = ann_at;
                 Err(Error::new(format!(
-                    "expected universe, got {}",
-                    pretty_tm(0, cxt.names(), &self.quote(cxt.decl(), cxt.lvl, inferred_type))
+                    "expected universe, got {} (annotation `{}` at {}..{})",
+                    pretty_tm(0, cxt.names(), &self.quote(cxt.decl(), cxt.lvl, inferred_type)),
+                    ann_src,
+                    at.start_offset,
+                    at.end_offset
                 )))
             }
         }

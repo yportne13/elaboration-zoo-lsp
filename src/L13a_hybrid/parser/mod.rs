@@ -259,11 +259,31 @@ fn splice_transcriber<'t>(
         }
         MacroTranscriber::Group(x) => {
             let used = x.get_used_metavars();
-            // 每个被引用的元变量名 → 该名下全部捕获（按 metavars 条目序）。
-            let vars: Vec<(&'t str, Vec<&'t [OwnedToken]>)> = metavars.iter()
-                .filter(|(name, _)| used.contains(*name))
-                .map(|(name, toks)| (*name, vec![*toks]))
-                .collect();
+            // 每个被引用的元变量名 → 该名下的**全部**捕获（按 metavars 条目序）。
+            //
+            // 这里必须保留全部条目：匹配器的重复体每命中一次就往捕获表追加一组
+            // `($x2, $z, $q)`，而转写器的重复体要按**出现次数**逐次展开。
+            // 旧实现只取第一组（`vec![*toks]`）⇒ `loop_num` 恒为 1 ⇒ 重复体永远只展开
+            // 一次：`calc` 的三步链因此丢掉第三步（2 步链不出错、3 步起全错，
+            // 真实示例 `adder_proof` 的 `add_left_eq` 即此）。
+            let vars: Vec<(&'t str, Vec<&'t [OwnedToken]>)> = {
+                let mut order: Vec<&'t str> = Vec::new();
+                let mut by_name: std::collections::HashMap<&'t str, Vec<&'t [OwnedToken]>> =
+                    std::collections::HashMap::new();
+                for (name, toks) in metavars.iter() {
+                    if !used.contains(*name) {
+                        continue;
+                    }
+                    if !by_name.contains_key(*name) {
+                        order.push(*name);
+                    }
+                    by_name.entry(*name).or_default().push(*toks);
+                }
+                order
+                    .into_iter()
+                    .map(|n| (n, by_name.remove(n).unwrap()))
+                    .collect()
+            };
             let loop_num = vars.iter().map(|v| v.1.len()).max().unwrap_or(0);
             for i in 0..loop_num {
                 let tables: Result<Vec<(&'t str, &'t [OwnedToken])>, IError> = vars.iter()
@@ -748,7 +768,11 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
     // 必须排在单原子实参之前，否则 `(a, b)` 会被 p_atom 的括号原子吃掉后失败。
     let call_args = (
         kw(LParen),
-        p_raw.many1_sep(kw(Comma)),
+        // 实参表可跨行（`Eq(zero + n,` + 换行 + `n + zero)`）：逗号之后容许 EndLine。
+        // 不容许的话跨行调用会退化成**元组字面量**（`Eq (Tuple2.mk A B)`），
+        // 于是 `Eq` 只拿到一个实参、`check_universe` 报 `got (y: Tuple2) → Type 0`
+        // （真实示例 `adder_proof` 的 `vec_adder_correct` 返回类型即此）。
+        p_raw.many1_sep((kw(Comma), kw(EndLine).many0())),
         kw(RParen),
     )
         .map(|(_, items, _)| {
