@@ -604,7 +604,7 @@ pub fn pattern(report: &mut BridgeReport, p: s13::Pattern) -> Option<ast::Patter
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::L13a_hybrid::parser::syntax as s13;
+    use crate::L13b_hybrid::parser::syntax as s13;
 
     fn span<T>(data: T) -> Span<T> {
         Span { data, start_offset: 0, end_offset: 1, path_id: 7 }

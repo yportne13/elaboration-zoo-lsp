@@ -1,0 +1,1806 @@
+//! Unification。骨架 = elaboration-zoo 07 的 meta 求解器（invert / prune /
+//! rename / solve / intersect），在此基础上：
+//! - 全局引用 `Val::Decl` 作为中性头参与（与 Rigid 同型处理）；
+//! - **模式特化与常规转换共用本合一器**：可解性经 `SpecSolve` 参数显式
+//!   穿参——`spec` 非空（模式走查 / 覆盖探测）时 bare rigid 可解，解记入
+//!   `spec.acc`（显式替换，dpm-nbe 的 `insertSub`/`subst s2 s1`），由
+//!   force 在读点惰性展开；`spec = None`（分支体检查等常规转换）时不得
+//!   解假设。每次递归入口把方程两侧置于**当前 acc 之下**再解释——
+//!   dpm-nbe `subst ɑ vs`（剩余方程置于解之下）的惰性等价物；
+//! - Sum / SumCase 按参数逐槽合一（索引等式在此生效）；
+//! - 卡住的 `Val::Match`：`Match vs Match` 先比 scrutinee、再逐分支在 fresh
+//!   变量槽下比体；`Match vs 其它` 只接受严格 eta（每个分支都是通配且
+//!   分支体就是 scrutinee 本身）——能归约的 match 在入口 `force` 时已
+//!   消掉，防止把任意 `f x` 证成 `x`；
+//! - `rename` 对 Match 的分支体做"fresh rigid 槽 + 简化 decl 表求值再
+//!   rename"。槽位布局在新架构下永不漂移（精化不改写槽、不剪枝已解
+//!   变量），rename 产物的 λ 深度与使用现场天然一致。
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use smol_str::SmolStr;
+
+use crate::{list::List, parser_lib::Span};
+
+use super::{
+    pretty::pretty_tm,
+    v_applicable, wrap_sub, val_mentions_lvl, Infer, Lvl, MetaEntry, MetaVar, PatternDetail, Spine,
+    Subst, Tm, UnifyError, Val, VTy,
+    cxt::{Cxt, Decls},
+    lvl2ix,
+    ast::{Icit, Raw},
+    syntax::Pruning,
+    typeclass::Assertion,
+    Ix,
+};
+
+/// 特化合一的进行时状态（dpm-nbe `unifyS` 的 Γ-shrinking + ɑ-accumulation
+/// 的 Rust 形态）。`solvable` = 本子句可解的 rigid 层级（模式槽 + 外层
+/// bind 槽基线）；`acc` = 已解出的替换——编译器的 σ 作种子，方程途中
+/// 叠加，调用方在方程结束后取走 `acc` 作为新 σ（臂边界回滚 = 恢复快照
+/// 指针）。
+pub(crate) struct SpecSolve<'a> {
+    pub(crate) solvable: &'a [Lvl],
+    pub(crate) acc: Rc<Subst>,
+}
+
+/// η 展开的可应用性守卫的实现体已上移到 mod.rs（`super::v_applicable`，
+/// frcs 的 Rigid 读点共用同一守卫）。
+
+#[derive(Debug, Clone)]
+pub(crate) struct PartialRenaming {
+    pub(crate) occ: Option<MetaVar>,
+    pub(crate) dom: Lvl,               // Γ 的大小
+    pub(crate) cod: Lvl,               // Δ 的大小
+    pub(crate) ren: HashMap<u32, Lvl>, // Δ 变量 → Γ 变量
+}
+
+/// lift / skip 的性能口径（性能评审 P1-1）：旧版每 binder 克隆整张
+/// `ren` HashMap（O(n·k) 哈希 + n 次分配，rename 单分支 O(bind²)）。现为
+/// **原位插入 + 按值转移**：
+/// - `lift_in_place` 在独占表上追加一个绑定器槽，O(1)；
+/// - `lift` / `skip` 按值消费——调用方持有独占表（线性递归 / 每臂私有
+///   副本）时零克隆；
+/// - `rename_arm` 的 Lam/Pi 臂只有**借用**（兄弟子树复用同一 renaming），
+///   用"原位插入 + 递归后回滚"（[`Self::unlift`]）达成同款零克隆——回滚
+///   保证兄弟子树看到的表与克隆版 lift 的临时副本逐位一致。
+fn lift_in_place(pr: &mut PartialRenaming) {
+    pr.ren.insert(pr.cod.0, pr.dom);
+    pr.dom = pr.dom + 1;
+    pr.cod = pr.cod + 1;
+}
+
+fn lift(mut pr: PartialRenaming) -> PartialRenaming {
+    lift_in_place(&mut pr);
+    pr
+}
+
+fn skip(mut pr: PartialRenaming) -> PartialRenaming {
+    pr.cod = pr.cod + 1;
+    pr
+}
+
+/// lift 原位插入的回滚：恢复槽位旧值（无旧值则移除）——调用点保证插入/
+/// 回滚配对，兄弟子树看到的表与克隆版 lift 语义逐位一致。
+fn unlift(pr: &mut PartialRenaming, key: u32, prev: Option<Lvl>) {
+    match prev {
+        Some(v) => {
+            pr.ren.insert(key, v);
+        }
+        None => {
+            pr.ren.remove(&key);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SpinePruneStatus {
+    OKRenaming,
+    OKNonRenaming,
+    NeedsPruning,
+}
+
+impl Infer {
+    fn invert_go(
+        &self,
+        decl: &Decls,
+        sp: Spine,
+    ) -> Result<(Lvl, HashMap<u32, Lvl>, HashSet<u32>, List<(Lvl, Icit)>), UnifyError> {
+        match sp {
+            List { head: None, .. } => Ok((Lvl(0), HashMap::new(), HashSet::new(), List::new())),
+            a => {
+                let (dom, mut ren, mut nlvars, fsp) = self.invert_go(decl, a.tail())?;
+                match self.force_arg(decl, a.head().unwrap().0.clone()) {
+                    Val::Rigid(x, List { head: None, .. }) => {
+                        if ren.contains_key(&x.0) || nlvars.contains(&x.0) {
+                            ren.remove(&x.0);
+                            nlvars.insert(x.0);
+                            Ok((dom + 1, ren, nlvars, fsp.prepend((x, a.head().unwrap().1))))
+                        } else {
+                            ren.insert(x.0, dom);
+                            Ok((dom + 1, ren, nlvars, fsp.prepend((x, a.head().unwrap().1))))
+                        }
+                    }
+                    _ => {
+                        // 不可逆的 spine 项（不是裸 rigid）：**按剪枝处理**而不是直接失败
+                        // （2026-12-09）。模式分支里创建的 meta 脊柱常含构造子值
+                        // （`Val::SumCase`：`Opt::some(m)` 之类）——该 meta 仍可能被解成
+                        // **不依赖**该槽的值（例如类型 `Nat`）。这里把它当 sentinel 级别
+                        // 记入 `nlvars`：`invert` 生成的 Pruning 在该位取 None，语义与
+                        // 「非线性（重复）rigid」同路；`solve_with_pren` 保留原 meta 类型
+                        // 的 Π 层数（= spine 长度）不变，解若真的依赖该槽，`rename` 仍会
+                        // 失败 ⇒ 不会把判不出来的当成相等。
+                        const SENTINEL: u32 = u32::MAX;
+                        nlvars.insert(SENTINEL);
+                        Ok((
+                            dom + 1,
+                            ren,
+                            nlvars,
+                            fsp.prepend((Lvl(SENTINEL), a.head().unwrap().1)),
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn invert(
+        &self,
+        decl: &Decls,
+        gamma: Lvl,
+        sp: Spine,
+    ) -> Result<(PartialRenaming, Option<Pruning>), UnifyError> {
+        let (dom, ren, nlvars, fsp) = self.invert_go(decl, sp)?;
+        Ok((
+            PartialRenaming {
+                occ: None,
+                dom,
+                cod: gamma,
+                ren,
+            },
+            if nlvars.is_empty() {
+                None
+            } else {
+                Some(fsp.map(|(x, i)| {
+                    if nlvars.contains(&x.0) {
+                        None
+                    } else {
+                        Some(*i)
+                    }
+                }))
+            },
+        ))
+    }
+
+    fn prune_ty_go(
+        &mut self,
+        decl: &Decls,
+        rev: &[Option<Icit>],
+        // 按值持有：本递归是线性的（每层 lift/skip 后旧表不再使用），
+        // lift/skip 原位插入零克隆（P1-1）。
+        mut pren: PartialRenaming,
+        a: Val,
+    ) -> Result<Tm, UnifyError> {
+        // 掩码按"外→内"配对 Π 层：`rev` 头 = 最外层槽位（`prune_ty` 已把
+        // Pruning 反转——List 头是最内层）。旧实现直接按链头配对外层 Π，
+        // 多层 telescope + 混合掩码时掩码与 Π 层错位（L05 已修的同款）。
+        match (rev.split_first(), self.force(decl, a)) {
+            (None, a) => self.rename(decl, &mut pren, a),
+            (Some((Some(_), rest)), Val::Pi(x, i, a, b)) => {
+                let a = self.rename(decl, &mut pren, (*a).clone())?;
+                let b = self.closure_apply(decl, &b, Val::vvar(pren.cod));
+                let b = self.prune_ty_go(decl, rest, lift(pren), b)?;
+                Ok(Tm::Pi(super::tmspan(&x), i, Rc::new(a), Rc::new(b)))
+            }
+            (Some((None, rest)), Val::Pi(_, _, _, b)) => {
+                let b = self.closure_apply(decl, &b, Val::vvar(pren.cod));
+                self.prune_ty_go(decl, rest, skip(pren), b)
+            }
+            _ => {
+                // 剪枝时类型形状与 Pruning 不符：解不出来，不是矛盾。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+        }
+    }
+
+    pub(crate) fn prune_ty(&mut self, decl: &Decls, pr: &Pruning, a: Val) -> Result<Tm, UnifyError> {
+        // Pruning 头 = 最内层槽位；meta 类型的 Π 层从最外层剥起——先反转
+        // 成"外→内"（RevPruning，上游 05 的 pruneTy 同款）。
+        let mut rev: Vec<Option<Icit>> = pr.iter().copied().collect();
+        rev.reverse();
+        self.prune_ty_go(
+            decl,
+            &rev,
+            PartialRenaming {
+                occ: None,
+                dom: Lvl(0),
+                cod: Lvl(0),
+                ren: HashMap::new(),
+            },
+            a,
+        )
+    }
+
+    fn prune_meta(&mut self, decl: &Decls, pruning: Pruning, m: MetaVar) -> Result<MetaVar, UnifyError> {
+        let mty = match self.meta[m.0 as usize] {
+            MetaEntry::Unsolved(ref a) => a.clone(),
+            // force 在 fuel 耗尽时会把已解 meta 当未解返回（拒绝展开），
+            // 随后走到的剪枝/求解按合一失败降级，不 panic——与"fuel 耗尽
+            // 按未解失败"的既有降级故事一致（窗口：恰在 1→0 递减帧内）
+            _ => {
+                // meta 已解（或 fuel 耗尽窗口把它当未解）：降级失败，非矛盾。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                return Err(UnifyError);
+            }
+        };
+
+        let prune_ty = self.prune_ty(decl, &pruning, mty.clone())?;
+        let prunedty = self.eval(decl, &List::new(), &prune_ty);
+        let m_prime = self.new_meta(prunedty);
+
+        let sol_tm = self.lams(
+            decl,
+            Lvl(pruning.len() as u32),
+            mty.clone(),
+            Tm::AppPruning(Box::new(Tm::Meta(m_prime)), pruning),
+        );
+        let solution = self.eval(decl, &List::new(), &sol_tm);
+
+        self.overwrite_meta(m, MetaEntry::Solved(solution, mty));
+        Ok(m_prime)
+    }
+
+    fn prune_vflex_go(
+        &mut self,
+        decl: &Decls,
+        pren: &mut PartialRenaming,
+        sp: Spine,
+    ) -> Result<(List<(Option<Tm>, Icit)>, SpinePruneStatus), UnifyError> {
+        if sp.head().is_none() {
+            Ok((List::new(), SpinePruneStatus::OKRenaming))
+        } else {
+            let (sp_rest, status) = self.prune_vflex_go(decl, pren, sp.tail())?;
+            match self.force_arg(decl, sp.head().unwrap().0.clone()) {
+                Val::Rigid(x, List { head: None, .. }) => match (pren.ren.get(&x.0), status) {
+                    (Some(x), _) => Ok((
+                        sp_rest.prepend((Some(Tm::Var(lvl2ix(pren.dom, *x))), sp.head().unwrap().1)),
+                        status,
+                    )),
+                    (None, SpinePruneStatus::OKNonRenaming) => {
+                    // 非线性实参无法剪掉：解不出来。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    Err(UnifyError)
+                }
+                    (None, _) => Ok((
+                        sp_rest.prepend((None, sp.head().unwrap().1)),
+                        SpinePruneStatus::NeedsPruning,
+                    )),
+                },
+                t => match status {
+                    SpinePruneStatus::NeedsPruning => {
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        Err(UnifyError)
+                    }
+                    _ => {
+                        let t = self.rename(decl, pren, t)?;
+                        Ok((
+                            sp_rest.prepend((Some(t), sp.head().unwrap().1)),
+                            SpinePruneStatus::OKNonRenaming,
+                        ))
+                    }
+                },
+            }
+        }
+    }
+
+    fn prune_vflex(
+        &mut self,
+        decl: &Decls,
+        pren: &mut PartialRenaming,
+        m: MetaVar,
+        sp: Spine,
+    ) -> Result<Tm, UnifyError> {
+        let (sp, status) = self.prune_vflex_go(decl, pren, sp)?;
+
+        let m_prime = match status {
+            SpinePruneStatus::OKRenaming | SpinePruneStatus::OKNonRenaming => {
+                match self.meta[m.0 as usize] {
+                    MetaEntry::Unsolved(_) => m,
+                    // fuel 耗尽窗口（同 prune_meta 注）：已解 meta 被 force
+                    // 当未解返回后走到这里，按失败降级
+                    _ => {
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        return Err(UnifyError);
+                    }
+                }
+            }
+            SpinePruneStatus::NeedsPruning => {
+                self.prune_meta(decl, sp.map(|(mt, i)| mt.as_ref().map(|_| *i)), m)?
+            }
+        };
+
+        // 应用序重建：spine 头 = 最后应用的实参，先反转成"最先应用在前"
+        // 再折叠——旧实现直接从头折叠把最后应用的实参包到最内层，多实参
+        // 剪枝的解应用序倒置（L05 已修的同款）。
+        let mut slots: Vec<(Option<Tm>, Icit)> = sp.iter().cloned().collect();
+        slots.reverse();
+        let t = slots.into_iter().fold(Tm::Meta(m_prime), |t, (mu, i)| {
+            if let Some(u) = mu {
+                Tm::App(Box::new(t), Box::new(u), i)
+            } else {
+                t
+            }
+        });
+
+        Ok(t)
+    }
+
+    fn rename_sp(
+        &mut self,
+        decl: &Decls,
+        pren: &mut PartialRenaming,
+        t: Tm,
+        sp: &Spine,
+    ) -> Result<Tm, UnifyError> {
+        match sp {
+            List { head: None, .. } => Ok(t),
+            a => {
+                let t = self.rename_sp(decl, pren, t, &a.tail())?;
+                let u = self.rename(decl, pren, a.head().unwrap().0.clone())?;
+                Ok(Tm::App(Box::new(t), Box::new(u), a.head().unwrap().1))
+            }
+        }
+    }
+
+    pub(crate) fn rename(&mut self, decl: &Decls, pren: &mut PartialRenaming, t: Val) -> Result<Tm, UnifyError> {
+        static REN_DEPTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if super::LOOP_DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
+            let d = REN_DEPTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if d > 2000 && d % 500 == 0 {
+                eprintln!("  REN depth {d}");
+            }
+            struct G;
+            impl Drop for G {
+                fn drop(&mut self) {
+                    REN_DEPTH.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            let _g = G;
+        }
+        let v = self.force(decl, t);
+        // 深链分派（README §7.6，2026-09-18）：Sum / SumCase / Obj 是唯一能
+        // 按值深度自嵌的形态（succ^N 链经 datas[0]），交给帧式收集器
+        // [`Self::rename_deep`]；其余形态（Lam/Pi/Match/spine 头——结构嵌套
+        // 浅）回落 [`Self::rename_arm`]，其子值调用点回到本入口——深链在
+        // 任意深度进入收集器后整链消化，native 栈深 = 结构嵌套而非值深。
+        match v {
+            Val::Sum(..) | Val::SumCase { .. } | Val::Obj(..) => {
+                self.rename_deep(decl, pren, v)
+            }
+            _ => self.rename_arm(decl, pren, v),
+        }
+    }
+
+    /// rename 的深链收集器：Sum / SumCase / Obj 帧式下降/组装（子件顺序、
+    /// App 折叠序与旧递归臂逐点一致——rename_sp 的应用序 = spine List
+    /// 尾先头后）。子件回落 [`Self::rename_arm`]（同 pren，无 lift——
+    /// 对齐旧臂：Sum 参数/SumCase 字段/Obj 内层与实参都在同一 renaming 下）。
+    fn rename_deep(
+        &mut self,
+        decl: &Decls,
+        pren: &mut PartialRenaming,
+        root: Val,
+    ) -> Result<Tm, UnifyError> {
+        enum FrameKind {
+            Sum {
+                name: super::VSpan,
+                cases: super::Rc<Vec<super::Span<SmolStr>>>,
+                metas: Vec<(super::VSpan, Icit)>,
+            },
+            SumCase {
+                case_name: super::VSpan,
+                datas_metas: Vec<(super::VSpan, Icit)>,
+            },
+            Obj {
+                name: super::VSpan,
+            },
+        }
+        // 帧**不**持有 renaming：深链所有帧共用调用方的同一 pren（子件
+        // 无 lift），rename_arm 的 Lam/Pi 原位 lift 自带回滚，帧间无痕
+        // （P1-1： pren 由 &mut 穿线，不再克隆进帧）。
+        struct Frame {
+            pending: Vec<Val>,
+            icits: Vec<Icit>,
+            kind: FrameKind,
+            done: Vec<Tm>,
+            idx: usize,
+        }
+        fn frame_new(v: Val) -> Frame {
+            match v {
+                Val::Sum(name, params, cases) => {
+                    let mut pending = Vec::with_capacity(params.len() * 2);
+                    let mut metas = Vec::with_capacity(params.len());
+                    for (n, v, t, i) in params.iter() {
+                        pending.push(super::rc_take(v.clone()));
+                        pending.push(super::rc_take(t.clone()));
+                        metas.push((n.clone(), *i));
+                    }
+                    let n_all = pending.len();
+                    Frame {
+                        pending,
+                        icits: Vec::new(),
+                        kind: FrameKind::Sum { name, cases, metas },
+                        done: Vec::with_capacity(n_all),
+                        idx: 0,
+                    }
+                }
+                Val::SumCase {
+                    typ,
+                    case_name,
+                    datas,
+                } => {
+                    let mut pending = Vec::with_capacity(datas.len() + 1);
+                    pending.push(super::rc_take(typ));
+                    let mut datas_metas = Vec::with_capacity(datas.len());
+                    for (n, v, i) in datas.iter() {
+                        pending.push(super::rc_take(v.clone()));
+                        datas_metas.push((n.clone(), *i));
+                    }
+                    let n_all = pending.len();
+                    Frame {
+                        pending,
+                        icits: Vec::new(),
+                        kind: FrameKind::SumCase {
+                            case_name,
+                            datas_metas,
+                        },
+                        done: Vec::with_capacity(n_all),
+                        idx: 0,
+                    }
+                }
+                Val::Obj(x, name, sp) => {
+                    // pending = [被投影者, spine 实参…]；实参按 List 头→尾序
+                    // 入列（头 = 最外层 App），组装时逆序折叠 = rename_sp 的
+                    // 应用序（List 尾的实参最先应用）
+                    let mut pending = vec![(*x).clone()];
+                    let mut icits = Vec::new();
+                    for (u, i) in sp.iter() {
+                        pending.push(u.clone());
+                        icits.push(*i);
+                    }
+                    let n_all = pending.len();
+                    Frame {
+                        pending,
+                        icits,
+                        kind: FrameKind::Obj { name },
+                        done: Vec::with_capacity(n_all),
+                        idx: 0,
+                    }
+                }
+                _ => unreachable!("rename_deep 只接受 Sum/SumCase/Obj"),
+            }
+        }
+        fn frame_assemble(frame: Frame) -> Tm {
+            match frame.kind {
+                FrameKind::Sum { name, cases, metas } => {
+                    let mut it = frame.done.into_iter();
+                    let params = metas
+                        .into_iter()
+                        .map(|(n, i)| {
+                            let v = it.next().unwrap();
+                            let t = it.next().unwrap();
+                            (super::tmspan(&n), v, t, i)
+                        })
+                        .collect();
+                    Tm::Sum(
+                        super::tmspan(&name),
+                        params,
+                        cases.iter().cloned().collect(),
+                    )
+                }
+                FrameKind::SumCase {
+                    case_name,
+                    datas_metas,
+                } => {
+                    let mut it = frame.done.into_iter();
+                    let typ = it.next().unwrap();
+                    let datas = datas_metas
+                        .into_iter()
+                        .map(|(n, i)| (super::tmspan(&n), it.next().unwrap(), i))
+                        .collect();
+                    Tm::SumCase {
+                        typ: Box::new(typ),
+                        case_name: super::tmspan(&case_name),
+                        datas,
+                    }
+                }
+                FrameKind::Obj { name } => {
+                    let mut it = frame.done.into_iter();
+                    let head = Tm::Obj(Box::new(it.next().unwrap()), super::tmspan(&name));
+                    let args: Vec<Tm> = it.collect();
+                    let mut acc = head;
+                    for (u, i) in args.into_iter().zip(frame.icits).rev() {
+                        acc = Tm::App(Box::new(acc), Box::new(u), i);
+                    }
+                    acc
+                }
+            }
+        }
+        let mut frames: Vec<Frame> = vec![frame_new(root)];
+        let mut result: Option<Tm> = None;
+        while let Some(frame) = frames.last_mut() {
+            if frame.idx == frame.pending.len() {
+                let frame = frames.pop().unwrap();
+                let tm = frame_assemble(frame);
+                match frames.last_mut() {
+                    Some(parent) => {
+                        parent.done.push(tm);
+                        parent.idx += 1;
+                    }
+                    None => result = Some(tm),
+                }
+                continue;
+            }
+            let w = frame.pending[frame.idx].clone();
+            let w = self.force(decl, w);
+            match w {
+                Val::Sum(..) | Val::SumCase { .. } | Val::Obj(..) => {
+                    // 子帧组装回填时推进本帧 idx
+                    frames.push(frame_new(w));
+                }
+                _ => {
+                    let tm = self.rename_arm(decl, pren, w)?;
+                    let frame = frames.last_mut().unwrap();
+                    frame.done.push(tm);
+                    frame.idx += 1;
+                }
+            }
+        }
+        Ok(result.expect("rename_deep 至少产出一个 Tm"))
+    }
+
+    /// rename 的浅结构臂（入口已 force、已分派掉深链形态）。
+    fn rename_arm(&mut self, decl: &Decls, pren: &mut PartialRenaming, t: Val) -> Result<Tm, UnifyError> {
+        match t {
+            // 不变式：force 的返回值顶层不会是 VSub（入口已推开）
+            Val::VSub(..) => {
+                // 不变式被破（force 后顶层仍是 VSub）：判不出来，不是矛盾。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+            // 深链形态在入口已分派给 rename_deep，这里不可达；与 VSub 臂
+            // 同样的防御性回落（不改写值，直接失败交上层诊断）
+            Val::Sum(..) | Val::SumCase { .. } | Val::Obj(..) => {
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+            Val::Flex(m_prime, sp) => match pren.occ {
+                Some(m) if m == m_prime => {
+                    // 要 rename 的值提到正在求解的 meta 本身（rename 视角的
+                    // occurs）：解不出来，不是矛盾。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    Err(UnifyError)
+                }
+                _ => self.prune_vflex(decl, pren, m_prime, sp),
+            },
+            Val::Rigid(x, sp) => match pren.ren.get(&x.0) {
+                None => {
+                    // 作用域越界：目标上下文无法表达该变量（Agda 同情境报
+                    // "cannot generalize"/blocked，而非矛盾）。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    Err(UnifyError)
+                } // scope error
+                Some(x_prime) => {
+                    let t = Tm::Var(lvl2ix(pren.dom, *x_prime));
+                    self.rename_sp(decl, pren, t, &sp)
+                }
+            },
+            Val::Decl(name, sp) => self.rename_sp(decl, pren, Tm::Decl(name), &sp),
+            Val::Lam(x, i, closure) => {
+                let body_v = self.closure_apply(decl, &closure, Val::vvar(pren.cod));
+                // lift 原位 + 递归后回滚（P1-1）：兄弟子树复用同一张表，
+                // 回滚后与"克隆版 lift 的临时副本"逐位一致；Err 路径同样
+                // 回滚（错误沿栈传播，pren 不再复用，回滚只为不变式干净）。
+                let key = pren.cod.0;
+                let prev = pren.ren.insert(key, pren.dom);
+                pren.dom = pren.dom + 1;
+                pren.cod = pren.cod + 1;
+                let t = match self.rename(decl, pren, body_v) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        unlift(pren, key, prev);
+                        pren.dom = pren.dom - 1;
+                        pren.cod = pren.cod - 1;
+                        return Err(e);
+                    }
+                };
+                unlift(pren, key, prev);
+                pren.dom = pren.dom - 1;
+                pren.cod = pren.cod - 1;
+                Ok(Tm::Lam(super::tmspan(&x), i, Rc::new(t)))
+            }
+            Val::Pi(x, i, a, closure) => {
+                let a = self.rename(decl, pren, (*a).clone())?;
+                let body_v = self.closure_apply(decl, &closure, Val::vvar(pren.cod));
+                // lift 原位 + 回滚（同 Lam 臂）
+                let key = pren.cod.0;
+                let prev = pren.ren.insert(key, pren.dom);
+                pren.dom = pren.dom + 1;
+                pren.cod = pren.cod + 1;
+                let b = match self.rename(decl, pren, body_v) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        unlift(pren, key, prev);
+                        pren.dom = pren.dom - 1;
+                        pren.cod = pren.cod - 1;
+                        return Err(e);
+                    }
+                };
+                unlift(pren, key, prev);
+                pren.dom = pren.dom - 1;
+                pren.cod = pren.cod - 1;
+                Ok(Tm::Pi(super::tmspan(&x), i, Rc::new(a), Rc::new(b)))
+            }
+            Val::U(x) => Ok(Tm::U(x)),
+            Val::LiteralType => Ok(Tm::LiteralType),
+            Val::LiteralIntro(x) => Ok(Tm::LiteralIntro(x.clone())),
+            Val::Prim(name, sp) => self.rename_sp(decl, pren, Tm::Prim(name), &sp),
+            Val::Match(val, env, cases, pending) => {
+                // 分支体是裸 Tm：先在"捕获 env + fresh rigid 槽"下重新求值
+                // （简化 decl 表防重展开），再在 lift 过的 renaming 下 rename
+                let val = self.rename(decl, pren, (*val).clone())?;
+                // P1-2：简化表旁路缓存（同实例只构建一次）
+                let declb = self.simpl_decl_cached(decl);
+                let cases = cases
+                    .iter()
+                    .map(|(pat, tm)| {
+                        let count = pat.bind_count();
+                        // 每分支一张私有表（原 pren 保持不动，供 pending 实参
+                        // 复用）：整表克隆一次后 k 次 lift 全部原位插入
+                        // （P1-1：旧版每 lift 克隆整表，单分支 O(bind²)）
+                        let mut env = env.clone();
+                        let mut pren_c = pren.clone();
+                        for _ in 0..count {
+                            env = env.prepend(Val::vvar(pren_c.cod));
+                            lift_in_place(&mut pren_c);
+                        }
+                        // 同 quote(Match)：rename 用简化表，防止中性递归引用
+                        // 被入口 force 再展开（解里带卡住 match 时发散）
+                        let body = self.rename(&declb, &mut pren_c, self.eval(&declb, &env, tm))?;
+                        Ok((pat.clone(), body))
+                    })
+                    .collect::<Result<_, UnifyError>>()?;
+                // 卡住期累积的实参：同 quote，包在 Match 外的 App 链里
+                let m = Tm::Match(Box::new(val), cases);
+                pending.into_iter().fold(Ok(m), |acc: Result<Tm, UnifyError>, (u, i)| {
+                    let u = self.rename(decl, pren, u)?;
+                    Ok(Tm::App(Box::new(acc?), Box::new(u), i))
+                })
+            }
+        }
+    }
+
+    fn lams_go(&self, decl: &Decls, l: Lvl, t: Tm, a: VTy, l_prime: Lvl) -> Tm {
+        if l == l_prime {
+            t
+        } else {
+            match self.force(decl, a) {
+                Val::Pi(span, icit, _, closure) => Tm::Lam(
+                    super::tmspan(&span),
+                    icit,
+                    Rc::new(self.lams_go(
+                        decl,
+                        l,
+                        t,
+                        self.closure_apply(decl, &closure, Val::vvar(l_prime)),
+                        l_prime + 1,
+                    )),
+                ),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    pub(crate) fn lams(&self, decl: &Decls, l: Lvl, a: VTy, t: Tm) -> Tm {
+        self.lams_go(decl, l, t, a, Lvl(0))
+    }
+
+    fn solve(&mut self, decl: &Decls, gamma: Lvl, m: MetaVar, sp: Spine, rhs: Val) -> Result<(), UnifyError> {
+        let (pren, prune_non_linear) = self.invert(decl, gamma, sp)?;
+        self.solve_with_pren(decl, m, pren, prune_non_linear, rhs)
+    }
+
+    fn solve_with_pren(
+        &mut self,
+        decl: &Decls,
+        m: MetaVar,
+        pren: PartialRenaming,
+        prune_non_linear: Option<Pruning>,
+        rhs: Val,
+    ) -> Result<(), UnifyError> {
+        let mty = match self.meta[m.0 as usize] {
+            MetaEntry::Unsolved(ref a) => a.clone(),
+            // fuel 耗尽窗口（同 prune_meta 注）：已解 meta 被 force 当未解
+            // 返回后走到求解臂，按合一失败降级而不是 panic
+            _ => {
+                // meta 已解（或 fuel 窗口）：求解降级失败，非矛盾。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                return Err(UnifyError);
+            }
+        };
+
+        // spine 非线性时，检查这些参数能从 meta 类型里剪掉（保证解是良型的）
+        if let Some(pr) = prune_non_linear {
+            self.prune_ty(decl, &pr, mty.clone())?;
+        }
+
+        // occ 换成本 meta（occurs 守卫）；dom/cod/ren 原样转移
+        let mut pren = PartialRenaming {
+            occ: Some(m),
+            ..pren
+        };
+        let rhs = self.rename(decl, &mut pren, rhs)?;
+        let sol_tm = self.lams(decl, pren.dom, mty.clone(), rhs);
+        let solution = self.eval(decl, &List::new(), &sol_tm);
+        self.overwrite_meta(m, MetaEntry::Solved(solution, mty));
+
+        Ok(())
+    }
+
+    /// L10：对「下标 ≥ start」的所有未解 meta 逐个尝试 trait 实例合成
+    /// （参考版旧实现逐个扫 metas；新基线里 meta 类型可能是期望类型 trait Sum，
+    /// 由 fresh_meta 挂成未解 meta 等这里求解）。
+    pub(crate) fn solve_multi_trait(
+        &mut self,
+        decl: &Decls,
+        cxt: &Cxt,
+        start: MetaVar,
+    ) -> Result<(), UnifyError> {
+        let pending: Vec<(usize, VTy)> = self
+            .meta
+            .iter()
+            .enumerate()
+            .skip(start.0 as usize)
+            .flat_map(|(i, e)| match e {
+                MetaEntry::Unsolved(t) => Some((i, t.clone())),
+                MetaEntry::Solved(..) => None,
+            })
+            .collect();
+        for (idx, ty) in pending {
+            if let Some((_, val)) = self.solve_trait(decl, cxt, ty.clone())? {
+                self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+            }
+        }
+        Ok(())
+    }
+
+    /// L10：trait 期望类型的实例合成（Val 世界 ↔ Typ 世界桥）。
+    /// 头是 trait Sum（名字在 `trait_out_param`）时滤掉 out 位实参、转成
+    /// `Assertion` 交 `Synth`；命中后把实例名 infer 回 Val 世界并与期望
+    /// trait Sum 合一。非 trait 头返回 Ok(None)。失败原因旁存到
+    /// `Infer::trait_error`，由 Def 臂转成 Error。
+    pub(crate) fn solve_trait(
+        &mut self,
+        decl: &Decls,
+        cxt: &Cxt,
+        x: VTy,
+    ) -> Result<Option<(Tm, VTy)>, UnifyError> {
+        let x = self.force(decl, x);
+        if let Val::Sum(name, params, _) = &x {
+            let Some(out_param) = self.trait_out_param.get(name.data.as_str()).cloned() else {
+                return Ok(None);
+            };
+            // L12：Val 级求解——直接收集非 out 位的**值**（不转 Typ）；
+            // 任一实参仍未解（Flex）则推迟（fresh_meta 挂的 meta 等后续 unify）。
+            let args: Vec<Val> = params
+                .iter()
+                .zip(out_param.iter())
+                .filter(|(_, is_out)| !**is_out)
+                .map(|((_, tm, _, _), _)| self.force_deep(decl, (**tm).clone()))
+                .collect();
+            if args.iter().any(|v| matches!(v, Val::Flex(..))) {
+                return Ok(None);
+            }
+            self.trait_solver.clean();
+            // **out 位定向**（2026-12-09）：out 位已解出具体值时按它过滤实例，否则
+            // 兜底实例（`impl[T] Into[T] for T`）先命中会把 out 解成 Self。
+            let out_hint = {
+                let outs: Vec<usize> = out_param
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| **o)
+                    .map(|(i, _)| i)
+                    .collect();
+                if outs.len() == 1 {
+                    match params.get(outs[0]) {
+                        Some((_, v, _, _)) => {
+                            let v = self.force_deep(decl, (**v).clone());
+                            if matches!(v, Val::Flex(..)) { None } else { Some(v) }
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                }
+            };
+            let assertion = Assertion {
+                name: name.data.to_string(),
+                arguments: args.clone(),
+            };
+            let synth_res = match &out_hint {
+                Some(exp) => self.trait_solver.synth_hinted(assertion, &out_param, exp),
+                None => self.trait_solver.synth(assertion),
+            };
+            if let Some(instance_name) = synth_res {
+                let ret = self.infer_expr(cxt, Raw::Var(instance_name));
+                let (tm, _) = match self.insert(cxt, ret) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        self.trait_error.replace(Some(e.0.clone()));
+                        return Err(UnifyError);
+                    }
+                };
+                let val = self.eval(decl, &cxt.env, &tm);
+                if let Val::SumCase { typ, .. } = &val {
+                    // **实例类型必须与目标类型合一**（2026-12-09）：这里以前忽略合一结果，
+                    // 于是「实例其实不匹配」也能被当成解——期望定向派发把断言 out 位钉死
+                    // 之后，兜底实例会顶替具体实例（`a.into : Option[Nat]` 被静默接受）。
+                    // 现在失败即视为该实例不可用：如实报错，不猜。
+                    self.unify(decl, cxt.lvl, cxt, (**typ).clone(), x.clone(), None)?;
+                }
+                Ok(Some((tm, val)))
+            } else {
+                self.trait_error
+                    .replace(Some(format!("solve trait failed: {:?}", args)));
+                Err(UnifyError)
+            }
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn unify_sp(
+        &mut self,
+        decl: &Decls,
+        l: Lvl,
+        cxt: &Cxt,
+        sp: &Spine,
+        sp_prime: &Spine,
+        mut spec: Option<&mut SpecSolve<'_>>,
+    ) -> Result<(), UnifyError> {
+        crate::L13b_hybrid::prof::bump(&crate::L13b_hybrid::prof::UNIFY_SP);
+        match (sp, sp_prime) {
+            (List { head: None, .. }, List { head: None, .. }) => Ok(()),
+            (a, b) if a.head().is_some() && b.head().is_some() => {
+                self.unify_sp(decl, l, cxt, &a.tail(), &b.tail(), spec.as_deref_mut())?;
+                self.unify(
+                    decl,
+                    l,
+                    cxt,
+                    a.head().unwrap().0.clone(),
+                    b.head().unwrap().0.clone(),
+                    spec,
+                )
+            }
+            _ => {
+                // spine 长度不齐：判不出相等，但不是结构矛盾。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+        }
+    }
+
+    fn flex_flex(
+        &mut self,
+        decl: &Decls,
+        cxt: &Cxt,
+        gamma: Lvl,
+        m: MetaVar,
+        sp: Spine,
+        m_prime: MetaVar,
+        sp_prime: Spine,
+    ) -> Result<(), UnifyError> {
+        let mut go = |this: &mut Self,
+                      m: MetaVar,
+                      sp: Spine,
+                      m_prime: MetaVar,
+                      sp_prime: Spine|
+         -> Result<(), UnifyError> {
+            match this.invert(decl, gamma, sp.clone()) {
+                Err(UnifyError) => {
+                    this.solve(decl, gamma, m_prime, sp_prime.clone(), Val::Flex(m, sp))?;
+                    // L10：解出 flex 后其类型若已变成 trait Sum，立即补求解
+                    this.solve_multi_trait(decl, cxt, m_prime)
+                }
+                Ok((pren, p1)) => this.solve_with_pren(decl, m, pren, p1, Val::Flex(m_prime, sp_prime)),
+            }
+        };
+
+        // 先试一方，失败再试另一方。只按 spine 长度选一个方向，会在
+        // "长 spine 含非 rigid 项（变量槽被精化成构造子值）"时漏掉
+        // 可行方向（test5 的内层 match 场景）。
+        // 第一次尝试可能已 solve 部分 meta 才失败，反向尝试前回滚。
+        // （P0-2：回滚为 undo-log 水位，不再全量深拷贝 metacontext）
+        let snap = self.meta_snapshot();
+        // review R9：`unify_kind` 是 Infer 上的 Cell，**不在** meta 快照内；
+        // 第一次尝试的失败分档（Undecided/Fuel）会单调残留，污染反向重试
+        // 的终判（真 Absurd 被报成"无法判定"）。重试前恢复分档水位。
+        let kind_before = self.unify_kind();
+        let (m1, sp1, m2, sp2) = if sp.len() <= sp_prime.len() {
+            (m, sp, m_prime, sp_prime)
+        } else {
+            (m_prime, sp_prime, m, sp)
+        };
+        match go(self, m1, sp1.clone(), m2, sp2.clone()) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                self.meta_restore(snap);
+                self.unify_kind.set(kind_before);
+                match go(self, m2, sp2, m1, sp1) {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn intersect_go(&mut self, decl: &Decls, sp: Spine, sp_prime: Spine) -> Option<List<Option<Icit>>> {
+        match (sp, sp_prime) {
+            (List { head: None, .. }, List { head: None, .. }) => Some(List::new()),
+            (a, b) if a.head().is_some() && b.head().is_some() => {
+                match (
+                    self.force(decl, a.head().unwrap().0.clone()),
+                    self.force(decl, b.head().unwrap().0.clone()),
+                ) {
+                    (
+                        Val::Rigid(x, List { head: None, .. }),
+                        Val::Rigid(x_prime, List { head: None, .. }),
+                    ) => self.intersect_go(decl, a.tail(), b.tail()).map(|l| {
+                        l.prepend(if x == x_prime {
+                            Some(a.head().unwrap().1)
+                        } else {
+                            None
+                        })
+                    }),
+                    _ => None,
+                }
+            }
+            // 长度失配：不 panic，回落 unify_sp 的长度失配失败（L05 同款）
+            _ => None,
+        }
+    }
+
+    fn intersect(
+        &mut self,
+        decl: &Decls,
+        l: Lvl,
+        cxt: &Cxt,
+        m: MetaVar,
+        sp: Spine,
+        sp_prime: Spine,
+        spec: Option<&mut SpecSolve<'_>>,
+    ) -> Result<(), UnifyError> {
+        match self.intersect_go(decl, sp.clone(), sp_prime.clone()) {
+            None => self.unify_sp(decl, l, cxt, &sp, &sp_prime, spec),
+            Some(pr) if pr.iter().any(|x| x.is_none()) => {
+                self.prune_meta(decl, pr, m)?;
+                Ok(())
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// 宽松臂的实现体：未登记名放行，已登记名按登记类型把关。
+    ///
+    /// P8 收窄：未登记名的放行**仅限空 spine**——`string_to_global_type` 对未
+    /// 知名返回的是以其名字的**裸**卡住 `Decl(name, [])`（动态类型的逃逸舱
+    /// 口）；带实参的未知名卡住头只是"某个未知函数被应用"，不是动态类型，
+    /// 与 String 相等判不出来（Undecided，dpm 的 conv false ⇒ UIDK），不得
+    /// 静默放行。
+    fn loose_string(
+        &mut self,
+        decl: &Decls,
+        l: Lvl,
+        cxt: &Cxt,
+        n: &SmolStr,
+        sp_is_empty: bool,
+        spec: Option<&mut SpecSolve<'_>>,
+    ) -> Result<(), UnifyError> {
+        match decl.get(n) {
+            Some(e) => {
+                let ty = e.ty.clone();
+                self.unify(decl, l, cxt, Val::LiteralType, ty, spec)
+            }
+            None if sp_is_empty => Ok(()),
+            None => {
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+        }
+    }
+
+    pub fn unify(
+        &mut self,
+        decl: &Decls,
+        l: Lvl,
+        cxt: &Cxt,
+        t: Val,
+        u: Val,
+        mut spec: Option<&mut SpecSolve<'_>>,
+    ) -> Result<(), UnifyError> {
+        let _prof_g = crate::L13b_hybrid::prof::enter(&crate::L13b_hybrid::prof::UNIFY_NS);
+        crate::L13b_hybrid::prof::bump(&crate::L13b_hybrid::prof::UNIFY);
+        // 递归深度防护：索引槽互相嵌入的构造子值比较会无限递归
+        let fuel = self.unify_fuel.get();
+        if fuel == 0 {
+            if super::LOOP_DEBUG.load(std::sync::atomic::Ordering::Relaxed) {
+                eprintln!(
+                    "  LOOP @ unify: {} vs {}",
+                    pretty_tm(0, cxt.names(), &self.quote(decl, l, t.clone())),
+                    pretty_tm(0, cxt.names(), &self.quote(decl, l, u.clone()))
+                );
+            }
+            // P3：预算耗尽 ≠ 结构矛盾——调用方据此报"无法判定"而不是"不相容"。
+            self.note_unify_kind(super::UnifyKind::Fuel);
+            return Err(UnifyError);
+        }
+        self.unify_fuel.set(fuel - 1);
+        if super::LOOP_DEBUG.load(std::sync::atomic::Ordering::Relaxed) && fuel < 4090 && fuel % 100 == 0 {
+            eprintln!(
+                "  deep{fuel}: {} vs {}",
+                pretty_tm(0, cxt.names(), &self.quote(decl, l, t.clone())),
+                pretty_tm(0, cxt.names(), &self.quote(decl, l, u.clone()))
+            );
+        }
+        // ── 同名全局调用的结构判等（2026-12-08，与 L07 同源，见 docs §6.1h）─────
+        // **充分条件**：诸位实参逐对相等 ⇒ `f a₁…aₙ ≐ f b₁…bₙ`（同余律）。单向：
+        // 反向不成立（`fst`、常量函数都忽略实参），实参对不上就走原路径。
+        //
+        // 在 force **之前**做：`force` 会把 `Decl` 展开成**匿名** `Match`，调用
+        // 身份随之丢失，两个语义相同的调用只能被当成两棵卡住 case 树逐层重展开。
+        //
+        // **只在 spec 为 None 时启用**：模式特化是**求解**场合，走捷径 = 绕过求解器
+        // 把「判不出」当成「相等」（泄漏用例 D1，见 §6.1e）。
+        if spec.is_none() {
+            if let (Val::Decl(a, spa), Val::Decl(b, spb)) = (&t, &u) {
+                if a == b {
+                    let snap = self.meta_snapshot();
+                    let fuel0 = self.unify_fuel.get();
+                    let budget0 = self.match_cmp_budget.get();
+                    let sp1 = spa.clone();
+                    let sp2 = spb.clone();
+                    let ok = self.unify_sp(decl, l, cxt, &sp1, &sp2, None).is_ok();
+                    if ok { return Ok(()); }
+                    self.meta_restore(snap);
+                    self.unify_fuel.set(fuel0);
+                    self.match_cmp_budget.set(budget0);
+                }
+            }
+        }
+        let mut t = self.force(decl, t);
+        let mut u = self.force(decl, u);
+        // 特化模式：方程两侧置于**当前已积累的解**之下再解释（dpm-nbe
+        // `subst ɑ vs` 的惰性等价物）。每次递归入口按当时的 acc 重新包裹
+        // ——先解出的方程对后到的子方程自动可见，解两次的情形按构造
+        // 排除（已解变量不再以 bare rigid 出现）。acc 为空时零开销。
+        if let Some(s) = spec.as_deref() {
+            if !s.acc.is_empty() {
+                t = self.force(decl, wrap_sub(&s.acc, t));
+                u = self.force(decl, wrap_sub(&s.acc, u));
+            }
+        }
+
+        match (&t, &u) {
+            (Val::U(x), Val::U(y)) if x == y => Ok(()),
+            (Val::Pi(x, i, a, b), Val::Pi(x_prime, i_prime, a_prime, b_prime)) if i == i_prime => {
+                self.unify(decl, l, cxt, (**a).clone(), (**a_prime).clone(), spec.as_deref_mut())?;
+                self.unify(
+                    decl,
+                    l + 1,
+                    // quote 用**当前层级 l**而不是 cxt.lvl：Lam 的 η 递归臂
+                    // `l+1` 不推进 cxt（binder 类型在值层不可得），`l == cxt.lvl`
+                    // 的不变式在那里就会破——用 cxt.lvl quote 会把 `Rigid(l)`
+
+                    // 打越界（lvl2ix assert；L08 Exists 的 `P witness` 域踩中，
+                    // L07 同码潜伏，自 L08 回合）。cxt 只服务显示名字表，名字
+                    // 对不上时 go_ix 有 `@i` 兜底。
+                    &cxt.bind(
+                        super::tmspan(x),
+                        Rc::new(self.quote(decl, l, (**a).clone())),
+                        (**a).clone(),
+                    ),
+
+                    self.closure_apply(decl, b, Val::vvar(l)),
+                    self.closure_apply(decl, b_prime, Val::vvar(l)),
+                    spec.as_deref_mut(),
+                )
+            }
+            (Val::Rigid(x, sp), Val::Rigid(x_prime, sp_prime)) if x == x_prime => {
+                self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
+            }
+            // 模式特化（dpm-nbe unify1 的 VVar 臂）：可解 rigid（spec 携带的
+            // 模式槽集）与非 Flex 值相遇 ⇒ 解入 `spec.acc`（显式替换，force
+            // 读点惰性展开）。Flex 除外——交给 Flex 规则（meta := var）。
+            // occurs 环守卫失败 = Err（对齐旧 pm_solve false ⇒ Err：调用侧
+            // 判为分支不可达）。spec = None（常规转换）时守卫不成立，落空
+            // 到后续臂——不得解假设，否则 `Eq x y` 会被"证成" `Eq y y`。
+            (Val::Rigid(x, sp), v)
+                if sp.is_empty()
+                    && matches!(
+                        spec.as_deref(),
+                        Some(s) if s.solvable.contains(x) && !matches!(v, Val::Flex(..))
+                    ) =>
+            {
+                if val_mentions_lvl(v, *x) {
+                    return Err(UnifyError);
+                }
+                // 传递 occurs（P1，见 L07-RISKS）：浅扫描只看单步环，挡不住
+                // 「x := a、a := succ x」这种经模式槽中转的两跳环——两步各自
+                // 无环，组合出的 σ 却是循环的。解值若挂在既有解链上，先置于
+                // acc 之下 force 一次再查；干净解不付这次 force。
+                if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
+                    if !acc.is_empty()
+                        && acc.mentions_any_solved(v)
+                        && acc.occurs_transitive(v, *x)
+                    {
+                        return Err(UnifyError);
+                    }
+                }
+                let s = spec.as_deref_mut().unwrap();
+                s.acc = Subst::extend(&s.acc, *x, v.clone());
+                Ok(())
+            }
+            (v, Val::Rigid(x, sp))
+                if sp.is_empty()
+                    && matches!(
+                        spec.as_deref(),
+                        Some(s) if s.solvable.contains(x) && !matches!(v, Val::Flex(..))
+                    ) =>
+            {
+                if val_mentions_lvl(v, *x) {
+                    return Err(UnifyError);
+                }
+                if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
+                    if !acc.is_empty()
+                        && acc.mentions_any_solved(v)
+                        && acc.occurs_transitive(v, *x)
+                    {
+                        return Err(UnifyError);
+                    }
+                }
+                let s = spec.as_deref_mut().unwrap();
+                s.acc = Subst::extend(&s.acc, *x, v.clone());
+                Ok(())
+            }
+            // 全局引用：同名比 spine，不同名失败（force 已展开可展开的）
+            (Val::Decl(a, sp), Val::Decl(b, sp_prime)) if a == b => {
+                self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
+            }
+            (Val::Flex(m, sp), Val::Flex(m_prime, sp_prime)) if m == m_prime => {
+                self.intersect(decl, l, cxt, *m, sp.clone(), sp_prime.clone(), spec.as_deref_mut())
+            }
+            (Val::Flex(m, sp), Val::Flex(m_prime, sp_prime)) => {
+                self.flex_flex(decl, cxt, l, *m, sp.clone(), *m_prime, sp_prime.clone())
+            }
+            (Val::Lam(_, _, b), Val::Lam(_, _, b_prime)) => self.unify(
+                decl,
+                l + 1,
+                cxt,
+                self.closure_apply(decl, b, Val::vvar(l)),
+                self.closure_apply(decl, b_prime, Val::vvar(l)),
+                spec.as_deref_mut(),
+            ),
+            (t, Val::Lam(_, i, b_prime)) if v_applicable(t) => self.unify(
+                decl,
+                l + 1,
+                cxt,
+                self.v_app(decl, t.clone(), Val::vvar(l), *i),
+                self.closure_apply(decl, b_prime, Val::vvar(l)),
+                spec.as_deref_mut(),
+            ),
+            (Val::Lam(_, i, b), t_prime) if v_applicable(t_prime) => self.unify(
+                decl,
+                l + 1,
+                cxt,
+                self.closure_apply(decl, b, Val::vvar(l)),
+                self.v_app(decl, t_prime.clone(), Val::vvar(l), *i),
+                spec.as_deref_mut(),
+            ),
+            (Val::Flex(m, sp), _) => {
+                self.solve(decl, l, *m, sp.clone(), u.clone())?;
+                // L10：flex 解开后类型可能成为 trait Sum——立刻补求解
+                self.solve_multi_trait(decl, cxt, *m)
+            }
+            (_, Val::Flex(m_prime, sp_prime)) => {
+                self.solve(decl, l, *m_prime, sp_prime.clone(), t.clone())?;
+                self.solve_multi_trait(decl, cxt, *m_prime)
+            }
+            (Val::LiteralType, Val::LiteralType) => Ok(()),
+            // 字面量相等：同值才可合一（L13 `unification.rs:1135` 同款）。
+            // 缺此臂时 `Eq[String] "ab" "ab"` 与“含字面量实参的卡住 prim
+            // 自等式”都会落到 `unify_no_arm` 被误拒——2026-11 跨层复查的
+            // prim_identity_ctrl 假阴即由此而来（L09–L12 仍未补，见报告）。
+            (Val::LiteralIntro(a), Val::LiteralIntro(b)) if a.data == b.data => Ok(()),
+            // 宽松臂（L06 同款把关）：String 与卡住内建 / 卡住 Decl 的宽松
+            // 合一只对 decl 表**未登记名**放行——string_to_global_type 对
+            // 未知名返回以其名字的卡住 Decl（动态类型的逃逸舱口）；已登记
+            // 名按登记类型把关（U 型返回的 builtin 卡住值不再冒充 String）
+            (Val::LiteralType, Val::Prim(n, sp)) | (Val::Prim(n, sp), Val::LiteralType) => {
+                self.loose_string(decl, l, cxt, n, sp.is_empty(), spec)
+            }
+            (Val::LiteralType, Val::Decl(n, sp)) | (Val::Decl(n, sp), Val::LiteralType) => {
+                self.loose_string(decl, l, cxt, n, sp.is_empty(), spec)
+            }
+            // 卡住的内建：同名比实参 spine（异名失败）——不带实参的单元
+            // Prim 会把 `x ++ y ≡ x ++ z` 判成相等
+            (Val::Prim(a, sp), Val::Prim(b, sp_prime)) if a == b => {
+                self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
+            }
+            (Val::Prim(..), Val::Prim(..)) => {
+                // 异名卡住内建：不是同一个函数，但也不是构造子矛盾——判不出
+                // 相等（dpm 的 conv false ⇒ UIDK）。
+                self.note_unify_kind(super::UnifyKind::Undecided);
+                Err(UnifyError)
+            }
+            // 卡住的投影：字段名相同即比接收者与卡住期实参 spine（合同规则）。
+            // 两侧同为 `Val::Obj` 的合一在 L07 从未发生（投影类型走剥链直接出
+            // 结果）；L08 剥链以接收者卡住投影精确实例化后，`e.witness ≡
+            // e.witness` 成为可达形态，落到兜底臂会误报 can't unify。
+            // `Obj` vs 其它仍按失配处理（兜底臂）。
+            (Val::Obj(o1, f1, sp1), Val::Obj(o2, f2, sp2)) if f1.data == f2.data => {
+                self.unify(decl, l, cxt, (**o1).clone(), (**o2).clone(), spec.as_deref_mut())?;
+                self.unify_sp(decl, l, cxt, sp1, sp2, spec.as_deref_mut())
+            }
+            // Sum：同名即逐参数（含索引）合一
+            (Val::Sum(a, params_a, _), Val::Sum(b, params_b, _)) if a.data == b.data => {
+                // 参数个数必须一致：不等长说明是**不同实例化**而非矛盾。
+                // 直接返回 Err 会让兜底判成 `Absurd`（确定矛盾），掩盖真正原因。
+                if params_a.len() != params_b.len() {
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
+                for (a, b) in params_a.iter().zip(params_b.iter()) {
+                    let ra = a.1.as_ref().clone();
+                    let rb = b.1.as_ref().clone();
+                    // **参数级失败分级**：`Sum` 同名但某参数合不上时，不能一律当作
+                    // 整个类型的“确定不等”。实测 `UInt[width]` 的两侧参数分别是
+                    // `Rigid` 与未解 `Flex`——这是**可绑定**或至少“判不出来”，
+                    // 却被兜底 `unify_no_arm` 判成 `Absurd`（两侧都是规范头）。
+                    // 这里把失败透传为 Undecided，避免污染分档。
+                    if self
+                        .unify(decl, l, cxt, ra, rb, spec.as_deref_mut())
+                        .is_err()
+                    {
+                        // 若失败本身已是确定矛盾（两端都是构造子且不同），保留；
+                        // 否则降级为“判不出来”。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        return Err(UnifyError);
+                    }
+                }
+                Ok(())
+            }
+            // SumCase：同构造子才比；只比 datas（L07a 同款）。**不比 typ 的
+            // 值**：typ 的索引槽就是这些值自身的构造子形态（succ ?l 的 typ
+            // 里 len 槽是 succ ?l），比值必然在互相引用上深递归；索引等式
+            // 的比较发生在**外层 Sum-Sum 的参数 zip**里。但**比 Sum 头名
+            // 字**：跨 enum 重名构造子（E1.c / E2.c）是两个不同值，同
+            // case_name 不足以判定身份——头名不同直接失败，构造子身份判
+            // 据局部化，不押"喂进方程的两侧必齐型"这条未检查的不变式。
+            (
+                Val::SumCase {
+                    typ: ta,
+                    case_name: ca,
+                    datas: params_a,
+                },
+                Val::SumCase {
+                    typ: tb,
+                    case_name: cb,
+                    datas: params_b,
+                },
+            ) if ca.data == cb.data => {
+                if let (Val::Sum(na, _, _), Val::Sum(nb, _, _)) = (ta.as_ref(), tb.as_ref()) {
+                    if na.data != nb.data {
+                        return Err(UnifyError);
+                    }
+                }
+                for (a, b) in params_a.iter().zip(params_b.iter()) {
+                    self.unify(
+                        decl,
+                        l,
+                        cxt,
+                        a.1.as_ref().clone(),
+                        b.1.as_ref().clone(),
+                        spec.as_deref_mut(),
+                    )?;
+                }
+                Ok(())
+            }
+            // 卡住的 match vs 卡住的 match：scrutinee 合一 + 分支一一对应
+            // + 卡住期累积的实参逐一比较
+            (Val::Match(s1, env1, cases1, pending1), Val::Match(s2, env2, cases2, pending2)) => {
+                let mm_dbg = *super::DBG_MM;
+                let mm_id = {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+                    static N: AtomicU64 = AtomicU64::new(0);
+                    N.fetch_add(1, Ordering::Relaxed)
+                };
+                if mm_dbg {
+                    eprintln!(
+                        "[mm#{}] enter env={}/{} cases={}/{} pend={}/{}",
+                        mm_id, env1.len(), env2.len(), cases1.len(), cases2.len(),
+                        pending1.len(), pending2.len()
+                    );
+                }
+                // ── 实验：折叠到不动点（L13A_COMPOSE_MODE=fixpoint）──────────────
+                // 与 force 的第二条分配律同一条归约；比较前把两侧各折一层，折过就
+                // 重入 unify（嵌套深度每折一次严格减一 ⇒ 必然终止）。
+                if *super::COMPOSE_FIXPOINT {
+                    let orig_a = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
+                    let orig_b = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
+                    let a2 = self.collapse_stuck_match(decl, &orig_a);
+                    let b2 = self.collapse_stuck_match(decl, &orig_b);
+                    if a2.is_some() || b2.is_some() {
+                        let a = a2.unwrap_or(orig_a);
+                        let b = b2.unwrap_or(orig_b);
+                        if mm_dbg {
+                            eprintln!("[mm#{}] fixpoint collapse -> re-enter", mm_id);
+                        }
+                        return self.unify(decl, l, cxt, a, b, spec.as_deref_mut());
+                    }
+                }
+                // ── case-tree 组合（2026-12-04，分配律）─────────────────────────
+                // **必须在比较 scrutinee 之前**：`mul_succ_left` 的两侧分别是
+                //   A = Match( Match(k, cs_mul), cs_add )     -- 外层卡在卡住值上
+                //   B = Match( k, compose(cs_mul, cs_add) )    -- 分支表已组合
+                // 若先递归比较 scrutinee（A 的是 `Match(…)`、B 的是 `k`），立刻判不等。
+                // 只归一**恰好一侧**的写法；两侧同为「卡在卡住值上」时形状已一致，
+                // 交给常规比较。外层 env 必须等长（内层捕获 env 与外层同源）。
+                {
+                    let a_inner = matches!(s1.as_ref(), Val::Match(..));
+                    let b_inner = matches!(s2.as_ref(), Val::Match(..));
+                    // **两侧都卡在卡住值上**是 `mul_succ_left` 的实际形态（实测
+                    // `a_inner=true b_inner=true`）。只归一单侧的老条件永远不命中。
+                    // 两侧各组合一层后，scrutinee 对齐到同一个内层 `u`，再走常规比较。
+                    // 每组合一次嵌套层数**减少一层**，因此必然终止。
+                    // 消融开关（默认关闭）：`L13A_NO_COMPOSE=1` 时跳过组合，
+                    // 用于确认该规则是否真有帮助（对照 L13 参考实现无此规则仍通过）。
+                    // **默认关闭**（2026-12-08 健全性修复）。该重写用**内层** pending
+                    // 重建组合结果、外层 pending 直接丢失；结构快路径又只比内层 pending
+                    // 的长度 ⇒ 只差外层 pending 的两个值被判相等（闭合假定理
+                    // `Eq (succ zero) (succ (succ zero))` 曾被接受；反例见
+                    // tests/l13a_compose_regression.rs::stuck_match_pending_args_are_not_dropped）。
+                    // 关闭后 core prelude 的失败集不变（force 侧关闭后本规则对 prelude
+                    // 零贡献：17 格消融里 6 个 force-off 格逐条相同）。
+                    // 复现旧行为：`L13A_UNIFY_COMPOSE=1`；`L13A_NO_COMPOSE=1` 仍是强制关闭。
+                    let compose_on = std::env::var_os("L13A_UNIFY_COMPOSE").is_some()
+                        && std::env::var_os("L13A_NO_COMPOSE").is_none();
+                    if mm_dbg {
+                        eprintln!(
+                            "[mm#{}] compose? on={} a_inner={} b_inner={} env_eq={}",
+                            mm_id, compose_on, a_inner, b_inner, env1.len() == env2.len()
+                        );
+                    }
+                    if compose_on && (a_inner || b_inner) && env1.len() == env2.len() {
+                        let ra = if let Val::Match(u1, e1i, c1i, p1i) = s1.as_ref() {
+                            Val::Match(
+                                u1.clone(),
+                                e1i.clone(),
+                                Rc::new(super::compose_case_trees(c1i.as_ref(), cases1.as_ref())),
+                                p1i.clone(),
+                            )
+                        } else {
+                            Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone())
+                        };
+                        let rb = if let Val::Match(u2, e2i, c2i, p2i) = s2.as_ref() {
+                            Val::Match(
+                                u2.clone(),
+                                e2i.clone(),
+                                Rc::new(super::compose_case_trees(c2i.as_ref(), cases2.as_ref())),
+                                p2i.clone(),
+                            )
+                        } else {
+                            Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone())
+                        };
+                        if true {
+                            // 组合后**先试结构快路径**：两侧组合出的形态往往完全相同
+                            // （实测 `RA == RB` 逐字一致）。此前直接重入 `unify`，会在
+                            // 下一层又触发组合/展开，把可判等的情形拖成 Undecided。
+                            if let (
+                                Val::Match(ua, ea, ca, pa),
+                                Val::Match(ub, eb, cb, pb),
+                            ) = (&ra, &rb)
+                            {
+                                if super::struct_eq::val_eq(ua, ub)
+                                    && super::struct_eq::env_eq(ea, eb)
+                                    && ca.len() == cb.len()
+                                    && ca.iter().zip(cb.iter()).all(|((p1, b1), (p2, b2))| {
+                                        p1.alpha_eq(p2) && super::struct_eq::tm_eq(b1, b2)
+                                    })
+                                    && pa.len() == pb.len()
+                                {
+                                    return Ok(());
+                                }
+                            }
+                            // 组合后仍不等 ⇒ 组合帮不上忙，**不要重入 unify**（会再次
+                            // 触发组合、无限递归）。直接落到下面的常规比较。
+                        }
+                    }
+
+                }
+
+                // 快路径：scrutinee、捕获 env、模式与分支体全部结构相同 ⇒ 两个
+                // match 值在所有实例化下行为一致，直接判等。逐分支重求值会把
+                // 递归函数的分支体再展开一层卡住 match（fresh rigid 层级随深度
+                // 递增，永不收敛）——同一 decl 值在合一两侧各展开一份时正是
+                // 这种自比较，必须短路。新架构下层级永不漂移，"同一组变量"
+                // 的两份捕获 env 字面相等，这条快路径即覆盖绝大多数情形。
+                if super::struct_eq::val_eq(s1, s2)
+                    && super::struct_eq::env_eq(env1, env2)
+                    && cases1.len() == cases2.len()
+                    && cases1
+                        .iter()
+                        .zip(cases2.iter())
+                        .all(|((p1, b1), (p2, b2))| p1.alpha_eq(p2) && super::struct_eq::tm_eq(b1, b2))
+                    && pending1.len() == pending2.len()
+                    && pending1
+                        .iter()
+                        .zip(pending2.iter())
+                        .all(|((a, i), (b, j))| i == j && super::struct_eq::val_eq(a, b))
+                {
+                    return Ok(());
+                }
+
+                // ── 规范形判等（2026-12-03，理论推导给出的修复）──────────────────
+                // 结构快路径失效后，先按**当前层级的规范形**判等，再进慢路径。
+                //
+                // 依据：卡住 match 的捕获 `env` 是表示的实现细节，不是值的身份。
+                // 同一个中性项可以带不同深度的 env（meta 解的 λ 抽象 vs decl 的
+                // 直接 β 归约），长度不同（如 2 vs 3）——`env_eq` 必然失败，而这
+                // 并不说明两个值不同。标准 NbE 的 `conv` 从不比较 env。本仓已有的
+                // `quote` 正是这个规范化器，两侧读回相同 ⇒ 两侧值同义（sound）。
+                //
+                // **有界性**（P2 的硬要求）：该方法在「两个真不同的递归 def 卡住
+                // 值互比」时同样会展开、同样可能发散。故必须：
+                //   1) 只在**两侧 env 长度不同**时尝试；
+                //   2) 尝试前**先烧一次** `MATCH_CMP_BUDGET`（与慢路径共用总预算）；
+                //   3) 读回不同则**原样回落慢路径**，行为不变。
+                // 总次数预算（review R3/R8）：快路径**先试**，只有快路径失效、
+                // 真正逐分支重求值的比较才计入并消耗——与孪生
+                // `bump_spine_iter::MATCH_CMP_BUDGET = 64`（每顶层调用一份）
+                // 同口径。超出按"无法判定为相等"保守失败（P3：Undecided）。
+                // 注意：扣费点只有一处（下面 quote 之前那一次），此处不重复扣。
+
+                // ── 规范形判等（2026-12-03，理论推导给出的修复）──────────────────
+                // 结构快路径失效、**且已通过预算检查**之后，先按当前层级的规范形
+                // 判等，再进逐分支重求值。
+                //
+                // 依据：卡住 match 的捕获 `env` 是表示的实现细节，不是值的身份。
+                // 同一个中性项可以带不同深度的 env（meta 解的 λ 抽象 vs decl 的
+                // 直接 β 归约），长度不同（如 2 vs 3）——`env_eq` 必然失败，而这
+                // 并不说明两个值不同。标准 NbE 的 `conv` 从不比较 env（dpm-nbe
+                // `eval.rs:347-372`：中性按结构、闭包按开体比较）。本仓已有的
+                // `quote` 正是这个规范化器，两侧读回相同 ⇒ 两侧值同义（sound）。
+                //
+                // **位置很关键**：必须放在预算检查**之后**。放在之前会让廉价的
+                // quote 尝试把 64 次额度吃掉大半，导致本可由慢路径解决的情形反而
+                // 预算耗尽（实测：32 次规范化用掉一半额度，随后预算耗尽报错）。
+                // 放在之后则：每次进入慢路径仍恰好消耗一次（P2 的有界性完全不变），
+                // 只是额外先试一次便宜的规范化。
+                // ── 规范形判等（与 L07–L12 同步）────────────────────────────────
+                // 依据与论证见 L07 `unification.rs` 的同名块：卡住 match 的捕获 `env`
+                // 是表示的实现细节，不是值的身份。两侧读回相同 ⇒ 两侧值同义。
+                //
+                // **位置**：放在预算检查之后，避免廉价的 quote 尝试把 64 次额度
+                // 吃光（实测：放在之前会让 32 次规范化用掉一半额度）。
+                //
+                // **触发条件**只取「env 长度不同」：这是 meta 解经 `lams` 抽象后的
+                // 典型特征（捕获完整上下文 vs decl 直接 β 归约的实参）。
+                // 曾试过放宽到「env 不等但 scrut/pat/tm 相同」，实测该类情形
+                // `quote` 后仍不等（21/22 次为 false）——说明它们确实是不同的值，
+                // 不该判等。放宽会破坏健全性，故回退。
+                // **健全性前提（2026-12-04）**：`quote` 只有**完整完成**时才是规范形。
+                // 读回途中 fuel 耗尽 / meta 环守卫命中 / 顶层 VSub 未推开时，实现
+                // 会丢弃尚未推进的精化信息，两侧可能被压成同一个项——那样的
+                // "读回相同"不能证明定义相等。故先清 `lossy_readback`，读回后若被
+                // 置位则放弃本次判等（回落慢路径），不得返回 Ok。
+                //
+                // 触发条件：两侧 env 长度不同（meta 解经 `lams` 抽象后的典型特征），
+                // 或**模式仅差 binder 名字**（α-等价，本修复的主要目标）。
+                // 与 L07 同款：α-改名由快路径 alpha_eq 短路，这里只处理 env 长度
+                // 不同的情形，避免对每次同源自比较重求值分支体。
+                // 预算闸门必须在 quote 之前（quote 会重求值分支体，递归 def 会
+                // 每层产生新的卡住 match；扣费之前尝试会让预算管不住它）。
+                if !self.burn_match_cmp_budget() {
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
+                let readback_gate = match *super::READBACK_GATE {
+                    super::ReadbackGate::EnvLen => env1.len() != env2.len(),
+                    super::ReadbackGate::Always => true,
+                    super::ReadbackGate::Never => false,
+                };
+                if mm_dbg {
+                    eprintln!("[mm#{}] readback gate = {}", mm_id, readback_gate);
+                }
+                if readback_gate {
+                    self.lossy_readback.set(false);
+                    let m1 = Val::Match(s1.clone(), env1.clone(), cases1.clone(), pending1.clone());
+                    let m2 = Val::Match(s2.clone(), env2.clone(), cases2.clone(), pending2.clone());
+                    let q1 = self.quote(decl, l, m1);
+                    let q2 = self.quote(decl, l, m2);
+                    if !self.lossy_readback.get() && super::struct_eq::tm_eq(&q1, &q2) {
+                        return Ok(());
+                    }
+                }
+                if mm_dbg {
+                    eprintln!("[mm#{}] struct fast path MISS -> recurse scrutinees", mm_id);
+                }
+                if let Err(e) = self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut()) {
+                    if mm_dbg {
+                        eprintln!("[mm#{}] ERR at scrutinee unify", mm_id);
+                    }
+                    return Err(e);
+                }
+                if cases1.len() != cases2.len() {
+                    // 分支数不同 = 两张**不同的** case 树，不是结构矛盾：同一个
+                    // 函数可以有「多一个通配臂」与「穷举构造子臂」两种等价写法。
+                    // 不 note 就落回默认档 Absurd（UnifyKind 默认值），而覆盖检查
+                    // 把 Absurd 读成「该构造子不可达」⇒ 静默丢掉覆盖义务。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
+                // P1-2：简化表旁路缓存（同实例只构建一次）
+                let declb = self.simpl_decl_cached(decl);
+                for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
+                    if !p1.alpha_eq(p2) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at case-pattern alpha_eq", mm_id);
+                        }
+                        // α-等价仍不等 ⇒ 两张**不同的** case 树（典型是臂顺序不同），
+                        // 不是矛盾：两张臂序互换的 case 树语义上定义同一个函数。
+                        // 不 note 就落回默认 Absurd ⇒ 覆盖检查把该构造子判不可达 ⇒
+                        // 缺失的覆盖义务被静默放过（实测臂序不同时缺臂的 match 被接受）。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        return Err(UnifyError);
+                    }
+                    let count = p1.bind_count();
+                    let env1 = (0..count)
+                        .fold(env1.clone(), |env, i| env.prepend(Val::vvar(l + i)));
+                    let env2 = (0..count)
+                        .fold(env2.clone(), |env, i| env.prepend(Val::vvar(l + i)));
+                    let v1 = self.eval(&declb, &env1, b1);
+                    let v2 = self.eval(&declb, &env2, b2);
+                    // 分支体的 cxt 必须带上本臂模式的 binder（槽数与 count 一致），
+                    // 否则 cxt.lvl 与 l + count 错位、名字表与层级不一致。
+                    let arm_cxt = p1.bind_cxt(cxt);
+                    if let Err(e) = self.unify(decl, l + count, &arm_cxt, v1, v2, spec.as_deref_mut()) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at branch body (pattern {:?})", mm_id, p1);
+                        }
+                        return Err(e);
+                    }
+                }
+                if mm_dbg {
+                    eprintln!("[mm#{}] all branch bodies OK; pending={}/{}", mm_id, pending1.len(), pending2.len());
+                }
+                if pending1.len() != pending2.len() {
+                    // 累积实参数不同：判不出相等，不是矛盾。不得落回默认 Absurd 档。
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
+                for ((u1, i1), (u2, i2)) in pending1.iter().zip(pending2.iter()) {
+                    if i1 != i2 {
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        return Err(UnifyError);
+                    }
+                    if let Err(e) = self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut()) {
+                        if mm_dbg {
+                            eprintln!("[mm#{}] ERR at pending arg", mm_id);
+                        }
+                        return Err(e);
+                    }
+                }
+                if mm_dbg {
+                    eprintln!("[mm#{}] OK", mm_id);
+                }
+                Ok(())
+            }
+            // 卡住的 match vs 其它：能归约的已在入口 force 消掉（force 会在
+            // scrutinee 上重试选分支），这里只接受严格 eta——每个分支都是
+            // 通配且分支体就是 scrutinee 本身。无条件接受会把 `f x` 证成 `x`。
+            (Val::Match(s, env_m, cases, pending), other)
+            | (other, Val::Match(s, env_m, cases, pending)) => {
+                // 带 pending 实参的卡住 match 不是 eta 形态（分支体经实参
+                // 应用后不再等于 scrutinee）。P3：这是"不是 eta"而非"矛盾"。
+                if !pending.is_empty() {
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
+                // **归约后重试**（2026-12-04，镜像 L13 `unification.rs:1602-1610`）：
+                // 卡住 match 的 scrutinee 若**已能归约到构造子**，先把它归约、把
+                // 分支体求值出来，再与新值比较一次。
+                //
+                // 这是 L13 有、L13a 一直缺的一步。实测同一份 `mul_succ_left`：
+                // L13 参考实现 209 个 decl 全过，L13a 在 `nat` 第 16 条就失败。
+                // 归约重试让「外层已定构造子、臂体又产出嵌套 match」的形态继续前进，
+                // 不必等到 case-tree 规范化。
+                //
+                // 预算：每归约重试一次消耗一层 `unify_fuel`（与 L13 的 `fuel - 1` 同义），
+                // 因此必然终止。
+                if self.unify_fuel.get() > 0 {
+                    let s_forced = self.force(decl, (**s).clone());
+                    if let Val::SumCase { .. } = &s_forced {
+                        // 用 match **自己捕获的 env**（对应 L13 的 `env_m`），不是 `cxt.env`：
+                        // 分支体是在「捕获环境 + 模式槽」下求值，用错环境会让 de Bruijn
+                        // 引用整体错位（实测直接 panic `unbound de Bruijn index`）。
+                        if let Some((tm, eval_env)) =
+                            super::Compiler::eval_aux(self, decl, &s_forced, env_m, cases)
+                        {
+                            let reduced = self.eval(decl, &eval_env, tm);
+                            self.unify_fuel.set(self.unify_fuel.get() - 1);
+                            let (a, b) = if matches!(t, Val::Match(..)) {
+                                (reduced, u.clone())
+                            } else {
+                                (t.clone(), reduced)
+                            };
+                            return self.unify(decl, l, cxt, a, b, spec.as_deref_mut());
+                        }
+                    }
+                }
+                match (self.force(decl, (**s).clone()), other) {
+                    (Val::Rigid(x, sp), Val::Rigid(y, sp2))
+                        if x == *y && sp.is_empty() && sp2.is_empty() =>
+                    {
+                        let is_eta = !cases.is_empty()
+                            && cases.iter().all(|(pat, body)| {
+                                matches!(pat, PatternDetail::Any(..) | PatternDetail::Bind(_))
+                                    && matches!(body, Tm::Var(Ix(0)))
+                            });
+                        if is_eta {
+                            Ok(())
+                        } else {
+                            // 非 eta 形态：判不出相等，但不是矛盾。
+                            self.note_unify_kind(super::UnifyKind::Undecided);
+                            Err(UnifyError)
+                        }
+                    }
+                    _ => {
+                        self.note_unify_kind(super::UnifyKind::Undecided);
+                        Err(UnifyError)
+                    }
+                }
+            }
+            _ => self.unify_no_arm(&t, &u),
+        }
+    }
+
+    /// 合一**到底**（没有任何臂命中）时的原因分档。
+    ///
+    /// 两侧都是**规范值/规范类型头**（构造子值 / 字面量 / 和类型头 / Π / λ /
+    /// U）且形态不同 ⇒ 确定不等（Absurd，分支确不可达）。同形态组合早已被
+    /// 前面的臂处理，走到这里只剩不同构造子 / 异名 / 不同字面量 / icit 不匹配
+    /// 等**确定**冲突；缺了 `Sum×LiteralType`、`U×Sum`、`Sum×Pi` 等组合会让
+    /// "空类型的零臂 match"被误判为不可判定而拒绝（review R1）。
+    ///
+    /// 其余（中性头 vs 别的东西、卡住 match vs 非 eta、混合形态）⇒ 判不出来
+    /// （Undecided，对齐 dpm `conv` false ⇒ `UIDK`）。
+    /// 实验：把嵌套卡住 match 组合一层（与 force 的第二条分配律同一条归约）。
+    /// 内层 captured env 与外层等长才组合（与既有单层组合规则同口径）。
+    fn collapse_stuck_match(&self, decl: &Decls, v: &Val) -> Option<Val> {
+        let Val::Match(s, env, cases, pending) = v else {
+            return None;
+        };
+        let inner = self.force(decl, (**s).clone());
+        let Val::Match(u2, e2, ics, ip) = &inner else {
+            return None;
+        };
+        if env.len() != e2.len() {
+            return None;
+        }
+        let composed = super::compose_case_trees(ics.as_ref(), cases.as_ref());
+        let mut merged = ip.clone();
+        merged.extend(pending.iter().cloned());
+        Some(Val::Match(u2.clone(), e2.clone(), Rc::new(composed), merged))
+    }
+
+    fn unify_no_arm(&self, t: &Val, u: &Val) -> Result<(), UnifyError> {
+        let definite = Self::is_canonical_head(t) && Self::is_canonical_head(u);
+        if !definite {
+            self.note_unify_kind(super::UnifyKind::Undecided);
+        }
+        Err(UnifyError)
+    }
+
+    /// 规范值 / 规范类型头：两个这样的值形态不同即确定不等（不是"判不出来"）。
+    fn is_canonical_head(v: &Val) -> bool {
+        matches!(
+            v,
+            Val::Sum(..)
+                | Val::SumCase { .. }
+                | Val::LiteralType
+                | Val::LiteralIntro(_)
+                | Val::U(_)
+                | Val::Pi(..)
+                | Val::Lam(..)
+        )
+    }
+}
+
+#[cfg(test)]
+mod deep_rename_tests {
+    use super::*;
+
+    /// README §7.6 回归钉：rename 的深链收集器（SumCase 链）在默认测试栈
+    /// （约 2 MB）下迭代消化——旧递归版 1 万层会爆栈（收集器消化后 1 万层
+    /// 通行）。两处测试基建之坑（非被测代码）：①输入链的 Rc 级联释放
+    /// 是深递归——每层句柄保留在 keep 里（释放只递减不归零），末尾
+    /// forget 泄漏；②产物 Tm 树逐层剥开（循环，每层 Box<Tm> 浅释放）。
+    #[test]
+    fn deep_rename_collector_under_default_stack() {
+        const N: usize = 10_000;
+        fn nat_sum() -> Val {
+            Val::Sum(
+                super::super::vspan(super::super::empty_span(SmolStr::new("Nat"))),
+                std::rc::Rc::new(vec![]),
+                std::rc::Rc::new(vec![
+                    super::super::empty_span(SmolStr::new("zero")),
+                    super::super::empty_span(SmolStr::new("succ")),
+                ]),
+            )
+        }
+        let nat = std::rc::Rc::new(nat_sum());
+        let mut keep: Vec<std::rc::Rc<Val>> = Vec::with_capacity(N);
+        let mut v = Val::SumCase {
+            typ: std::rc::Rc::clone(&nat),
+            case_name: super::super::vspan(super::super::empty_span(SmolStr::new("zero"))),
+            datas: std::rc::Rc::new(vec![]),
+        };
+        for _ in 0..N {
+            let inner = std::rc::Rc::new(v);
+            keep.push(std::rc::Rc::clone(&inner));
+            v = Val::SumCase {
+                typ: std::rc::Rc::clone(&nat),
+                case_name: super::super::vspan(super::super::empty_span(SmolStr::new("succ"))),
+                datas: std::rc::Rc::new(vec![(
+                    super::super::vspan(super::super::empty_span(SmolStr::new("x"))),
+                    inner,
+                    Icit::Expl,
+                )]),
+            };
+        }
+        let mut infer = Infer::new();
+        let decl = Decls::new();
+        let mut pren = PartialRenaming {
+            occ: None,
+            dom: Lvl(0),
+            cod: Lvl(0),
+            ren: std::collections::HashMap::new(),
+        };
+        let mut cur = infer.rename(&decl, &mut pren, v).expect("深链 rename 应成功");
+        let mut depth = 0usize;
+        loop {
+            match cur {
+                Tm::SumCase {
+                    typ,
+                    case_name,
+                    datas,
+                } => {
+                    drop(typ);
+                    if datas.is_empty() {
+                        assert_eq!(case_name.data, "zero", "叶子应是 zero");
+                        break;
+                    }
+                    let mut it = datas.into_iter();
+                    let (_, next, _) = it.next().expect("succ 层应有 data");
+                    depth += 1;
+                    cur = next;
+                }
+                _ => panic!("深链产物应是 SumCase 链"),
+            }
+        }
+        assert_eq!(depth, N, "剥链深度应等于构造层数");
+        std::mem::forget(keep); // 泄漏给进程：避开深链的递归 Drop
+    }
+}

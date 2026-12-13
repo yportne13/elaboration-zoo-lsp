@@ -172,7 +172,6 @@ mod struct_eq;
 mod elaboration;
 mod observe;
 pub(crate) mod parser;
-pub mod prelude;
 mod pattern_match;
 pub(crate) mod pretty;
 mod raw_pretty;
@@ -862,25 +861,12 @@ pub struct Infer {
         (
             Vec<(Span<SmolStr>, Raw, Icit)>,
             Vec<bool>,
-            // 方法表：(名字, 参数, 返回类型, **默认体**)。默认体是特性 #11：
-            // impl 未提供该方法时按 trait 声明序补齐（记录按位置应用）。
-            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
+            Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw)>,
         ),
     >,
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的
     /// 依据——trait 与 enum 共用 Sum 表示，不进 Val/Tm）。
     pub(crate) trait_out_param: FxHashMap<String, Vec<bool>>,
-    /// trait 名 → 它的 supertrait 名（特性 #13）：用于**传递合并**方法表与
-    /// **继承环检测**（`trait A: B`、`trait B: A` 必须报错而不是无限递归）。
-    pub(crate) trait_supertraits: FxHashMap<String, Vec<String>>,
-    /// inherent impl 块序号：同名 `$inherent$<T>` 需要唯一后缀（一个类型可有多个块）。
-    pub(crate) inherent_seq: usize,
-    /// 预检查项表（缺口特性 #5 的 Phase A 载体）：`Raw::Quoted(idx)` 指进来。
-    /// 条目 = (项, 类型值)，两都在 intern 时的上下文层级下。只增不减。
-    pub(crate) quoted: std::cell::RefCell<Vec<(Tm, Val)>>,
-    /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
-    /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
-    pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
@@ -965,10 +951,6 @@ impl Infer {
             meta_expanding: RefCell::new(Vec::new()),
             trait_solver: Synth::new(),
             trait_definition: FxHashMap::default(),
-            trait_supertraits: FxHashMap::default(),
-            trait_assoc: FxHashMap::default(),
-            quoted: std::cell::RefCell::new(Vec::new()),
-            inherent_seq: 0,
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
             lsp_collect: false,

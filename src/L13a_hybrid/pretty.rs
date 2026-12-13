@@ -6,7 +6,7 @@
 use smol_str::SmolStr;
 use crate::list::List;
 
-use super::{ast::Icit, Tm};
+use super::{parser::syntax::Icit, Tm};
 
 /// 显示层递归深度上限（README §7.6b 的"定深拒绝"路线）。
 ///

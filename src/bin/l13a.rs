@@ -75,41 +75,46 @@ struct L13aResult {
 fn run_l13a(src: &str, with_prelude: bool) -> L13aResult {
     let rep = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if with_prelude {
-            // 带 prelude：按 L13 权威顺序装载后再精化（目标要求）。
-            L13a_hybrid::check_with_prelude(src, 0, true)
+            // 带 prelude：装载 **真实 core prelude**（15 个文件）后再精化用户源。
+            L13a_hybrid::prelude::run_with_core_prelude(src, 0)
         } else {
-            L13a_hybrid::check(src, 0)
+            L13a_hybrid::run(src, 0)
         }
     }));
+    // 新 L13a 已无 bridge：`bridge_summary` 固定为 no-bridge，decls 计数不再分开统计。
     match rep {
-        Ok(rep) => L13aResult {
-            verdict: match &rep.error {
-                Some(e) => Verdict::Err(short(&e.0)),
-                None => Verdict::Ok,
-            },
-            full_error: rep.error.as_ref().map(|e| e.0.clone()),
-            output: rep.output,
-            parse_errors: rep.parse_errors.len(),
-            parse_error_samples: rep.parse_error_samples,
-            bridge_summary: rep.bridge.summary(),
-            decls_parsed: rep.decls_parsed,
-            decls_bridged: rep.decls_bridged,
+        Ok(Ok(output)) => L13aResult {
+            verdict: Verdict::Ok,
+            full_error: None,
+            output,
+            parse_errors: 0,
+            parse_error_samples: Vec::new(),
+            bridge_summary: "no-bridge".to_owned(),
+            decls_parsed: 0,
+            decls_bridged: 0,
+        },
+        Ok(Err(e)) => L13aResult {
+            verdict: Verdict::Err(short(&e.0)),
+            full_error: Some(e.0.clone()),
+            output: String::new(),
+            parse_errors: 0,
+            parse_error_samples: Vec::new(),
+            bridge_summary: "no-bridge".to_owned(),
+            decls_parsed: 0,
+            decls_bridged: 0,
         },
         Err(p) => L13aResult {
             verdict: Verdict::Err(format!("panic: {}", panic_msg(p))),
             full_error: None,
             output: String::new(),
             parse_errors: 0,
-            parse_error_samples: vec![],
+            parse_error_samples: Vec::new(),
             bridge_summary: "n/a (panic)".to_owned(),
             decls_parsed: 0,
             decls_bridged: 0,
         },
     }
 }
-
-// ── L13 参考引擎（带 prelude；与 `typort check` 同一条参考管线）────────────
-
 fn run_ref(src: &str, budget_ms: Option<u64>) -> Verdict {
     // `run_with_prelude` 在词法失败时 `.unwrap()` 会 panic；先探一次 lex。
     let pre = L13_namespace::preprocess(src);

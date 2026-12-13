@@ -1,4 +1,4 @@
-//! L13a prelude 钩子 / 语义回归钉（2026-12-09）。
+//! L13b prelude 钩子 / 语义回归钉（2026-12-09）。
 //!
 //! 本轮修掉的三类「装载器没复刻 L13」缺陷（详见 docs/wip/l13a-msd-team/FINAL.md §9.3）：
 //!  1. `nat_to_dec` / `width_range` / `nat_is_ground` 从未注册（L13 有
@@ -8,10 +8,10 @@
 //!  3. `str_eq` 返回 String 字面量且注册类型是 String，prelude 却 `match` 它当
 //!     Boolean；以及无注解 `let` 绑 match 直接 `infer_expr` 失败。
 
-use elaboration_zoo_lsp::L13a_hybrid;
+use elaboration_zoo_lsp::L13b_hybrid;
 
 fn core(src: &str) -> Option<String> {
-    L13a_hybrid::check_with_prelude(src, 0, false)
+    L13b_hybrid::check_with_prelude(src, 0, false)
         .error
         .map(|e| e.0)
 }
@@ -51,7 +51,7 @@ fn nat_to_dec_is_registered() {
 #[ignore = "loads the full HDL prelude (~7s)"] 
 fn hdl_when_context_usable() {
     let src = "def w: Option[Expr] = wrapLevels whenStackEmpty None\n";
-    let e = L13a_hybrid::check_with_prelude(src, 0, true)
+    let e = L13b_hybrid::check_with_prelude(src, 0, true)
         .error
         .map(|e| e.0);
     assert!(e.is_none(), "WhenStack/wrapLevels: {:?}", e);
@@ -63,8 +63,8 @@ fn hdl_when_context_usable() {
 /// 这是装载完备度的总门禁，与 L13 参考版对齐。
 #[test]
 fn full_prelude_loads_without_failed_decls() {
-    let mut infer = L13a_hybrid::Infer::new();
-    let (_cxt, diags) = L13a_hybrid::prelude_cxt_diag(&mut infer, true).expect("prelude load");
+    let mut infer = L13b_hybrid::Infer::new();
+    let (_cxt, diags) = L13b_hybrid::prelude_cxt_diag(&mut infer, true).expect("prelude load");
     let fails: Vec<String> = diags
         .iter()
         .filter(|d| d.error.is_some())
@@ -88,7 +88,7 @@ fn full_prelude_loads_without_failed_decls() {
 #[ignore = "loads the full HDL prelude (~7s)"]
 fn verilog_compat_default_label_resolves() {
     let src = "def dflt: CaseDefault = default\n";
-    let e = L13a_hybrid::check_with_prelude(src, 0, true)
+    let e = L13b_hybrid::check_with_prelude(src, 0, true)
         .error
         .map(|e| e.0);
     assert!(e.is_none(), "CaseDefault label: {:?}", e);
@@ -179,7 +179,7 @@ fn tuple_pattern_refines_parameters() {
 #[ignore = "loads the full HDL prelude (~7s)"]
 fn theorem_proving_example_checks() {
     let src = std::fs::read_to_string("examples/theorem_proving.typort").expect("read example");
-    let e = L13a_hybrid::check_with_prelude(&src, 0, true)
+    let e = L13b_hybrid::check_with_prelude(&src, 0, true)
         .error
         .map(|e| e.0);
     assert!(e.is_none(), "theorem_proving: {:?}", e);

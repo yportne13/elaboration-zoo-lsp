@@ -1,6 +1,6 @@
 use smol_str::SmolStr;
 use lex::{TokenKind, TokenNode};
-use syntax::{ClassItem, Decl, Either, Icit, Pattern, Raw};
+use syntax::{Decl, Either, Icit, Pattern, Raw};
 
 use std::rc::Rc;
 use rustc_hash::FxHashMap as HashMap;
@@ -9,12 +9,10 @@ use serde::{Serialize, Deserialize};
 use crate::parser_lib_resilient::*;
 
 use macros::*;
-pub use macros::MacroRule;
 
 mod lex;
 pub mod syntax;
 mod macros;
-mod ops;
 
 use TokenKind::*;
 
@@ -428,82 +426,6 @@ pub fn parser_with_span(input: &str, id: u32) -> Result<Vec<Decl>, ParseError> {
     }
 }
 
-
-
-/// 带**外部宏表**的解析入口（跨文件装载用）：返回 (声明, 导出宏表)。
-///
-/// 与 [`parser_with_span`] 的唯一区别是宏表进出：`global` 里的规则对本文件可见，
-/// 本文件里 `#[macro_export]` 的宏进入返回的导出表（与 L13 的装载器同口径）。
-/// 这不是"新增语法"，而是 prelude 逐文件装载的必要条件——没有它，前一个文件定义的
-/// 宏对后一个文件不可见，`calc` 之类就永远是 `name not in scope`。
-pub fn parser_with_macros(
-    input: &str,
-    id: u32,
-    global: &HashMap<String, Rc<Vec<MacroRule>>>,
-) -> Result<(Vec<Decl>, HashMap<String, Rc<Vec<MacroRule>>>), ParseError> {
-    let clean: HashMap<String, Rc<Vec<MacroRule>>> = global
-        .iter()
-        .filter(|(k, _)| !k.starts_with("__exported__"))
-        .map(|(k, v)| (k.clone(), Rc::clone(v)))
-        .collect();
-    match lex::lex(Span {
-        data: input,
-        start_offset: 0,
-        end_offset: input.len() as u32,
-        path_id: id,
-    }) {
-        Some((_, ret)) => {
-            let mut err_collect: MacroState = (vec![], Rc::new(clean), vec![]);
-            Rc::make_mut(&mut err_collect.1)
-                .entry("stringify".to_owned())
-                .or_insert_with(|| {
-                    Rc::new(vec![MacroRule {
-                        matcher: MacroMatcher::Metavar {
-                            name: empty_span(SmolStr::new("")),
-                            fragment: MacroFragment::Ident,
-                        },
-                        transcriber: MacroTranscriber::BuiltIn,
-                        def_start_offset: None,
-                        def_end_offset: None,
-                        def_path_id: None,
-                    }])
-                });
-            match p_top.many1_sep(kw(EndLine).many1()).parse(&ret, &mut err_collect) {
-                Ok((rest, opts)) => {
-                    let decls: Vec<Decl> = opts.into_iter().flatten().collect();
-                    if rest.is_empty() {
-                        // 导出表：只有带 `#[macro_export]` 哨兵的条目
-                        let table = err_collect.1;
-                        let exports: HashMap<String, Rc<Vec<MacroRule>>> = table
-                            .iter()
-                            .filter(|(k, _)| {
-                                !k.starts_with("__exported__")
-                                    && table.contains_key(&format!("__exported__{}", k))
-                            })
-                            .map(|(k, v)| (k.clone(), Rc::clone(v)))
-                            .collect();
-                        Ok((decls, exports))
-                    } else {
-                        let t = &rest[0];
-                        Err((
-                            format!(
-                                "parse error: leftover token `{}` @ {},{}",
-                                t.data.0, t.start_offset, t.end_offset
-                            ),
-                            Some(t.to_span()),
-                        ))
-                    }
-                }
-                Err(e) => {
-                    let span = span_of(&e.msg)
-                        .or_else(|| err_collect.0.first().and_then(|c| span_of(&c.msg)));
-                    Err(("parse error".to_owned(), span))
-                }
-            }
-        }
-        None => Err(("parse error".to_owned(), None)),
-    }
-}
 macro_rules! T {
     [def] => { $crate::L12_canonical::parser::TokenKind::DefKeyword };
     [let] => { $crate::L12_canonical::parser::TokenKind::LetKeyword };
@@ -669,12 +591,9 @@ where
 {
     (
         kw(LCurly),
-        // **任意多** EndLine：连续换行被 lexer 合并成**一个** EndLine token，
-        // 而「注释行隔开」的换行是两个 token。只容许一个会让「体首/体尾有注释」
-        // 的声明解析失败（真实 prelude 里到处都是这种写法）。
-        kw(EndLine).many0(),
+        kw(EndLine).option(),
         p,
-        kw(EndLine).many0(),
+        kw(EndLine).option(),
         kw(RCurly),
     )
         .map(|c| c.2)
@@ -689,10 +608,6 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         .or(kw(ThisKeyword).map(|s| Raw::Var(s.map(|_| SmolStr::new("this")))))
         .or(kw(Hole).map(|_| Raw::Hole))
         .or(smolstr(Str).map(|x| Raw::LiteralIntro(x.map(|s| unescape(&s)))))
-        // 数字字面量（缺口特性 #2）：就地脱糖成 Nat.zero / Nat.succ 链
-        .or(ops::p_num_atom)
-        // Verilog 聚合原子 {a, b}（缺口特性 #8）：非逗号列表时干净失败
-        .or(ops::p_concat_atom)
         .or(paren(p_raw))
         .parse(input, state)
 }
@@ -720,24 +635,9 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             .many0_sep(kw(T![,]))
     ).map(|x| x.ok().unwrap_or_default());
 
-    // **调用语法** `f(a, b)`（L13 表面大量使用，例如 `Eq(Self, U)`）：
-    // 一对括号里的逗号列表 ⇒ 依次应用（`f a b`），与并置应用等价。
-    // 必须排在单原子实参之前，否则 `(a, b)` 会被 p_atom 的括号原子吃掉后失败。
-    let call_args = (
-        kw(LParen),
-        p_raw.many1_sep(kw(Comma)),
-        kw(RParen),
-    )
-        .map(|(_, items, _)| {
-            items
-                .into_iter()
-                .map(|t| (Either::Icit(Icit::Expl), t))
-                .collect::<Vec<_>>()
-        });
-
     let explicit_arg = p_atom.map(|t| vec![(Either::Icit(Icit::Expl), t)]);
 
-    let arg_parser = named_impl_arg.or(call_args).or(explicit_arg);
+    let arg_parser = named_impl_arg.or(explicit_arg);
 
     arg_parser.parse(input, state)
 }
@@ -881,12 +781,7 @@ fn p_pattern<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> 
         .or((
             smolstr(Ident),
             paren(p_pattern.many0_sep(kw(T![,])))
-                .or(square(
-                    (smolstr(Ident), kw(T![=]), p_pattern)
-                        .map(|(n, _, p)| Pattern::Named(n, Box::new(p)))
-                        .or(p_pattern.map(|x| x.to_impl()))
-                        .many0_sep(kw(T![,])),
-                ))
+                .or(square(p_pattern.map(|x| x.to_impl()).many0_sep(kw(T![,]))))
                 .many0()
                 .map(|x| x.concat()),
         )
@@ -900,8 +795,8 @@ fn p_match<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         kw(MatchKeyword),
         p_raw,
         brace(
-            (kw(CaseKeyword), p_pattern, kw(T![=>]), ops::p_def_body)
-                .map(|(_, pattern, _, body)| (pattern, body))
+            (kw(CaseKeyword), p_pattern, kw(T![=>]), kw(EndLine).option(), p_raw)
+                .map(|(_, pattern, _, _, body)| (pattern, body))
                 // 臂间允许连续空行：注释行经 preprocess 剥成空白后仍产生
                 // EndLine，单 EndLine 分隔会把「臂间注释」打成语法错误
                 .many0_sep(kw(EndLine).many1()),
@@ -1013,8 +908,7 @@ fn p_raw_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
     p_lam
         .or(p_let)
         .or(p_pi)
-        // 表达式层（缺口特性 #1）：运算符在 fun_or_spine 之上按绑定力解析
-        .or(ops::p_expr)
+        .or(fun_or_spine)
         .or(p_match)
         .or(p_new)
         .parse(input, state)
@@ -1029,73 +923,20 @@ fn p_raw_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
 fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     (
         kw(DefKeyword),
-        // 方法/定义名允许运算符（`def +(v: A): A`）：运算符表达式的脱糖就是
-        // 方法调用 `Obj(lhs, op)`，没有这个就声明不出被分发的那个方法。
-        smolstr(Ident).or(smolstr(Op)),
+        smolstr(Ident),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
         (kw(T![:]), p_raw).map(|(_, x)| x).option(),
-        // where 子句（缺口特性 #7）：解析期脱糖成尾部隐式参数，见 ops::p_where_clause
-        ops::p_where_clause.option(),
         kw(T![=]),
-        // 体：`{ stmt… last }` 语句块（缺口特性 #3）或普通表达式
-        ops::p_def_body,
+        kw(EndLine).option(),
+        p_raw,
     )
-        .map(|(_, name, params, ret, where_clause, _, body)| {
-            let mut params = params;
-            if let Some(items) = where_clause {
-                for (type_name, bounds) in items {
-                    for bound in bounds {
-                        // 约束项写成 trait 记录类型： Trait Type arg1 arg2 …
-                        let trait_name = match &bound {
-                            Raw::Var(n) => n.data.clone(),
-                            Raw::App(head, _, _) => match head.as_ref() {
-                                Raw::Var(n) => n.data.clone(),
-                                _ => SmolStr::new(""),
-                            },
-                            _ => SmolStr::new(""),
-                        };
-                        let inst_name = SmolStr::new(format!(
-                            "_{}_{}",
-                            trait_name.to_lowercase(),
-                            type_name.data
-                        ));
-                        let mut app = Raw::App(
-                            Box::new(Raw::Var(type_name.clone().map(|_| trait_name.clone()))),
-                            Box::new(Raw::Var(type_name.clone())),
-                            Either::Icit(Icit::Impl),
-                        );
-                        // bound 自己的显式实参按应用序追加成隐式实参
-                        let mut args: Vec<&Raw> = Vec::new();
-                        let mut cur = &bound;
-                        while let Raw::App(head, arg, _) = cur {
-                            args.push(arg.as_ref());
-                            cur = head.as_ref();
-                        }
-                        for arg in args.into_iter().rev() {
-                            app = Raw::App(
-                                Box::new(app),
-                                Box::new(arg.clone()),
-                                Either::Icit(Icit::Impl),
-                            );
-                        }
-                        let name_span = crate::parser_lib::Span {
-                            data: inst_name,
-                            start_offset: type_name.start_offset,
-                            end_offset: type_name.end_offset,
-                            path_id: type_name.path_id,
-                        };
-                        params.push((name_span, app, Icit::Impl));
-                    }
-                }
-            }
-            Decl::Def {
-                name,
-                params,
-                ret_type: ret.unwrap_or(Raw::Hole),
-                body,
-            }
+        .map(|(_, name, params, ret, _, _, body)| Decl::Def {
+            name,
+            params,
+            ret_type: ret.unwrap_or(Raw::Hole),
+            body,
         })
         .parse(input, state)
 }
@@ -1113,9 +954,7 @@ fn p_enum<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
-        brace((
-            // 前导空行（注释剥离后产生）容忍
-            kw(EndLine).many0(),
+        brace(
             (
                 smolstr(Ident),
                 p_pi_binder
@@ -1126,11 +965,8 @@ fn p_enum<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 // case 间允许连续空行：注释行经 preprocess 剥成空白后仍产生
                 // EndLine，单 EndLine 分隔会把「case 间注释」打成语法错误
                 // （同 match 臂；L08 p_enum 同款，回合对齐）
-                // **零构造子**合法（`enum Void {}` 是不可居留类型，真实 prelude 就有）
-                .many1_sep(kw(EndLine).many1())
-                .option(),
-        )
-            .map(|(_, v)| v.unwrap_or_default())),
+                .many1_sep(kw(EndLine).many1()),
+        ),
     )
         .map(|(_, name, params, fields)| Decl::Enum {
             name,
@@ -1150,17 +986,14 @@ fn p_struct<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> I
         kw(StructKeyword),
         smolstr(Ident),
         p_pi_impl_binder.option().map(|x| x.unwrap_or_default()),
-        brace((
-            // 前导空行（注释剥离后产生的 EndLine）也要容忍
-            kw(EndLine).many0(),
+        brace(
             (smolstr(Ident), kw(T![:]), p_raw)
                 .map(|(name, _, ty)| (name, ty))
                 // 字段按行分隔、无逗号；连续空行也容忍（注释行经 preprocess
                 // 剥成空白后仍产生 EndLine，单 EndLine 分隔会把「字段间注释」
                 // 打成语法错误）。
                 .many0_sep(kw(EndLine).many1()),
-        )
-            .map(|(_, v)| v)),
+        ),
     )
         .map(|(_, name, params, fields)| Decl::Enum {
             name: name.clone(),
@@ -1185,173 +1018,33 @@ fn p_pi_impl_binder_option<'a: 'b, 'b>(
         .parse(input, state)
 }
 
-/// impl 体里的一项：方法定义、关联类型赋值（特性 #12 `type Elem = X`）
-/// 或静态方法（特性 #14 `static def …`）。
-enum ImplItem {
-    Method(Decl),
-    Assoc(Span<SmolStr>, Option<Raw>),
-    Static(Decl),
-}
-
-/// trait 体里的一项：方法（签名 + 可选默认体，特性 #11）或关联类型声明（特性 #12）。
-enum TraitItem {
-    Method(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>),
-    Assoc(Span<SmolStr>, Option<Raw>),
-}
-
 /// trait 声明：`trait Name[params] { def m(x: A): B  ... }`（方法只有签名）。
 fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
-    // 方法签名 + 可选默认体（`def m(x: A): B = body`；特性 #11）
     let p_def_declare = (
         kw(DefKeyword),
-        // 方法名允许运算符（prelude 的 `trait Add { def +(that: T): O }` 依赖这条）
-        smolstr(Ident).or(smolstr(Op)),
+        smolstr(Ident),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
         (kw(T![:]), p_raw).map(|(_, x)| x),
-        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
     )
-        .map(|(_, name, params, ret, body)| TraitItem::Method(name, params, ret, body));
-    // 关联类型声明（特性 #12）：`type Elem` / `type Elem = 默认`。
-    // L12 没有 type 关键字（它是 Ident 文本），按文本识别。
-    let p_assoc_declare = (
-        smolstr(Ident),
-        smolstr(Ident),
-        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
-    )
-        .map(|(kw, name, default)| {
-            let _ = kw;
-            TraitItem::Assoc(name, default)
-        });
-    let p_item = p_def_declare.or(p_assoc_declare);
+        .map(|(_, name, params, ret)| (name, params, ret));
     (
         kw(TraitKeyword),
         smolstr(Ident),
-        // supertrait（特性 #13）：`trait Sub: Base + Other [params] { … }`
-        (kw(T![:]), smolstr(Ident).many0_sep(ops::op_kw("+")))
-            .option()
-            .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
         p_pi_impl_binder_option,
-        brace((
-        kw(EndLine).many0(),
-        p_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+        brace(p_def_declare.many0_sep(kw(EndLine))),
     )
-        .map(|(_, v)| v)),
-    )
-        .map(|(_, name, supertraits, mut params, items)| {
-            let mut methods = Vec::new();
-            let mut assoc_defaults = Vec::new();
-            for item in items {
-                match item {
-                    TraitItem::Method(n, p, r, b) => methods.push((n, p, r, b)),
-                    TraitItem::Assoc(span, default) => {
-                        // 脱糖成尾部隐式参数 [Elem : outParam (Type 0)]（特性 #12）
-                        let out_param = Raw::App(
-                            Box::new(Raw::Var(span.clone().map(|_| SmolStr::new("outParam")))),
-                            Box::new(Raw::U(0)),
-                            Either::Icit(Icit::Expl),
-                        );
-                        params.push((span.clone(), out_param, Icit::Impl));
-                        assoc_defaults.push((span.data.clone(), default));
-                    }
-                }
-            }
-            Decl::TraitDecl {
-                name,
-                supertraits,
-                assoc_defaults,
-                params,
-                methods,
-            }
+        .map(|(_, name, params, methods)| Decl::TraitDecl {
+            name,
+            params,
+            methods,
         })
         .parse(input, state)
 }
 
 /// impl 声明：`impl Trait for T { ... }`（need_create=false）或
 /// inherent `impl T { ... }`（need_create=true，先补建同名合成 trait）。
-/// class 体里的一项（缺口特性 #5）。
-fn p_class_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, ClassItem> {
-    // 字段：`let x [: T] = v`
-    let field = (
-        kw(LetKeyword),
-        smolstr(Ident),
-        (kw(T![:]), p_raw).map(|(_, x)| x).option(),
-        kw(T![=]),
-        p_raw,
-    )
-        .map(|(_, name, ty, _, value)| ClassItem::Field(name, ty, value));
-    // 类体语句（缺口特性 #5c）：表达式，或 `lhs := rhs` 驱动语句（结果丢弃）
-    let stmt = (ops::p_expr, (kw(AssignEq), ops::p_expr).map(|(_, x)| x).option())
-        .map(|(lhs, rhs)| match rhs {
-            None => ClassItem::Stmt(lhs),
-            Some(rhs) => {
-                let op_span = empty_span(SmolStr::new(":="));
-                ClassItem::Stmt(Raw::App(
-                    Box::new(Raw::Obj(Box::new(lhs), op_span)),
-                    Box::new(rhs),
-                    Either::Icit(Icit::Expl),
-                ))
-            }
-        });
-    // `static def …`（不挂 this）或普通方法
-    let stat = (smolstr(Ident), p_def).map(|(kw, d)| {
-        let _ = kw;
-        ClassItem::Method(d, true)
-    });
-    let method = p_def.map(|d| ClassItem::Method(d, false));
-    field.or(method).or(stat).or(stmt).parse(input, state)
-}
-
-/// `class Name[params] { 字段/方法 … }`（缺口特性 #5；不带 trait 头）。
-fn p_class<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
-    (
-        kw(ClassKeyword),
-        smolstr(Ident),
-        p_pi_impl_binder_option,
-        // 头部 `impl Trait[T], Trait2`（缺口特性 #5b）
-        (kw(ImplKeyword),
-            (smolstr(Ident), square(p_raw.many0_sep(kw(T![,]))).option().map(|x| x.unwrap_or_default()))
-                .many0_sep(kw(T![,])))
-            .option()
-            .map(|x| x.map(|(_, v)| v).unwrap_or_default()),
-        // 项之间允许连续空行（注释行被剥离后仍产生 EndLine）
-        brace((
-        kw(EndLine).many0(),
-        p_class_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
-    )
-        .map(|(_, v)| v)),
-    )
-        .map(|(_, name, params, traits, items)| Decl::Class {
-            name,
-            params,
-            traits,
-            items,
-        })
-        .parse(input, state)
-}
-fn p_impl_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, ImplItem> {
-    // `type Elem = X`：L12 没有 type 关键字（Ident 文本），按文本识别
-    let assoc = (
-        smolstr(Ident),
-        smolstr(Ident),
-        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
-    )
-        .map(|(kw, name, value)| {
-            let _ = kw;
-            ImplItem::Assoc(name, value)
-        });
-    // `static def …`（特性 #14）：L12 没有 static 关键字（Ident 文本），按文本识别
-    let stat = (
-        smolstr(Ident),
-        p_def,
-    )
-        .map(|(kw, d)| {
-            let _ = kw;
-            ImplItem::Static(d)
-        });
-    p_def.map(ImplItem::Method).or(assoc).or(stat).parse(input, state)
-}
 fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     let for_form = (
         kw(ImplKeyword),
@@ -1362,56 +1055,23 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
             .map(|x| x.and_then(|r| r.ok()).unwrap_or_default()),
         kw(ForKeyword),
         p_raw,
-        brace((
-        kw(EndLine).many0(),
-        p_impl_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+        brace(p_def.many0_sep(kw(EndLine))),
     )
-        .map(|(_, v)| v)),
-    )
-        .map(|(_, params, trait_name, trait_params, _, name, items)| {
-            let mut methods = Vec::new();
-            let mut assoc = Vec::new();
-            let mut statics = Vec::new();
-            for item in items {
-                match item {
-                    ImplItem::Method(d) => methods.push(d),
-                    ImplItem::Assoc(n, v) => assoc.push((n, v)),
-                    ImplItem::Static(d) => statics.push(d),
-                }
-            }
-            Decl::ImplDecl {
-                name,
-                params,
-                trait_name,
-                trait_params,
-                methods,
-                assoc,
-                statics,
-                from_class: false,
-                need_create: false,
-            }
+        .map(|(_, params, trait_name, trait_params, _, name, methods)| Decl::ImplDecl {
+            name,
+            params,
+            trait_name,
+            trait_params,
+            methods,
+            need_create: false,
         });
     let inherent = (
         kw(ImplKeyword),
         p_pi_impl_binder_option,
         p_raw,
-        brace((
-        kw(EndLine).many0(),
-        p_impl_item.many0_sep((kw(Semi).or(kw(EndLine)).many1())),
+        brace(p_def.many0_sep(kw(EndLine))),
     )
-        .map(|(_, v)| v)),
-    )
-        .map(|(kw, params, name, items)| {
-            let mut methods = Vec::new();
-            let mut assoc = Vec::new();
-            let mut statics = Vec::new();
-            for item in items {
-                match item {
-                    ImplItem::Method(d) => methods.push(d),
-                    ImplItem::Assoc(n, v) => assoc.push((n, v)),
-                    ImplItem::Static(d) => statics.push(d),
-                }
-            }
+        .map(|(kw, params, name, methods)| {
             let synth = match &name {
                 Raw::Var(n) => format!("$inherent${}", n.data),
                 _ => "$inherent".to_string(),
@@ -1425,9 +1085,6 @@ fn p_impl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 params,
                 trait_name: kw.map(|_| SmolStr::new(&synth)),
                 methods,
-                assoc,
-                statics,
-                from_class: false,
                 need_create: true,
             }
         });
@@ -1567,8 +1224,6 @@ fn p_macro_matcher_single<'a: 'b, 'b>(
         .or(smolstr(Semi).map(|span| MacroMatcher::Token(Semi, span)))
         .or(smolstr(Comma).map(|span| MacroMatcher::Token(Comma, span)))
         .or(smolstr(CaseKeyword).map(|span| MacroMatcher::Token(CaseKeyword, span)))
-        // `by`（calc 链的步骤分隔符）也必须是可匹配的字面 token
-        .or(smolstr(ByKeyword).map(|span| MacroMatcher::Token(ByKeyword, span)))
         .or(smolstr(MatchKeyword).map(|span| MacroMatcher::Token(MatchKeyword, span)));
     
     metavar_parser
@@ -1740,7 +1395,7 @@ fn p_macro_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
                 def_end_offset: None,
                 def_path_id: None,
             })
-            .many1_sep((kw(T![;]), kw(EndLine).many0()))  // 规则用 ; 分隔（后随空行/注释行也容忍）
+            .many1_sep((kw(T![;]), kw(EndLine).option()))  // 规则用 ; 分隔
         ),
     ))
     .parse(input, state) {
@@ -1874,91 +1529,16 @@ fn p_top<'a: 'b, 'b>(
         .parse(input, state)
 }
 
-/// 声明级属性 `#[derive(A, B)]`（缺口特性 #10）。
-///
-/// 语法：`#` `[` Ident(`derive`) `(` Ident ( `,` Ident )* `)` `]`，后接一条声明。
-/// L12 的 lexer 里 `#` 是 `Op("#")`、`[`/`]` 是独立 token，`derive` 是 Ident 文本。
-fn p_derive_attr<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Vec<Span<SmolStr>>> {
-    let Some(t) = input.first() else {
-        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    };
-    if t.data.1 != Op || t.data.0 != "#" {
-        return Err(IError { msg: t.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    }
-    let rest = &input[1..];
-    let Some(b) = rest.first() else {
-        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    };
-    if b.data.1 != LSquare {
-        return Err(IError { msg: b.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    }
-    let rest = &rest[1..];
-    let Some(name) = rest.first() else {
-        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    };
-    if name.data.1 != Ident || name.data.0 != "derive" {
-        return Err(IError { msg: name.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    }
-    let rest = &rest[1..];
-    let Some(p) = rest.first() else {
-        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    };
-    if p.data.1 != LParen {
-        return Err(IError { msg: p.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    }
-    let mut input = &rest[1..];
-    let mut traits: Vec<Span<SmolStr>> = Vec::new();
-    loop {
-        let Some(t) = input.first() else {
-            return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-        };
-        if t.data.1 == RParen {
-            input = &input[1..];
-            break;
-        }
-        if t.data.1 != Ident {
-            return Err(IError { msg: t.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-        }
-        traits.push(t.clone().map(|(x, _)| SmolStr::new(x)));
-        input = &input[1..];
-        match input.first().map(|t| t.data.1) {
-            Some(Comma) => input = &input[1..],
-            Some(RParen) => continue,
-            _ => return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) }),
-        }
-    }
-    let Some(rs) = input.first() else {
-        return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    };
-    if rs.data.1 != RSquare {
-        return Err(IError { msg: rs.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
-    }
-    Ok((&input[1..], traits))
-}
 fn p_decl_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     // 错误原样透传：外层按契约折叠为整体 `parse error`（Custom 文案不外泄）。
     // `or_far`（而非 `or`）保留最远失败分支的错误位置——否则 `p_enum` 在
     // `def` 首 token 的期望错误会覆盖 `p_def` 在真正失败 token（如 `)`）处
     // 的错误（review R6）。
-    // 属性前缀（缺口特性 #10）：`#[derive(...)] <decl>`
-    if let Ok((rest, traits)) = p_derive_attr(input, state) {
-        // 属性自成一行：吃掉它与声明之间的换行再递归解析被标注的声明
-        let mut rest = rest;
-        while rest.first().map(|t| t.data.1) == Some(EndLine) {
-            rest = &rest[1..];
-        }
-        let (rest, inner) = p_decl_plain(rest, state)?;
-        return Ok((rest, Decl::Derive {
-            traits,
-            decl: Box::new(inner),
-        }));
-    }
     p_def
         .or_far(p_print)
         .or_far(p_enum)
         .or_far(p_struct)
         .or_far(p_trait_def)
-        .or_far(p_class)
         .or_far(p_impl)
         .parse(input, state)
 }
@@ -1997,9 +1577,6 @@ fn test_leftover_located() {
 #[test]
 fn test_whole_file_fail() {
     // 坏 decl 折叠为整体 `parse error`（契约被 blackbox 钉死）。
-    //
-    // 输入不能再用 `enum Void {\n}`：**零构造子枚举是合法语法**（真实 prelude 的
-    // `enum Void {}` 就是不可居留类型）。这里换成真正非法的输入——缺右花括号。
-    let input = "enum Void {\n    zero\n";
+    let input = "enum Void {\n}\n";
     assert_eq!(parser(input, 0).unwrap_err(), "parse error");
 }

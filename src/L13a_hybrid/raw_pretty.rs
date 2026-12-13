@@ -5,7 +5,7 @@
 //! 无注解（`ret_type == Hole`）仍走值渲染（那里没有源码可打）。
 
 use smol_str::SmolStr;
-use super::ast::{Decl, Either, Icit, Pattern, Raw};
+use super::parser::syntax::{Decl, Either, Icit, Pattern, Raw};
 
 const ATP: u8 = 3; // atom
 const APPP: u8 = 2; // app
@@ -14,6 +14,8 @@ const LETP: u8 = 0; // let / lam
 
 fn go(prec: u8, t: &Raw, out: &mut String) {
     match t {
+        // 预检查项没有语法形态（Phase B 生成的 enum 字段类型才会出现）
+        Raw::Quoted(_) => out.push_str("<checked>"),
         Raw::Var(x) => out.push_str(&x.data),
         Raw::Obj(x, f) => {
             let need = prec > ATP;

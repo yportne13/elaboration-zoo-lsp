@@ -68,12 +68,20 @@ pub mod L12_canonical;
 #[allow(non_snake_case)]
 pub mod L13_namespace;
 
-/// L13a 混合层（实验）：L13 的 parser + L12 的编译器，宏感知解析、无 prelude。
+/// L13a：由「当前 L12 实现」整体搬入的编译器（parser + elaborator + core prelude 装载器），
+/// 不再走 bridge；旧的 L13 parser + L12 编译器混成版备份在 `L13b_hybrid`。
 /// feature 门控，默认构建不编译（见 Cargo.toml `l13a`）。
 #[allow(non_snake_case)]
 #[cfg_attr(not(test), allow(dead_code))]
 #[cfg(feature = "l13a")]
 pub mod L13a_hybrid;
+/// L13b：**L13a 的旧备份**（L13 parser + L12 编译器 + bridge 混成）。
+/// 2026-12-13 把「当前 L12 实现」整体搬成 L13a 之后，旧混成版原样留在这里，
+/// feature 门控（`l13b`），默认不编译。
+#[allow(non_snake_case)]
+#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(feature = "l13b")]
+pub mod L13b_hybrid;
 
 /// Whitespace-only document formatter (`textDocument/formatting`).
 pub mod format;

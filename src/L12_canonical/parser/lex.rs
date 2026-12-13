@@ -23,18 +23,6 @@ pub enum TokenKind {
     ThisKeyword,
     /// L11：`macro_rules` 声明关键字。
     MacroKeyword,
-    /// `class` 声明关键字（缺口特性 #5：HDL/SpinalHDL 风格的 class + 字段/方法）。
-    ClassKeyword,
-    /// `by`：`calc` 链的证明步骤分隔关键字（`a = b by p`）。
-    ///
-    /// 它必须是**关键字**而不是 Ident：`calc` 宏的 `$y: raw` 片段靠 p_raw 定界，
-    /// 而 p_raw 是并置应用——若 `by` 是 Ident，`z by rfl` 会被吞成 `z by rfl` 三个实参，
-    /// 匹配器的 `Token(by)` 就永远等不到（真实 prelude 的 calc 会整条失效）。
-    ByKeyword,
-    /// `where` 约束子句关键字（def 形参之后的 `where T: Trait`）。
-    /// 必须是关键字：否则它在表达式位置会被当成应用实参（`R where T: …`
-    /// 里的 `where` 被 `p_spine` 吃成 `App(R, where)`，约束子句就永远读不到）。
-    WhereKeyword,
 
     Hole,
     LParen,
@@ -85,9 +73,6 @@ impl std::fmt::Display for TokenKind {
             TokenKind::ImplKeyword    => write!(f, "`impl`"),
             TokenKind::ForKeyword     => write!(f, "`for`"),
             TokenKind::ThisKeyword    => write!(f, "`this`"),
-            TokenKind::ClassKeyword    => write!(f, "`class`"),
-            TokenKind::ByKeyword       => write!(f, "`by`"),
-            TokenKind::WhereKeyword    => write!(f, "`where`"),
             TokenKind::MacroKeyword   => write!(f, "`macro_rules`"),
             TokenKind::Hole           => write!(f, "`_`"),
             TokenKind::LParen         => write!(f, "`(`"),
@@ -121,7 +106,7 @@ pub type Token<'a> = Span<(&'a str, TokenKind)>;
 
 use TokenKind::*;
 
-const KEYWORD: [(&str, TokenKind); 17] = [
+const KEYWORD: [(&str, TokenKind); 14] = [
     ("def", DefKeyword),
     ("let", LetKeyword),
     ("println", PrintlnKeyword),
@@ -136,9 +121,6 @@ const KEYWORD: [(&str, TokenKind); 17] = [
     ("for", ForKeyword),
     ("this", ThisKeyword),
     ("macro_rules", MacroKeyword),
-    ("where", WhereKeyword),
-    ("class", ClassKeyword),
-    ("by", ByKeyword),
 ];
 
 const OP: [(&str, TokenKind); 16] = [
@@ -200,21 +182,10 @@ fn string(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
     ))
 }
 
-/// 单独的 `_` 是 Hole；但 `_1` / `_l0` 这类**以下划线开头的标识符**不是——
-/// `_` 后面紧跟标识符字符时必须整体按 Ident 读（否则 `struct Tuple2 { _1: A }`
-/// 会切成 `Hole` + `Num`，字段名解析不出来：真实 prelude 就靠这个字段名）。
-fn hole_only(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
-    let (rest, tok) = is('_').map(|x| x.map(|t| (t, Hole))).parse(input)?;
-    match rest.data.chars().next() {
-        Some(c) if c.is_alphanumeric() || c == '_' => None,
-        _ => Some((rest, tok)),
-    }
-}
-
 fn ident(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
     is(';')
         .map(|x| x.map(|t| (t, Semi)))
-        .or(hole_only)
+        .or(is('_').map(|x| x.map(|t| (t, Hole))))
         .or(pmatch(|c: char| c.is_alphabetic() || c == '_')
             .with(pmatch(|c: char| c.is_alphanumeric() || c == '_').option())
             .map(|(head, tail)| {

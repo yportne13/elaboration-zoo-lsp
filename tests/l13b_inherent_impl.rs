@@ -1,6 +1,6 @@
-//! L13a inherent impl 回归钉（2026-12-09）。
+//! L13b inherent impl 回归钉（2026-12-09）。
 //!
-//! 背景：`impl[T] L[T] { ... }` 在 L13a（L12 精化器）里脱糖成合成 trait
+//! 背景：`impl[T] L[T] { ... }` 在 L13b（L12 精化器）里脱糖成合成 trait
 //! `$trait_name$<类型拼写>`。两个历史缺陷（本轮修前半）：
 //!
 //! 1. **实例实参与 trait 参数不对齐**：TraitDecl 的参数向量是 `[Self] ++ impl 参数`，
@@ -13,12 +13,12 @@
 //!
 //! 见 `docs/wip/l13a-msd-team/FINAL.md` §9。
 
-use elaboration_zoo_lsp::L13a_hybrid;
+use elaboration_zoo_lsp::L13b_hybrid;
 
 const PRE: &str = "enum Nat {\n    zero\n    succ(n: Nat)\n}\n\nenum L[T] {\n    lnil\n    lcons(hd: T, tl: L[T])\n}\n";
 
 fn check(src: &str) -> Option<String> {
-    L13a_hybrid::check(src, 0).error.map(|e| e.0)
+    L13b_hybrid::check(src, 0).error.map(|e| e.0)
 }
 
 #[test]
@@ -79,8 +79,8 @@ def use8(l: L[Nat]): L[Nat] = l.rev
 /// 2026-12-09 实测：38 → 35 → 31 → 18 → 0。
 #[test]
 fn core_prelude_loads_without_failed_decls() {
-    let mut infer = L13a_hybrid::Infer::new();
-    let (_cxt, diags) = L13a_hybrid::prelude_cxt_diag(&mut infer, false)
+    let mut infer = L13b_hybrid::Infer::new();
+    let (_cxt, diags) = L13b_hybrid::prelude_cxt_diag(&mut infer, false)
         .expect("core prelude must load structurally");
     let fails: Vec<String> = diags
         .iter()

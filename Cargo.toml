@@ -173,6 +173,13 @@ test = false
 
 # L13a 混合层（L13 parser + L12 编译器）：宏感知解析 + L12 精化循环。
 # 只在 `--features l13a` 下构建；默认构建完全不受影响。
+# L13b: old L13a backup entry
+[[bin]]
+name = "l13b"
+path = "src/bin/l13b.rs"
+required-features = ["l13b"]
+test = false
+
 [[bin]]
 name = "l13a"
 path = "src/bin/l13a.rs"
@@ -233,6 +240,8 @@ l13-twin = []
 # L13a 混合层（L13 parser + L12 编译器）的实验开关：默认不编译；
 # `cargo build --features l13a --bin l13a` 产出判定矩阵用的入口。
 l13a = []
+# L13b = 旧 L13a（bridge 混成）的备份开关。默认不编译。
+l13b = []
 
 # Umbrella for the hard-sealed twin engines (L06–L12).  Twins are **not compiled**
 # unless the matching `lNN-twin` is on; every twin-dependent bin/test declares

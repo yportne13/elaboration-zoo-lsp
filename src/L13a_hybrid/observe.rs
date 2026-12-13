@@ -25,7 +25,7 @@ fn span_from_name(name: &str) -> Span<SmolStr> {
     s
 }
 
-use super::ast::Decl;
+use super::parser::syntax::Decl;
 use super::syntax::Locals;
 use super::surface::{inlay_label, split_issue_lines, HoverEntry, LspSurface};
 use super::*;
@@ -81,7 +81,7 @@ impl Infer {
                         Box::new(Tm::Decl(SmolStr::new(&head)),
                         ),
                         Box::new(self.quote(decl, l, (**scrut).clone())),
-                        super::ast::Icit::Expl,
+                        super::parser::syntax::Icit::Expl,
                     );
                     for (u, i) in pending.iter() {
                         tail = Tm::App(
@@ -96,7 +96,7 @@ impl Infer {
                     for (bname, dom) in binders.iter().rev() {
                         tm = Tm::Pi(
                             span_from_name(bname),
-                            super::ast::Icit::Expl,
+                            super::parser::syntax::Icit::Expl,
                             Rc::new(self.quote(decl, l, dom.clone())),
                             Rc::new(tm),
                         );

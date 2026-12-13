@@ -1,4 +1,4 @@
-//! surface：L13a_hybrid 的 owned 观察快照契约（L07/L08 的平移）。
+//! surface：L12_canonical 的 owned 观察快照契约（L07/L08 的平移）。
 //!
 //! 设计对齐 L06（docs/l06-lsp-port-2026-11-20.md §1.10 / §3）与 L13 的
 //! 「阶段 0 契约」：表里只放 owned 值（Span<()> + String），bump/Rc<Val>
@@ -16,7 +16,7 @@
 use crate::parser_lib::{Span, ToSpan};
 
 use super::empty_span;
-use super::ast::{Decl, Pattern, Raw};
+use super::parser::syntax::{ClassItem, Decl, Pattern, Raw};
 
 /// 一条 hover 条目：(使用处 span, 定义处 span, 渲染串)。与 L06/L13 逐字段同型。
 pub type HoverEntry = (Span<()>, Span<()>, String);
@@ -117,7 +117,7 @@ pub(crate) fn raw_span(t: &Raw) -> Span<()> {
             x.to_span(),
             span_union(raw_span(a), span_union(raw_span(t2), raw_span(u))),
         ),
-        Raw::U(_) | Raw::Hole => empty_span(()),
+        Raw::U(_) | Raw::Hole | Raw::Quoted(_) => empty_span(()),
         // match：scrutinee ∪ 各臂（模式 span ∪ 体 span）
         Raw::Match(scrut, arms) => arms.iter().fold(raw_span(scrut), |acc, (p, body)| {
             span_union(acc, span_union(pattern_span(p), raw_span(body)))
@@ -140,6 +140,9 @@ pub(crate) fn raw_span(t: &Raw) -> Span<()> {
 fn pattern_span(p: &Pattern) -> Span<()> {
     match p {
         Pattern::Any(s, _) => *s,
+        Pattern::Named(n, p) => {
+            span_union(n.to_span(), pattern_span(p))
+        }
         Pattern::Con(n, subs, _) => subs
             .iter()
             .fold(n.to_span(), |acc, sub| span_union(acc, pattern_span(sub))),
@@ -172,10 +175,27 @@ pub(crate) fn failed_decl_names(t: &Decl) -> Vec<String> {
         // 与 decl 表里的限定键口径一致（T.m）。
         Decl::TraitDecl { name, methods, .. } => {
             let mut v = vec![name.data.to_string()];
-            v.extend(methods.iter().map(|(m, _, _, _)| format!("{}.{}", name.data, m.data)));
+            v.extend(
+                methods
+                    .iter()
+                    .map(|(m, _, _, _)| format!("{}.{}", name.data, m.data)),
+            );
             v
         }
         Decl::ImplDecl { .. } => vec![],
+        // 属性包装：被包裹声明的名字集（展开后身份不变）
+        Decl::Derive { decl, .. } => failed_decl_names(decl),
+        // class：本名 + 各方法限定键（Phase B 展开后它们真的会进 decl 表）
+        Decl::Class { name, items, .. } => {
+            let mut v = vec![name.data.to_string()];
+            v.extend(items.iter().filter_map(|it| match it {
+                ClassItem::Method(Decl::Def { name: m, .. }, _) => {
+                    Some(format!("{}.{}", name.data, m.data))
+                }
+                _ => None,
+            }));
+            v
+        }
     }
 }
 

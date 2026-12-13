@@ -39,7 +39,7 @@ use super::{
     cover_at, fmt_path,
     cxt::{Cxt, Decls},
     empty_span,
-    ast::{Icit, Pattern, Raw},
+    parser::syntax::{Icit, Pattern, Raw},
     unification::SpecSolve,
     PatternDetail, PosCover,
 };
@@ -88,6 +88,12 @@ fn pat_span(pat: &Pattern) -> Option<Span<()>> {
             start_offset: name.start_offset,
             end_offset: name.end_offset,
             path_id: name.path_id,
+        }),
+        Pattern::Named(n, _) => Some(Span {
+            data: (),
+            start_offset: n.start_offset,
+            end_offset: n.end_offset,
+            path_id: n.path_id,
         }),
     }
 }
@@ -511,6 +517,8 @@ impl Compiler {
                 Ok(Walk::Matched(PatternDetail::Any(span), cxt))
             }
             Pattern::Con(name, subs, _) => self.walk_con(infer, name, subs, head_ty, head_val, cxt),
+            // 顶层出现名参：只是「这个名字的隐式实参」的外壳，按内层走
+            Pattern::Named(_, p) => self.walk(infer, (*p).clone(), head_ty, head_val, cxt),
         }
     }
 
@@ -622,44 +630,47 @@ impl Compiler {
                         ty = infer.closure_apply(cxt.decl(), &closure, u);
                         continue;
                     }
-                    // 用户子模式按 icit 对齐：隐式绑定器可以缺省（自动通配），
-                    // 显式绑定器必须提供；子模式必须与绑定器顺序一致
-                    let sub = match bicit {
-                        Icit::Impl => {
-                            let matches_impl = sub_queue
-                                .first()
-                                .map(|p| p.get_icit() == Icit::Impl)
-                                .unwrap_or(false);
-                            if matches_impl {
-                                Some(sub_queue.remove(0))
-                            } else {
-                                None
+                    // 用户子模式对齐：**先按名字**（特性 #15 的 `[name = p]`），
+                    // 再按 icit 位置。隐式绑定器可以缺省（自动通配）；显式绑定器
+                    // 必须提供。
+                    let named_idx = sub_queue.iter().position(|p| {
+                        matches!(p, Pattern::Named(n, _) if n.data == bname.data)
+                    });
+                    let sub = if let Some(idx) = named_idx {
+                        Some(sub_queue.remove(idx))
+                    } else {
+                        // 有名字的子模式但都不是这个绑定器的名字 ⇒ 留给后续绑定器
+                        // （乱序写法 `[B=q, A=p]` 在这里靠名字命中，不会错位）
+                        match bicit {
+                            Icit::Impl => {
+                                let matches_impl = sub_queue
+                                    .first()
+                                    .map(|p| {
+                                        !matches!(p, Pattern::Named(..))
+                                            && p.get_icit() == Icit::Impl
+                                    })
+                                    .unwrap_or(false);
+                                if matches_impl {
+                                    Some(sub_queue.remove(0))
+                                } else {
+                                    None
+                                }
                             }
+                            Icit::Expl => match sub_queue.first() {
+                                Some(p) if p.get_icit() == Icit::Expl => {
+                                    Some(sub_queue.remove(0))
+                                }
+                                _ => {
+                                    return Err(Error::new(format!(
+                                        "构造子 {} 缺少字段 {} 的模式",
+                                        name.data, bname.data
+                                    )))
+                                }
+                            },
                         }
-                        Icit::Expl => match sub_queue.first() {
-                            Some(p) if p.get_icit() == Icit::Expl => Some(sub_queue.remove(0)),
-                            _ => {
-                                return Err(Error::new(format!(
-                                    "构造子 {} 缺少字段 {} 的模式",
-                                    name.data, bname.data
-                                )))
-                            }
-                        },
                     };
                     // 绑定器的"值"：一律 fresh rigid（模式变量，可被特化方程解出）
                     let u = Val::vvar(cxt.lvl);
-                    // **已知字段值的定义式绑定**（2026-12-10）：被匹配值已 force 成
-                    // 当前构造子的 `Val::SumCase` 时，字段的实际值 = `head_val.字段名`。
-                    // 简单绑定器（`Any`/`Bind`/隐式缺省）此前只绑一个裸 rigid，于是
-                    // `let (x, y) = (zero, zero); … x …` 里 `x` 不可归约——依赖它的类型/
-                    // 证明卡住（L13 参考版同形程序 Ok）。这里把槽位在 σ 里解成该字段值
-                    // （与 dpm-nbe 的「变量绑定到值」一致；运行时槽仍由 env prepend 供值）。
-                    let projected_slot = match &infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone())) {
-                        Val::SumCase { case_name: c, .. } if c.data == name.data => {
-                            super::project(&infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone())), &bname)
-                        }
-                        _ => None,
-                    };
                     let (detail, new_cxt) = match sub {
                         None => {
                             let lvl = cxt.lvl;
@@ -683,6 +694,20 @@ impl Compiler {
                             self.solvable.push(lvl);
                             (PatternDetail::Any(span), c)
                         }
+                        // 名参外壳（特性 #15）：按内层模式处理（名字已在上面用于对齐）
+                        Some(Pattern::Named(_, inner)) => {
+                            match self.walk(
+                                infer,
+                                (*inner).clone(),
+                                dom.clone(),
+                                u.clone(),
+                                &cxt,
+                            )? {
+                                Walk::Matched(detail, c) => (detail, c),
+                                // 不可达/判不出：原样上抛（不要把它当成本层的绑定）
+                                other => return Ok(other),
+                            }
+                        }
                         Some(Pattern::Con(cn, csubs, _)) => {
                             let field_sum =
                                 infer.force(cxt.decl(), wrap_sub(&self.sub, dom.clone()));
@@ -704,15 +729,13 @@ impl Compiler {
                                     field_sum.clone(),
                                 ));
                                 self.cur_path.push((name.data.to_string(), details.len()));
-                                // **真实分量优先**（2026-12-10）：被匹配值已经 force 成
-                                // 当前构造子的 `Val::SumCase` 时，字段的实际值就是
-                                // `head_val.bname`（卡住投影，`force` 在读点用 `project`
-                                // 归约）。把它当作子模式 walk 的 `head_val`，内层「头部
-                                // 精化」才能把**真实被匹配变量**（如 `a`）解成构造子值。
-                                // 传占位 rigid `u` 只会精化占位符，期望类型里的 `a` 永远
-                                // 不归约（`examples/adder_proof` 的 `vec_adder_correct`
-                                // 基例 `case (nil, nil)` 即此）。`u` 仍用于 ctor_datas
-                                //（重建精化值时必须用槽位变量，否则 `a := cons(a, …)` 成环）。
+                                // **真实分量优先**（2026-12-10，各层同码）：被匹配值已经
+                                // force 成当前构造子的 `Val::SumCase` 时，字段的实际值就是
+                                // `head_val.bname`（卡住投影，force 在读点用 `project` 归约）。
+                                // 把它当作子模式 walk 的 `head_val`，内层「头部精化」才能把
+                                // **真实被匹配变量**（如 `a`）解成构造子值；传占位 rigid `u`
+                                // 只会精化占位符（L13a 的 `adder_proof` 基例实测）。`u` 仍用于
+                                // ctor_datas（重建精化值时必须用槽位变量，否则成环）。
                                 let forced_head =
                                     infer.force(cxt.decl(), wrap_sub(&self.sub, head_val.clone()));
                                 let scrut_is_ctor = matches!(
@@ -725,7 +748,6 @@ impl Compiler {
                                 } else {
                                     None
                                 };
-
                                 let field_head = match projected {
                                     Some(p) => p,
                                     // 投影不出来时退回占位 rigid（旧行为）
@@ -764,17 +786,6 @@ impl Compiler {
                             }
                         }
                     };
-                    // `Any` / 隐式缺省绑定器：把槽位解成已知字段值（Con 子模式由
-                    // 内层 walk 自己完成精化，不能在这里重复解）。
-                    if !matches!(detail, PatternDetail::Con(..)) {
-                        if let Some(v) = &projected_slot {
-                            let lvl = new_cxt.lvl - 1;
-                            if lvl.0 < new_cxt.lvl.0 && !self.sub.has(lvl) {
-                                self.sub =
-                                    Subst::extend(&self.sub, lvl, wrap_sub(&self.sub, v.clone()));
-                            }
-                        }
-                    }
                     cxt = new_cxt;
                     details.push(detail);
                     ctor_datas.push((bname.clone(), Rc::new(u.clone()), bicit));
@@ -889,11 +900,9 @@ impl Compiler {
                 // 构造子名单只在**归一后的类型值**上。`SumCase.typ` 可以是
                 // `VSub(Sum, σ)`（`frcs` 对 SumCase 的 typ 槽按纪律包裹——它的
                 // 索引参数会引用已解层级），此时裸看 `typ` 得不到 Sum，臂永远
-                // 不命中、match 静默卡住：`σ` 精化后的 `abit`/`bbit` 是
-                // `VSub(SumCase false, σ)`，其上 `abit & bbit` 的 ι-归约就死在这里
-                // （`examples/adder_proof` 的 `(false,false,false)` 分支）。
-                // 名单本身 σ-不变（同 `Val::Sum` 的 `cases` 槽），归一只是为
-                // 了穿过包裹看到它。
+                // 不命中、match 静默卡住。名单本身 σ-不变（同 `Val::Sum` 的
+                // `cases` 槽），归一只是穿过包裹看到它，不放宽任何判定。
+                // （与 L13a 同一处回传；L13 arena 孪生按 index 派发，无此形态。）
                 let typ = infer.force(decl, (**typ).clone());
                 let Val::Sum(_, _, ctor_names) = &typ else {
                     return None;
@@ -933,6 +942,7 @@ fn covers(pat: &Pattern, ctor: &str, ctor_names: &[SmolStr]) -> bool {
     }
     match pat {
         Pattern::Any(..) => true,
+        Pattern::Named(_, p) => covers(p, ctor, ctor_names),
         Pattern::Con(name, _, _) => !ctor_names.iter().any(|c| c.as_str() == name.data.as_str()) || name.data == ctor,
     }
 }
@@ -941,6 +951,7 @@ fn covers(pat: &Pattern, ctor: &str, ctor_names: &[SmolStr]) -> bool {
 fn is_catch_all(pat: &Pattern, ctor_names: &[SmolStr]) -> bool {
     match pat {
         Pattern::Any(..) => true,
+        Pattern::Named(_, p) => is_catch_all(p, ctor_names),
         Pattern::Con(name, subs, _) => subs.is_empty() && !ctor_names.iter().any(|c| c.as_str() == name.data.as_str()),
     }
 }
@@ -951,59 +962,6 @@ impl Val {
             // 名单已是内联 `Span<SmolStr>`：直接 clone。
             Val::Sum(_, _, cases) => cases.iter().cloned().collect(),
             _ => vec![],
-        }
-    }
-}
-
-#[cfg(test)]
-mod ctor_identity_through_sigma_tests {
-    use super::*;
-    use crate::L13a_hybrid::{empty_span, vspan, List, Subst};
-
-    fn sp(name: &str) -> Span<SmolStr> {
-        empty_span(SmolStr::new(name))
-    }
-
-    /// 构造子身份必须**穿过 σ 包裹**读：`frcs` 会把 `SumCase.typ` 槽包成
-    /// `VSub(Sum, σ)`（它的索引参数会引用已解层级），于是 `typ` 不再字面上
-    /// 是 `Val::Sum`。若 `eval_aux_arm` 只裸看 `typ.as_ref()`，构造子名单取
-    /// 不到 ⇒ 臂永不命中 ⇒ 本该 ι-归约掉、scrutinee 已是构造子值的 match
-    /// 静默卡住（`examples/adder_proof` 的 `(false,false,false)` 分支：σ 把
-    /// `abit`/`bbit` 解成 `VSub(SumCase false, σ)` 后，`abit & bbit` 就死在
-    /// 这里）。本测试直接钉住这条契约：构造的是**同一形态的值**，不依赖上层
-    /// 能否用源码写出触发形态。
-    #[test]
-    fn eval_aux_reads_ctor_identity_through_wrapped_type() {
-        let infer = Infer::new();
-        let decl = Decls::new();
-        // Boolean = { true, false }
-        let boolean = Val::Sum(
-            vspan(sp("Boolean")),
-            Rc::new(vec![]),
-            Rc::new(vec![sp("true"), sp("false")]),
-        );
-        // 非空 σ：typ 的包裹是经由 frcs 产生的那一种。
-        let sub = Subst::extend(&Rc::new(Subst::default()), Lvl(0), Val::U(0));
-        let wrapped_typ = Val::VSub(Rc::new(boolean), sub);
-        let scrut = Val::SumCase {
-            typ: Rc::new(wrapped_typ),
-            case_name: vspan(sp("false")),
-            datas: Rc::new(vec![]),
-        };
-        // 两个臂体用可区分的项：命中 false 时应取第一臂。
-        let cases: Vec<(PatternDetail, Tm)> = vec![
-            (PatternDetail::Con(sp("false"), vec![]), Tm::Decl(SmolStr::new("hit_false"))),
-            (PatternDetail::Con(sp("true"), vec![]), Tm::Decl(SmolStr::new("hit_true"))),
-        ];
-        let env = List::new();
-        match Compiler::eval_aux(&infer, &decl, &scrut, &env, &cases) {
-            Some((tm, _)) => assert!(
-                matches!(tm, Tm::Decl(n) if n == "hit_false"),
-                "应以构造子身份选中 false 臂，实际选到 {tm:?}"
-            ),
-            None => panic!(
-                "scrutinee 已是构造子值（typ 被 σ 包裹）时 eval_aux 必须能选臂；返回 None 说明构造子名单没穿过 σ 读到"
-            ),
         }
     }
 }

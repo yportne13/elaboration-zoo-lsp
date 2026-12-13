@@ -1,4 +1,4 @@
-#![cfg(feature = "l13a")]
+#![cfg(feature = "l13b")]
 //! 期望类型定向派的回归钉（2026-12-09）。
 //!
 //! 背景：`x.into : T` 这类「out 参数由期望类型决定」的投影，`trait_wrap` 过去只在
@@ -7,10 +7,10 @@
 //! 现在 `check` 把期望类型作为提示传给 `trait_wrap`：合成项断言的 out 位、返回类型
 //! 与方法参数都钉成期望项，实例也按 out 值过滤；无合格实例时退回原路径。
 
-use elaboration_zoo_lsp::L13a_hybrid;
+use elaboration_zoo_lsp::L13b_hybrid;
 
 fn run(src: &str) -> Result<(), String> {
-    match L13a_hybrid::check_with_prelude(src, 0, false).error {
+    match L13b_hybrid::check_with_prelude(src, 0, false).error {
         None => Ok(()),
         Some(e) => Err(e.0),
     }

@@ -1,10 +1,5 @@
 use smol_str::SmolStr;
-
-use super::super::{Rc, Tm, Val};
-
-use crate::{parser_lib::{Span, ToSpan}};
-
-use super::empty_span;
+use crate::parser_lib::Span;
 
 #[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
 pub enum Icit {
@@ -18,60 +13,57 @@ pub enum Either {
     Icit(Icit),
 }
 
-impl Either {
-    pub fn to_icit(&self) -> Icit {
-        match self {
-            Either::Name(_) => Icit::Impl,
-            Either::Icit(icit) => *icit,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pattern {
-    Any(Span<bool>, Either),
-    Con(Span<SmolStr>, Vec<Pattern>, Either),
+    Any(Span<()>, Icit),
+    Con(Span<SmolStr>, Vec<Pattern>, Icit),
+    /// **模式名参**（缺口特性 #15）：`[name = p]`。
+    ///
+    /// 语义 = 「把 p 作为构造子隐式参数 name 的实参」。绑定按**名字**解析，
+    /// 所以 `[B=q, A=p]` 这种乱序写法与 `[A=p, B=q]` 等价；找不到同名
+    /// 隐式参数时判错（不静默按位置绑定）。
+    Named(Span<SmolStr>, Box<Pattern>),
 }
 
 impl Pattern {
     pub fn to_impl(self) -> Self {
         match self {
-            Pattern::Any(span, _) => Pattern::Any(span, Either::Icit(Icit::Impl)),
-            Pattern::Con(name, pats, _) => Pattern::Con(name, pats, Either::Icit(Icit::Impl)),
-        }
-    }
-    pub fn to_name(self, name: Span<SmolStr>) -> Self {
-        match self {
-            Pattern::Any(span, _) => Pattern::Any(span, Either::Name(name)),
-            Pattern::Con(name1, pats, _) => Pattern::Con(name1, pats, Either::Name(name)),
+            Pattern::Any(span, _) => Pattern::Any(span, Icit::Impl),
+            Pattern::Con(name, pats, _) => Pattern::Con(name, pats, Icit::Impl),
+            // 名参本身就是隐式实参，内层也按隐式处理
+            Pattern::Named(n, p) => Pattern::Named(n, Box::new(p.to_impl())),
         }
     }
 
-    pub fn get_icit(&self) -> Either {
+    /// 错误文案用的模式渲染：`Con` 递归成 `name(sub, ...)`，`Any` 成 `_`。
+    ///
+    /// 诊断里**不要**用 `{:?}`——它会泄漏内部表示（`Con("refl" @ 166,170, …)`），
+    /// 对 IDE / 终端用户都不可读。
+    pub fn pretty(&self) -> String {
         match self {
-            Pattern::Any(_, icit) | Pattern::Con(_, _, icit) => icit.clone(),
-        }
-    }
-    pub fn to_span(&self) -> Span<()> {
-        match self {
-            Pattern::Any(s, _) => s.to_span(),
-            Pattern::Con(s, _, _) => s.to_span(),
-        }
-    }
-}
-
-impl std::fmt::Display for Pattern {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Pattern::Any(_, _) => write!(f, "_"),
-            Pattern::Con(name, pats, _) => {
-                if pats.is_empty() {
-                    write!(f, "{}", name.data)
-                } else {
-                    let inner = pats.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
-                    write!(f, "{}({})", name.data, inner)
+            Pattern::Any(..) => "_".to_owned(),
+            Pattern::Named(n, p) => format!("[{}={}]", n.data, p.pretty()),
+            Pattern::Con(name, subs, _) => {
+                let mut s = name.data.to_string();
+                if !subs.is_empty() {
+                    s.push('(');
+                    for (i, sub) in subs.iter().enumerate() {
+                        if i > 0 {
+                            s.push_str(", ");
+                        }
+                        s.push_str(&sub.pretty());
+                    }
+                    s.push(')');
                 }
+                s
             }
+        }
+    }
+
+    pub fn get_icit(&self) -> Icit {
+        match self {
+            Pattern::Any(_, icit) | Pattern::Con(_, _, icit) => *icit,
+            Pattern::Named(..) => Icit::Impl,
         }
     }
 }
@@ -79,224 +71,45 @@ impl std::fmt::Display for Pattern {
 impl Pattern {
     pub fn to_raw(&self) -> Raw {
         match self {
-            Pattern::Any(s, _) => Raw::Hole(s.to_span()),
+            Pattern::Any(_, _) => Raw::Hole,
+            Pattern::Named(_, p) => p.to_raw(),
             Pattern::Con(name, pats, _) => pats.iter()
                 .fold(Raw::Var(name.clone()), |ret, p| Raw::App(
                     Box::new(ret),
                     Box::new(p.to_raw()),
-                    p.get_icit(),
+                    Either::Icit(p.get_icit()),
                 )),
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Raw {
+    /// 预检查项索引（缺口特性 #5 的 Phase A 载体）：**只由 elaborator 构造**，
+    /// parser 从不产生。它指向 `Infer` 上的 `(项, 类型)` 表——用来把「已经检查过、
+    /// 但表示成值而不是语法」的东西回写成 `Raw`（class 的无标注字段靠它拿到字段类型）。
+    /// 用索引而不是内联 `Tm`/`Val` 是为了保留本 enum 的 `PartialEq/Eq/Hash` 派生。
+    Quoted(u32),
     Var(Span<SmolStr>),
-    Obj(Box<Raw>, Option<Span<SmolStr>>),
+    Obj(Box<Raw>, Span<SmolStr>),
     Lam(Span<SmolStr>, Either, Box<Raw>),
     App(Box<Raw>, Box<Raw>, Either),
-    U(u32, Span<()>),
+    U(u32),
     Pi(Span<SmolStr>, Icit, Box<Raw>, Box<Raw>),
     Let(Span<SmolStr>, Box<Raw>, Box<Raw>, Box<Raw>),
-    Hole(Span<()>),
+    Hole,
     LiteralIntro(Span<String>),
-    Nat(Span<u64>),
     Match(Box<Raw>, Vec<(Pattern, Raw)>),
-    Sum(Span<SmolStr>, Vec<(Span<SmolStr>, Icit, Raw)>, Vec<Span<SmolStr>>, u32, bool),
+    Sum(Span<SmolStr>, Vec<(Span<SmolStr>, Icit, Raw)>, Vec<Span<SmolStr>>, u32),
     SumCase {
-        is_trait: bool,
         typ: Box<Raw>,
         case_name: Span<SmolStr>,
         datas: Vec<(Span<SmolStr>, Raw, Icit)>,
     },
-    /// A pre-checked value (internal only, never produced by the parser):
-    /// `class` Phase B reuses the field terms checked in Phase A by wrapping
-    /// them in `Raw::Tm`, so the create/tree bodies are not re-elaborated.
-    /// The second field is the value's checked type (Phase A's `va`), used to
-    /// solve the fresh meta / re-verify the annotation at reuse time.
-    Tm(Rc<Tm>, Rc<Val>),
-}
-
-// `Tm` has no structural equality (it carries `Arc` graphs); the pre-checked
-// wrapper compares by pointer identity, which is enough for the internal-only
-// `Raw::Tm` node (nothing outside the class Phase-B path compares Raw terms).
-impl PartialEq for Raw {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Raw::Var(a), Raw::Var(b)) => a == b,
-            (Raw::Obj(a, b), Raw::Obj(c, d)) => a == c && b == d,
-            (Raw::Lam(a, b, c), Raw::Lam(d, e, f)) => a == d && b == e && c == f,
-            (Raw::App(a, b, c), Raw::App(d, e, f)) => a == d && b == e && c == f,
-            (Raw::U(a, _), Raw::U(b, _)) => a == b,
-            (Raw::Pi(a, b, c, d), Raw::Pi(e, f, g, h)) => a == e && b == f && c == g && d == h,
-            (Raw::Let(a, b, c, d), Raw::Let(e, f, g, h)) => a == e && b == f && c == g && d == h,
-            (Raw::Hole(a), Raw::Hole(b)) => a == b,
-            (Raw::LiteralIntro(a), Raw::LiteralIntro(b)) => a == b,
-            (Raw::Nat(a), Raw::Nat(b)) => a == b,
-            (Raw::Match(a, b), Raw::Match(c, d)) => a == c && b == d,
-            (Raw::Sum(a, b, c, d, e), Raw::Sum(f, g, h, i, j)) => a == f && b == g && c == h && d == i && e == j,
-            (
-                Raw::SumCase { is_trait: a, typ: b, case_name: c, datas: d },
-                Raw::SumCase { is_trait: e, typ: f, case_name: g, datas: h },
-            ) => a == e && b == f && c == g && d == h,
-            (Raw::Tm(a, at), Raw::Tm(b, bt)) => Rc::ptr_eq(a, b) && Rc::ptr_eq(at, bt),
-            _ => false,
-        }
-    }
-}
-impl Eq for Raw {}
-impl std::hash::Hash for Raw {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            Raw::Var(x) => x.hash(state),
-            Raw::Obj(x, y) => { x.hash(state); y.hash(state); }
-            Raw::Lam(x, y, z) => { x.hash(state); y.hash(state); z.hash(state); }
-            Raw::App(x, y, z) => { x.hash(state); y.hash(state); z.hash(state); }
-            Raw::U(x, _) => x.hash(state),
-            Raw::Pi(x, y, z, w) => { x.hash(state); y.hash(state); z.hash(state); w.hash(state); }
-            Raw::Let(x, y, z, w) => { x.hash(state); y.hash(state); z.hash(state); w.hash(state); }
-            Raw::Hole(x) => x.hash(state),
-            Raw::LiteralIntro(x) => x.hash(state),
-            Raw::Nat(x) => x.hash(state),
-            Raw::Match(x, y) => { x.hash(state); y.hash(state); }
-            Raw::Sum(x, y, z, w, v) => { x.hash(state); y.hash(state); z.hash(state); w.hash(state); v.hash(state); }
-            Raw::SumCase { is_trait, typ, case_name, datas } => {
-                is_trait.hash(state); typ.hash(state); case_name.hash(state); datas.hash(state);
-            }
-            Raw::Tm(x, _) => (Rc::as_ptr(x) as *const () as usize).hash(state),
-        }
-    }
-}
-
-impl Raw {
-    pub fn app(lhs: Raw, rhs: Raw) -> Self {
-        Raw::App(Box::new(lhs), Box::new(rhs), Either::Icit(Icit::Expl))
-    }
-    pub fn app_impl(lhs: Raw, rhs: Raw) -> Self {
-        Raw::App(Box::new(lhs), Box::new(rhs), Either::Icit(Icit::Impl))
-    }
-    pub fn to_span(&self) -> Span<()> {
-        match self {
-            Raw::Var(span) => span.to_span(),
-            Raw::Obj(raw, span) => match span {
-                Some(span) => raw.to_span() + span.to_span(),
-                None => raw.to_span(),
-            },
-            Raw::Lam(span, _, raw) => span.to_span() + raw.to_span(),
-            Raw::App(raw, raw1, either) => raw.to_span() + match either {
-                Either::Name(span) => span.to_span(),
-                Either::Icit(_) => raw1.to_span(),
-            },
-            Raw::U(_, span) => span.clone(),
-            Raw::Pi(span, _, _, raw1) => span.to_span() + raw1.to_span(),
-            Raw::Let(span, _, _, raw2) => span.to_span() + raw2.to_span(),
-            Raw::Hole(span) => span.clone(),//TODO:
-            Raw::LiteralIntro(span) => span.to_span(),
-            Raw::Nat(span) => span.to_span(),
-            Raw::Match(raw, items) => items.last()
-                .map(|x| raw.to_span() + x.1.to_span())
-                .unwrap_or(raw.to_span()),
-            Raw::Sum(span, params, items, _, _) => items.last()
-                .map(|x| span.to_span() + x.to_span())
-                .unwrap_or(params.last().map(|x| span.to_span() + x.2.to_span()).unwrap_or(span.to_span())),
-            Raw::SumCase { is_trait: _, typ, case_name, datas } => datas.last()
-                .map(|x| case_name.to_span() + x.1.to_span())
-                .unwrap_or(case_name.to_span()),
-            Raw::Tm(_, _) => empty_span(()),
-        }
-    }
-}
-
-impl std::fmt::Display for Raw {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Raw::Var(name) => write!(f, "{}", name.data),
-            Raw::Obj(expr, name) => write!(f, "{}.{:?}", expr, name),
-            Raw::Lam(param, Either::Name(name), body) => write!(f, "([{}={}] => {})", name.data, param.data, body),
-            Raw::Lam(param, Either::Icit(Icit::Impl), body) => write!(f, "([{}] => {})", param.data, body),
-            Raw::Lam(param, Either::Icit(Icit::Expl), body) => write!(f, "({} => {})", param.data, body),
-            Raw::App(func, arg, Either::Name(name)) => write!(f, "({} [{}={}])", func, name.data, arg),
-            Raw::App(func, arg, Either::Icit(Icit::Impl)) => write!(f, "({} [{}])", func, arg),
-            Raw::App(func, arg, Either::Icit(Icit::Expl)) => write!(f, "({} {})", func, arg),
-            Raw::U(level, _) => write!(f, "U{}", level),
-            Raw::Pi(param, Icit::Impl, domain, codomain) => write!(f, "([{} : {}] -> {})", param.data, domain, codomain),
-            Raw::Pi(param, Icit::Expl, domain, codomain) => write!(f, "({} : {}) -> {}", param.data, domain, codomain),
-            Raw::Let(name, typ, expr, body) => write!(f, "(let {} : {} = {};\n{})", name.data, typ, expr, body),
-            Raw::Hole(_) => write!(f, "_"),
-            Raw::LiteralIntro(lit) => write!(f, "\"{}\"", lit.data),
-            Raw::Nat(n) => write!(f, "{}", n.data),
-            Raw::Match(expr, cases) => {
-                write!(f, "(match {}", expr)?;
-                for (pattern, result) in cases {
-                    match pattern {
-                        Pattern::Any(_, _) => write!(f, " _ => {}", result)?,
-                        Pattern::Con(name, patterns, _) => {
-                            if patterns.is_empty() {
-                                write!(f, " {} => {}", name.data, result)?;
-                            } else {
-                                write!(f, " {}({}) => {}", name.data,
-                                    patterns.iter().map(|p| {
-                                        match p {
-                                            Pattern::Any(_, _) => SmolStr::new("_"),
-                                            Pattern::Con(n, _, _) => n.data.clone(),
-                                        }
-                                    }).collect::<Vec<_>>().join(" "),
-                                    result)?;
-                            }
-                        }
-                    }
-                }
-                write!(f, ")")
-            },
-            Raw::Sum(name, variants, constructors, _, is_inductive) => {
-                if *is_inductive {
-                    write!(f, "(enum {}", name.data)?;
-                } else {
-                    write!(f, "(struct {}", name.data)?;
-                }
-                
-                // 显示 variants
-                for (variant_name, icit, variant_type) in variants {
-                    match icit {
-                        Icit::Impl => write!(f, " {{{} : {}}}", variant_name.data, variant_type)?,
-                        Icit::Expl => write!(f, " ({} : {})", variant_name.data, variant_type)?,
-                    }
-                }
-                
-                // 显示 constructors
-                for constructor in constructors {
-                    write!(f, " {}", constructor.data)?;
-                }
-                
-                write!(f, ")")
-            },
-            Raw::SumCase { is_trait: _, typ, case_name, datas } => {
-                write!(f, "(case {} of {} ", typ, case_name.data)?;
-                for (data_name, data_type, icit) in datas {
-                    match icit {
-                        Icit::Impl => write!(f, "{{{} : {}}} ", data_name.data, data_type)?,
-                        Icit::Expl => write!(f, "({} : {}) ", data_name.data, data_type)?,
-                    }
-                }
-                write!(f, ")")
-            },
-            Raw::Tm(_, _) => write!(f, "<prechecked>"),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Decl {
-    Package {
-        path: Vec<Span<SmolStr>>,
-    },
-    Import {
-        prefix: Vec<SmolStr>,
-        names: Vec<SmolStr>,
-        wildcard: bool,
-    },
     Def {
         name: Span<SmolStr>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
@@ -305,52 +118,96 @@ pub enum Decl {
     },
     Println(Raw),
     Enum {
-        is_trait: bool,
         name: Span<SmolStr>,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         cases: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Option<Raw>)>,
     },
+    /// trait 声明：方法签名 + **可选默认体**（`def m(x: A): B = body`）。
+    ///
+    /// 默认体是缺口特性 #11 的载体：`impl` 没提供某个方法时由它补齐
+    /// （补齐位置在 elaborator 的 impl 臂，按 trait 声明序——记录是按位置应用的）。
+    /// 补齐逻辑见 `elaboration.rs` 的 ImplDecl 臂。
     TraitDecl {
         name: Span<SmolStr>,
-        params: Vec<(Span<SmolStr>, Raw, Icit)>,
+        /// supertrait 名（`trait Sub: Base + Other { … }`；特性 #13）。
+        /// 方法在 elaborator 里合并（own 在前、继承在后），并做继承环检测。
         supertraits: Vec<Span<SmolStr>>,
-        methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
+        /// 关联类型声明（特性 #12）：`type Elem [= 默认类型]`。
+        /// 解析期脱糖成尾部隐式参数 `[Elem : outParam(Type 0)]`；
+        /// impl 里 `type Elem = X` 赋具体值，缺省时用这里的默认值。
         assoc_defaults: Vec<(SmolStr, Option<Raw>)>,
+        params: Vec<(Span<SmolStr>, Raw, Icit)>,
+        methods: Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
+    },
+    /// impl 声明：`impl Trait for T { ... }` 或 inherent `impl T { ... }`。
+    /// `name` 是实例类型（可带泛型应用），`trait_params` 是 trait 的显式
+    /// 类型实参（不含 `for` 后的实例类型本身），`need_create` 标记需先补建
+    /// trait 声明（inherent impl 路径）。
+    /// `#[derive(T1, T2, …)] <decl>`（缺口特性 #10）。
+    /// 解析期只做**吸收**：属性从 token 流里吃掉、结构化存进这里；
+    /// 真正的展开（生成 trait impl 等）需要展开器，`elaboration` 侧目前
+    /// **明确报「尚未支持」**而不是静默忽略（静默忽略会让坏程序通过）。
+    Derive {
+        traits: Vec<Span<SmolStr>>,
+        decl: Box<Decl>,
+    },
+    /// class 声明（缺口特性 #5）：Phase A 精化字段/方法，Phase B 展开成
+    /// struct（单构造子 enum）+ `create` + inherent impl。
+    Class {
+        name: Span<SmolStr>,
+        params: Vec<(Span<SmolStr>, Raw, Icit)>,
+        /// 头部 `impl Trait[T], …`：每个 trait 生成一个 trait impl（特性 #5b）。
+        traits: Vec<(Span<SmolStr>, Vec<Raw>)>,
+        items: Vec<ClassItem>,
     },
     ImplDecl {
         name: Raw,
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         trait_name: Span<SmolStr>,
         trait_params: Vec<Raw>,
-        methods: Vec<(Decl, bool)>,
-        /// `true` for an *inherent* impl (`impl Foo { ... }`, no `for Trait`):
-        /// methods are registered in the type's namespace (`Foo.method`, with a
-        /// `this` param) and dispatched through `x.method` member lookup.
-        /// `false` for a trait impl (`impl Trait for Foo`): methods build a
-        /// trait record instance (`Trait.mk [Foo] (lam this => ...)`), used for
-        /// generic trait-constrained dispatch.
-        inherent: bool,
-        /// Generated from a `class ... impl Trait` body: methods are filtered to
-        /// those declared by the trait during elaboration (extra methods are
-        /// inherited by the class's inherent impl instead).
+        methods: Vec<Decl>,
+        /// impl 里的关联类型赋值（特性 #12）：`type Elem = X`。
+        /// 按 trait 的声明序补进实例的隐式参数；缺省时用 trait 的默认值。
+        assoc: Vec<(Span<SmolStr>, Option<Raw>)>,
+        /// `static def`（特性 #14）：**不挂 `this`**，按限定名 `Type.method`
+        /// 登记成顶层 def（实例方法走记录 + trait_wrap，静态方法走字典名）。
+        statics: Vec<Decl>,
+        /// 由 `class` 的 `impl Trait` 头派生（特性 #5b）。
+        /// `true` 时方法表要先**丢弃 trait 未声明的方法**（那些归 inherent impl），
+        /// 再按 trait 声明序补齐/排序——否则记录会按位置绑错字段。
         from_class: bool,
-    },
-    Derive {
-        traits: Vec<Span<SmolStr>>,
-        decl: Box<Decl>,
-    },
-    Class {
-        name: Span<SmolStr>,
-        params: Vec<(Span<SmolStr>, Raw, Icit)>,
-        items: Vec<ClassItem>,                     // ordered fields + methods + statements
-        traits: Vec<(Span<SmolStr>, Vec<Raw>)>,    // (impl Trait[, trait params])
+        need_create: bool,
     },
 }
 
-/// A single item in a class body: a field (let binding), a method (def) or a statement.
-#[derive(Debug, Clone)]
+/// class 体里的一项（缺口特性 #5）。
+#[derive(Clone, Debug)]
 pub enum ClassItem {
-    Field(Span<SmolStr>, Raw, Raw), // (name, type, value)
-    Method(Decl, bool),             // method definition (Decl::Def) + is_static
+    /// 字段：`let 名字 [: 类型] = 值`。类型可省（由精化器推断）。
+    Field(Span<SmolStr>, Option<Raw>, Raw),
+    /// 方法：`def …` / `static def …`（`true` = static，不挂 this）。
+    Method(Decl, bool),
+    /// 类体里的**语句**（缺口特性 #5c）：在 `create` 时求值、结果丢弃
+    /// （HDL 里典型的 `result := a + b` 这类驱动语句）。
     Stmt(Raw),
+}
+
+/// 带属性的声明（缺口特性 #10）：目前只承载 `#[derive(...)]`。
+///
+/// 属性在解析期被吸收进这个包装，**不**改变被包裹的声明；展开交给 elaborator。
+impl Decl {
+    /// 声明名（调试用）
+    pub fn name(&self) -> String {
+        match self {
+            Decl::Def { name, .. } | Decl::Enum { name, .. } => name.data.to_string(),
+            Decl::TraitDecl { name, .. } => name.data.to_string(),
+            Decl::ImplDecl { name, .. } => match name {
+                Raw::Var(n) => n.data.to_string(),
+                _ => "<impl>".to_owned(),
+            },
+            Decl::Class { name, .. } => name.data.to_string(),
+            Decl::Derive { decl, .. } => decl.name(),
+            Decl::Println(_) => "<println>".to_owned(),
+        }
+    }
 }

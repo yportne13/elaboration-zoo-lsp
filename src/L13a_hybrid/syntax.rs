@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::{list::List, parser_lib::Span};
 
-use super::{Ty, ast::Icit};
+use super::{Ty, parser::syntax::Icit};
 
 pub type Pruning = List<Option<Icit>>;
 

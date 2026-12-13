@@ -1,6 +1,6 @@
-//! L13a 组合重写回归钉（2026-12-08）。
+//! L13b 组合重写回归钉（2026-12-08）。
 //!
-//! 背景：`src/L13a_hybrid/mod.rs` 的 force 侧「分支刚选中→臂体又是卡住 match →
+//! 背景：`src/L13b_hybrid/mod.rs` 的 force 侧「分支刚选中→臂体又是卡住 match →
 //! 组合一层」与 `unification.rs` 的 unify 侧「两侧各组合一层」两条临时重写
 //! （2026-12-04/05 为 `mul_succ_left` 加的）在 2026-12-08 被实证为两个缺陷的源头：
 //!
@@ -16,7 +16,7 @@
 //! `L13A_UNIFY_COMPOSE=1`），比较器回到「只递归、不改写值」的不变式。
 //! 证据与消融矩阵见 `docs/wip/l13a-msd-team/FINAL.md`。
 
-use elaboration_zoo_lsp::L13a_hybrid;
+use elaboration_zoo_lsp::L13b_hybrid;
 
 const OP: &str = include_str!("../src/prelude/core/op.typort");
 const EQ: &str = include_str!("../src/prelude/core/eq.typort");
@@ -59,7 +59,7 @@ def t(m: Nat): Eq (pick m (succ zero)) (pick m (succ (succ zero))) =
 def bad(x: Nat): Eq (succ zero) (succ (succ zero)) =
     t zero
 "#;
-    let rep = L13a_hybrid::check(src, 0);
+    let rep = L13b_hybrid::check(src, 0);
     assert!(
         rep.error.is_some(),
         "UNSOUND: closed false theorem `Eq (succ zero) (succ (succ zero))` was accepted"
@@ -84,7 +84,7 @@ fn mul_distrib_left_checks_again() {
             trans p1 (trans p2 (trans p3 p4))
     }"#;
     let src = format!("{OP}\n{EQ}\n{}\n{decl}\n", &NAT[..cut]);
-    let rep = L13a_hybrid::check(&src, 0);
+    let rep = L13b_hybrid::check(&src, 0);
     assert!(
         rep.error.is_none(),
         "mul_distrib_left still fails: {:?}",
@@ -95,8 +95,8 @@ fn mul_distrib_left_checks_again() {
 /// 钉 3：完整 core prelude 装载后 nat.typort 不得再有失败 decl（45/45）。
 #[test]
 fn prelude_core_nat_is_green() {
-    let mut infer = L13a_hybrid::Infer::new();
-    let (_cxt, diags) = L13a_hybrid::prelude_cxt_diag(&mut infer, false)
+    let mut infer = L13b_hybrid::Infer::new();
+    let (_cxt, diags) = L13b_hybrid::prelude_cxt_diag(&mut infer, false)
         .expect("core prelude must load structurally");
     let nat_fails: Vec<String> = diags
         .iter()
@@ -110,7 +110,7 @@ fn prelude_core_nat_is_green() {
 #[test]
 fn mul_distrib_left_usable_from_user_code() {
     let src = "def q(n: Nat, a: Nat, b: Nat): Eq (n * (a + b)) ((n * a) + (n * b)) =\n    mul_distrib_left n a b\n";
-    let rep = L13a_hybrid::check_with_prelude(src, 0, false);
+    let rep = L13b_hybrid::check_with_prelude(src, 0, false);
     assert!(
         rep.error.is_none(),
         "user code cannot use mul_distrib_left: {:?}",

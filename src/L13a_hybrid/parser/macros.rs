@@ -1,8 +1,15 @@
+//! macro_rules 匹配器/转写器与展开拼接（L11 增量；自旧 L11 承接）。
+//!
+//! 2026-11-17 重建：算法保持不变（Matcher 组合子 / Transcriber 树 /
+//! 直接 token 拼接），适配新 L10 parser 基础设施（MacroState 元组、
+//! parser_lib_resilient 组合子）。
+
+use smol_str::SmolStr;
 use crate::parser_lib::ToSpan;
 use crate::{parser_lib::Span, parser_lib_resilient::Parser};
 
 use super::lex::TokenKind;
-use super::{TokenNode, IError, HashMap, ErrMsg, BaseMsg, extract_base, string, p_raw, p_pi_binder, empty_span, owned_tokens_to_string, ParserExt, kw, MacroState, MacroExpansionInfo, MacroDepthGuard, macro_depth_error};
+use super::{TokenNode, IError, HashMap, ErrMsg, BaseMsg, string, p_raw, p_pi_binder, empty_span, owned_tokens_to_string, ParserExt, kw, MacroState, MacroExpansionInfo};
 
 pub type OwnedToken = Span<(String, TokenKind)>;
 pub type OwnedTokenSlice = [Span<(String, TokenKind)>];
@@ -10,10 +17,10 @@ pub type OwnedTokenSlice = [Span<(String, TokenKind)>];
 #[derive(Clone, Debug)]
 pub enum MacroMatcher {
     // 普通 token 匹配
-    Token(TokenKind, Span<String>),
+    Token(TokenKind, Span<SmolStr>),
     // 变量捕获：$name:fragment
     Metavar {
-        name: Span<String>,
+        name: Span<SmolStr>,
         fragment: MacroFragment,
     },
     Many0(Box<MacroMatcher>),
@@ -59,49 +66,27 @@ impl MacroMatcher {
                 MacroMatcher::Metavar { name, fragment } => {
                     match fragment {
                         MacroFragment::Ident => string(TokenKind::Ident).parse(input, state)
-                            .map(|(i, _)| (i, vec![(name.data.clone(), input.get(0..1).unwrap().iter().map(|t| Span {
+                            .map(|(i, _)| (i, vec![(name.data.to_string(), input.get(0..1).unwrap().iter().map(|t| Span {
                                 data: (t.data.0.to_owned(), t.data.1),
                                 start_offset: t.start_offset,
                                 end_offset: t.end_offset,
                                 path_id: t.path_id,
                             }).collect())])),
                         MacroFragment::Raw => p_raw(input, state)
-                            .map(|(i, _)| (i, vec![(name.data.clone(), input.get(0..(input.len() - i.len())).unwrap().iter().map(|t| Span {
+                            .map(|(i, _)| (i, vec![(name.data.to_string(), input.get(0..(input.len() - i.len())).unwrap().iter().map(|t| Span {
                                 data: (t.data.0.to_owned(), t.data.1),
                                 start_offset: t.start_offset,
                                 end_offset: t.end_offset,
                                 path_id: t.path_id,
                             }).collect())])),
                         MacroFragment::Param => p_pi_binder.many1().parse(input, state)
-                            .map(|(i, _)| (i, vec![(name.data.clone(), input.get(0..(input.len() - i.len())).unwrap().iter().map(|t| Span {
+                            .map(|(i, _)| (i, vec![(name.data.to_string(), input.get(0..(input.len() - i.len())).unwrap().iter().map(|t| Span {
                                 data: (t.data.0.to_owned(), t.data.1),
                                 start_offset: t.start_offset,
                                 end_offset: t.end_offset,
                                 path_id: t.path_id,
                             }).collect())])),
-                        MacroFragment::Name(mname) => {
-                            // A named fragment recurses into the *matcher* of every
-                            // rule of the named macro — before any input is consumed
-                            // and before the transcriber re-parse (whose callers hold
-                            // an expansion guard). A same-position self reference
-                            // (`macro_rules m { ($x: m) => { $x } }`) therefore
-                            // recursed with no depth bound at all: user source of two
-                            // lines overflowed the stack. Share the expansion guard so
-                            // the recursion degrades to a parse error at the limit.
-                            let _guard = match MacroDepthGuard::enter() {
-                                Some(g) => g,
-                                None => {
-                                    // Propagate *and* record: the fragment arm's
-                                    // callers (`p_raw`/`p_decl` macro dispatch) swallow
-                                    // matcher errors (`if let Ok(..)`), so returning
-                                    // alone would silently degrade the macro call to a
-                                    // plain identifier application.
-                                    let e = macro_depth_error(input);
-                                    state.0.push(e.clone());
-                                    return Err(e);
-                                }
-                            };
-                            state.1.get(&mname.data).cloned().and_then(|x| x.iter()
+                        MacroFragment::Name(mname) => state.1.get(mname.data.as_str()).cloned().and_then(|x| x.iter()
                             .flat_map(|m| {
                                 m.matcher.to_parser().parse(input, state)
                                     .and_then(|(i, t)| {
@@ -140,12 +125,11 @@ impl MacroMatcher {
                                                 def_path_id: def_path,
                                             });
                                         }
-                                        Ok((i, vec![(name.data.clone(), t)]))
+                                        Ok((i, vec![(name.data.to_string(), t)]))
                                     })
                             }).next()).ok_or(IError {
                                 msg: name.to_span().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::RParen))),//TODO: err msg
                             })
-                        }
                     }
                 },
                 MacroMatcher::Sequence(macro_matchers) => {
@@ -240,7 +224,7 @@ pub enum MacroFragment {
     Ident,
     Raw,
     Param,
-    Name(Span<String>),
+    Name(Span<SmolStr>),
     //Expr,      // 表达式
     //Ident,     // 标识符
     //Ty,        // 类型
@@ -261,13 +245,13 @@ pub enum MacroTranscriber {
     // 普通 token 输出
     /*Token(TokenKind, Option<String>),  // TokenKind + 原始文本
     // 引用元变量：$name
-    MetavarRef(Span<String>),
+    MetavarRef(Span<SmolStr>),
     // 重复转写：$(...)* 等
     Repetition {
         inner: Box<MacroTranscriber>,
         separator: Option<TokenKind>,
         op: RepetitionOp,
-        metavar: Span<String>,  // 控制重复的元变量
+        metavar: Span<SmolStr>,  // 控制重复的元变量
     },
     // 分组
     Group(Delimiter, Vec<MacroTranscriber>),
@@ -313,7 +297,7 @@ impl MacroTranscriber {
                         let t = metavars.iter().filter(|y| y.0 == x).collect::<Vec<_>>();
                         (x, t)
                     })
-                    .collect::<std::collections::HashMap<_, _>>();
+                    .collect::<HashMap<_, _>>();
                 let mut ret = vec![];
                 let loop_num = vars.iter()
                     .map(|x| x.1.len())
@@ -344,7 +328,7 @@ impl MacroTranscriber {
             },
         }
     }
-    fn get_used_metavars(&self) -> std::collections::HashSet<String> {
+    pub(super) fn get_used_metavars(&self) -> std::collections::HashSet<String> {
         match self {
             MacroTranscriber::Basic(x) => {
                 x.iter()

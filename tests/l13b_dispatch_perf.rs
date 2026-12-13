@@ -1,4 +1,4 @@
-#![cfg(feature = "l13a")]
+#![cfg(feature = "l13b")]
 //! 派发不得重新精化接收者的性能钉（2026-12-10）。
 //!
 //! 背景：`trait_wrap` 过去把接收者的 `Raw` 塞回合成项 `let $m = …; $m <args> x`，
@@ -12,7 +12,7 @@
 //! **大栈**：链式精化本身是深的（与 `l13a` bin 的 1 GiB worker 同理），release 下
 //! 默认 2 MiB 测试线程栈会溢出，因此每个用例在 512 MiB 栈线程里跑（仓内既有写法）。
 
-use elaboration_zoo_lsp::L13a_hybrid;
+use elaboration_zoo_lsp::L13b_hybrid;
 use std::time::Instant;
 
 fn on_big_stack(f: impl FnOnce() + Send + 'static) {
@@ -35,7 +35,7 @@ fn long_concat_chain_is_not_exponential() {
         }
         let src = format!("def chain: String = {body}\n");
         let t0 = Instant::now();
-        let r = L13a_hybrid::check_with_prelude(&src, 0, false);
+        let r = L13b_hybrid::check_with_prelude(&src, 0, false);
         let ms = t0.elapsed().as_millis();
         assert!(r.error.is_none(), "{:?}", r.error);
         // 新实现：debug 下 300 项约 1.5s（含 core prelude ~0.2s）。
@@ -56,7 +56,7 @@ fn long_projection_chain_is_not_exponential() {
             "struct Pair {{\n    a: Nat\n    b: Nat\n}}\n\ndef proj[p: Pair]: Nat = {sum}\n"
         );
         let t0 = Instant::now();
-        let r = L13a_hybrid::check_with_prelude(&src, 0, false);
+        let r = L13b_hybrid::check_with_prelude(&src, 0, false);
         let ms = t0.elapsed().as_millis();
         assert!(r.error.is_none(), "{:?}", r.error);
         assert!(ms < 30_000, "200 项投影链耗时 {ms}ms —— 派发又退回重精化接收者？");
