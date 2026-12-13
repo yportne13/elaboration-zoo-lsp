@@ -3874,3 +3874,23 @@ println((swap t)._1)
     );
     assert_eq!(out.trim(), "Nat::succ(Nat::zero)", "元组模式应可解构，实际: {out}");
 }
+
+/// `let ret: T =` + 换行 + 值（`adder_proof` 的 `let ret: Eq(…) =\n  calc {…}; ret` 形状）。
+#[test]
+fn test_let_value_on_next_line() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def f: Nat =
+    let ret: Nat =
+        zero;
+    ret
+
+println f
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "`=` 后换行的 let 应可解析，实际: {out}");
+}

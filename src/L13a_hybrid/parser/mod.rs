@@ -887,12 +887,14 @@ fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             .or_far(kw(Hole).map(|s| (None, Some(s.map(|_| SmolStr::new("_")))))),
         (kw(Colon), kw(EndLine).many0(), p_raw).map(|(_, _, x)| x).option(),
         kw(Eq),
-        p_raw,
-        kw(Semi),
+        // `=` 之后容许换行（`let ret: T =` + 换行 + `calc {…}` —— `adder_proof` 形状）
         kw(EndLine).many0(),
         p_raw,
+        kw(Semi),
+        // 末尾两项合并成一项：该组合子库的元组 Parser 只实现到 8 元。
+        (kw(EndLine).many0(), p_raw),
     )
-        .map(|(let_kw, (tuple, simple), ann, _, val, _, _, body)| {
+        .map(|(let_kw, (tuple, simple), ann, _, _, val, _, (_, body))| {
             // **解构 let** `let (x, y) = v; body` 脱糖成：
             // `let _tk = v; let x = _tk._1; let y = _tk._2; body`
             // （TupleN 的字段就是 `_1.._n`；来源是 L13 表面 —— 真实示例
