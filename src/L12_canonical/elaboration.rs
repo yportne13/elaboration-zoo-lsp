@@ -1412,7 +1412,14 @@ impl Infer {
         // 门槛与原 to_typ 同口径：只有可作类型的接收者才尝试 trait 候选，
         // 其余保留原投影错误（has no field / cannot project field）。
         let recv_typ = self.force_deep(decl, a);
-        let typ_ok = matches!(&recv_typ, Val::Sum(..) | Val::U(_))
+        // 门槛：只有「可作类型」的接收者才尝试 trait 候选。
+        //
+        // 注意**基元类型**（`String` 的 `val` 是 `Val::LiteralType`）也是类型：
+        // 漏掉它会让 `impl Add[String, String] for String` 的 `s + t` 直接报
+        // `cannot project field +`（真实 prelude `string.typort` 的 `str_repeat` 就是），
+        // 而 `typeclass.rs` 的两个匹配器（`val_match` / `vals_eq_ground_impl`）
+        // 早已支持 `LiteralType` —— 只差这道门。
+        let typ_ok = matches!(&recv_typ, Val::Sum(..) | Val::U(_) | Val::LiteralType)
             || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
         if !typ_ok {
             return Ok(None);

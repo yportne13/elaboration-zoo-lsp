@@ -115,7 +115,7 @@ mod prelude_load_tests {
     /// - `Self` 返回类型的 trait 方法投影（`trait Not { def ! : Self }`）；
     /// - 零构造子枚举（`enum Void {}`）。
     #[test]
-    fn prelude_first_thirteen_files_load() {
+    fn prelude_core_prefix_13_loads() {
         let mut infer = Infer::new();
         let r = load_list(&mut infer, &PRELUDE_CORE[..13]);
         assert!(
@@ -130,7 +130,7 @@ mod prelude_load_tests {
     /// 用到：`+` 运算符重载（`op`/`nat` 的 trait Add + primop）、递归 def（nat_add）、
     /// 以及 `bool` 的 `nat_to_bool`。任何一环退化都会让输出变样。
     #[test]
-    fn prelude_first_thirteen_files_run_user_program() {
+    fn prelude_core_prefix_13_runs_user_program() {
         let out = run_with_list(
             &PRELUDE_CORE[..13],
             r#"
@@ -161,9 +161,12 @@ println(nat_to_bool zero)
     ///
     /// 当前卡在第 14 个文件 `string.typort`：`str_repeat` 里 `+` 的投影落在非 `Sum`
     /// 接收者上（见 docs §16；与「部分应用」残留同源，属下一层）。
+    /// **整核绿**：全部 15 个 core prelude 文件装载 + 用户程序跑出正确结果。
+    ///
+    /// 这条曾经 `#[ignore]`，卡点依次是 `calc` 宏 matcher（§8）、`vec` 索引 impl（§10）、
+    /// `vec`/`list` 的索引族派发（§14/§16）、`string` 的基元类型派发（§17）。
     #[test]
-    #[ignore = "core prelude 装载停在第 14 个文件 string 的 str_repeat（`+` 投影落在非 Sum 接收者上）"]
-    fn core_prelude_loads_and_operator_overload_works() {
+    fn prelude_core_full_loads_and_runs_user_program() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(
             out.trim(),
