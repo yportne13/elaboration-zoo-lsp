@@ -693,6 +693,29 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
         .or(ops::p_num_atom)
         // Verilog 聚合原子 {a, b}（缺口特性 #8）：非逗号列表时干净失败
         .or(ops::p_concat_atom)
+        // **元组字面量** `(a, b, …)` → `Tuple2.mk`/`Tuple3.mk`/…（L13 表面）：
+        // 单项括号组仍是普通括号表达式。示例里的 `Tuple2[Boolean, Boolean]`
+        // 与 `((a ^ b) ^ ci, (a & b) | …)` 都靠这条（L12 基线没有它）。
+        .or_far(|input: &'b [TokenNode<'a>], state: &mut MacroState| {
+            let (input2, _) = kw(LParen).parse(input, state)?;
+            let (input3, items) = p_raw
+                .many1_sep((kw(T![,]), kw(EndLine).option()))
+                .parse(input2, state)?;
+            let (rest, _) = kw(RParen).parse(input3, state)?;
+            let n = items.len();
+            if n == 1 {
+                return Ok((rest, items.into_iter().next().unwrap()));
+            }
+            let mk_name = SmolStr::new(format!("Tuple{n}.mk"));
+            // Raw 没有 to_span（L12 基线未提供）：用**括号组**的首尾 token span 拼。
+            let first_span = input.first().map(|t| t.to_span()).unwrap_or_else(|| empty_span(()));
+            let last_idx = input.len() - rest.len() - 1;
+            let last_span = input.get(last_idx).map(|t| t.to_span()).unwrap_or_else(|| empty_span(()));
+            let mk_span = (first_span + last_span).map(|_| mk_name.clone());
+            Ok((rest, items.into_iter().fold(Raw::Var(mk_span), |acc, it| {
+                Raw::App(Box::new(acc), Box::new(it), Either::Icit(Icit::Expl))
+            })))
+        })
         .or(paren(p_raw))
         .parse(input, state)
 }
@@ -850,7 +873,10 @@ fn fun_or_spine<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
 fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Raw> {
     (
         kw(LetKeyword),
-        smolstr(Ident),
+        // binder 接受 `_`（Hole token）：`calc` 的重复体转写是
+        // `let _ : Eq (x2) (z) = (q);` —— 只收 Ident 会让**多步**链展开后重解析失败
+        // （单步链不经过该分支，所以「一步能过、两步失败」正是这个原因）。
+        smolstr(Ident).or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_")))),
         (kw(Colon), p_raw).map(|(_, x)| x).option(),
         kw(Eq),
         p_raw,
@@ -2003,3 +2029,4 @@ fn test_whole_file_fail() {
     let input = "enum Void {\n    zero\n";
     assert_eq!(parser(input, 0).unwrap_err(), "parse error");
 }
+

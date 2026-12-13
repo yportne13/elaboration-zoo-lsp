@@ -3731,3 +3731,47 @@ impl[T, len: Nat] Vec[T] len {
     assert_eq!(out, "", "索引 enum 与索引 impl 应能精化，实际输出: {out:?}");
 }
 
+
+// L13 表面：元组字面量 + `let _`（2026-12-13，L13a 上）
+// --------------------------------------------------------------------------------
+
+/// 元组字面量 `(a, b)` → `Tuple2.mk a b`（L13 表面）。
+/// 示例里的 `Tuple2[Boolean, Boolean]` / `(nil, ci)` 都依赖它。
+#[test]
+fn test_tuple_literal_desugars_to_tuple_mk() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+struct Tuple2[A, B] {
+    _1: A
+    _2: B
+}
+
+def mk_pair: Tuple2[Nat, Nat] = (zero, zero)
+
+println(mk_pair._1)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "元组字面量应脱糖成 Tuple2.mk，实际: {out}");
+}
+
+/// `let _ : T = v; body`（丢弃结果）：`calc` 的重复体转写正是这个形状，
+/// 早先 `p_let` 只接受 Ident binder，导致**多步** `calc` 链展开后重解析失败。
+#[test]
+fn test_let_discard_binder() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def f: Nat = let _ : Nat = zero; zero
+
+println f
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "`let _` 应可解析并丢弃结果，实际: {out}");
+}

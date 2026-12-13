@@ -269,6 +269,7 @@ fn cmd_matrix(
     limit: Option<usize>,
     ref_budget_ms: Option<u64>,
     engine: &str,
+    l13a_prelude: bool,
 ) -> i32 {
     let cases = match parse_manifest(manifest) {
         Ok(c) => c,
@@ -311,7 +312,7 @@ fn cmd_matrix(
         } else {
             Verdict::Ok
         };
-        let la = if want_l13a { run_l13a(&src, false) } else { L13aResult { verdict: Verdict::Ok, full_error: None, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
+        let la = if want_l13a { run_l13a(&src, l13a_prelude) } else { L13aResult { verdict: Verdict::Ok, full_error: None, output: String::new(), parse_errors: 0, parse_error_samples: vec![], bridge_summary: "n/a".into(), decls_parsed: 0, decls_bridged: 0 } };
         let parse_note = la
             .parse_error_samples
             .first()
@@ -350,7 +351,7 @@ fn usage() -> ! {
          l13a check <file.typort>... [--json]\n  \
          l13a ref   <file.typort>... [--json] [--ref-budget-ms N]\n  \
          l13a matrix <manifest.tsv> --out <csv> [--start N] [--limit N] \
-         [--engine both|l13a|ref] [--ref-budget-ms N]"
+         [--engine both|l13a|ref] [--ref-budget-ms N] [--prelude]"
     );
     std::process::exit(2)
 }
@@ -433,7 +434,7 @@ fn run(args: Vec<String>) -> i32 {
                 eprintln!("l13a: matrix requires --out <csv>");
                 return 2;
             };
-            cmd_matrix(manifest, &out, start, limit, ref_budget, &engine)
+            cmd_matrix(manifest, &out, start, limit, ref_budget, &engine, with_prelude)
         }
         _ => usage(),
     }
