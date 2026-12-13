@@ -1447,6 +1447,59 @@ impl Infer {
     /// `args` 自然序（最先应用在前）；元数 / 字面量检查与 L06 的
     /// `PrimFunc` 逐条对应，不满足即 None 保持卡住。文件族 IO 失败同样
     /// 保持卡住（None，与实参非字面量同口径）——源码可达路径不 panic。
+    /// 把 succ 链数出 u64（本层没有原生 `Val::Nat`）。
+    /// 非 ground（尾上挂着 Rigid/Flex/其它形态）返回 0——与 L13 `count_nat_forced` 同口径。
+    fn count_nat_forced(&self, decl: &Decls, val: &Val) -> u64 {
+        let mut count = 0u64;
+        let mut current = self.force(decl, val.clone());
+        loop {
+            match &current {
+                Val::SumCase { case_name, datas, .. }
+                    if datas.is_empty() && case_name.data == "zero" =>
+                {
+                    return count;
+                }
+                Val::SumCase { case_name, datas, .. }
+                    if datas.len() == 1 && case_name.data == "succ" =>
+                {
+                    match datas.first() {
+                        Some((_, prev, _)) => {
+                            count = match count.checked_add(1) {
+                                Some(c) => c,
+                                None => return 0,
+                            };
+                            current = self.force(decl, (**prev).clone());
+                        }
+                        None => return 0,
+                    }
+                }
+                _ => return 0,
+            }
+        }
+    }
+
+    /// succ 链是否**完全 ground**（能数到 zero）；卡住（Rigid/Flex/其它）为 false。
+    fn nat_is_ground(&self, decl: &Decls, val: &Val) -> bool {
+        let mut current = self.force(decl, val.clone());
+        loop {
+            match &current {
+                Val::SumCase { case_name, datas, .. }
+                    if datas.is_empty() && case_name.data == "zero" =>
+                {
+                    return true;
+                }
+                Val::SumCase { case_name, datas, .. }
+                    if datas.len() == 1 && case_name.data == "succ" =>
+                {
+                    match datas.first() {
+                        Some((_, prev, _)) => current = self.force(decl, (**prev).clone()),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
     pub(crate) fn prim_reduce(&self, decl: &Decls, name: &str, args: &[Val]) -> Option<Val> {
         let lit = |v: &Val| match v {
             Val::LiteralIntro(s) => Some(s.data.clone()),
@@ -1470,8 +1523,19 @@ impl Infer {
                 }
                 match (lit(&args[0]), lit(&args[1])) {
                     (Some(a), Some(b)) => {
-                        let s = if a == b { "true" } else { "false" };
-                        Some(Val::LiteralIntro(empty_span(s.to_string())))
+                        // 结果形式**跟随当前注册的签名**：
+                        // - 裸上下文（`Cxt::new`）注册的是旧契约 `String → String`；
+                        // - prelude 装载在 `bool.typort` 之后重注册成 `String → Boolean`
+                        //   （见 `Cxt::register_str_eq_bool`），HDL prelude 要拿它 match。
+                        // 两种情形下 impl 与签名一致：Boolean 已定义就返回构造子值，
+                        // 否则返回字符串字面量。
+                        let key = if a == b { "Boolean.true" } else { "Boolean.false" };
+                        Some(match decl.get(key) {
+                            Some(e) => e.val.clone(),
+                            None => Some(Val::LiteralIntro(empty_span(
+                                if a == b { "true".to_string() } else { "false".to_string() },
+                            ))).unwrap(),
+                        })
                     }
                     _ => None,
                 }
@@ -1518,12 +1582,38 @@ impl Infer {
                     // 登记名给登记**类型**（类型即值）；未登记名返回以其自身
                     // 名字的卡住 Decl——动态类型的逃逸舱口（L06 同款），后续
                     // unify 里按宽松臂处理
-                    Some(a) => Some(match decl.get(a.as_str()) {
-                        Some(e) => e.ty.clone(),
-                        None => Val::Decl(SmolStr::new(a), List::new()),
-                    }),
+                    // 登记名给**它的值**（对 enum/type 声明来说，「值」就是那个类型本身）：
+                    // 在空环境里求值 `Decl(name)`。给 `e.ty`（该声明的类型）会让
+                    // `create_global "WhenStack" whenStackEmpty` 的第二参数类型算成 `Type 0`，
+                    // 与实参的 `WhenStack` 判不等 ⇒ `can not unify Type 0 == WhenStack`。
+                    // 已登记名 ⇒ 求值 `Decl(name)` 拿到**它的值**（enum/type 的值就是那个类型）；
+                    // 未登记名 ⇒ 卡住 `Val::Decl` 逃逸舱口（`eval` 对缺失全局会 panic，必须先查表）。
+                    Some(a) => match decl.get(a.as_str()) {
+                        Some(_) => Some(self.eval(decl, &List::new(), &Tm::Decl(SmolStr::new(a)))),
+                        None => Some(Val::Decl(SmolStr::new(a), List::new())),
+                    },
                     None => None,
                 }
+            }
+            // Nat 基元（succ 链口径；与 L13 的 `nat_to_dec`/`width_range`/`nat_is_ground` 同位）。
+            // 只补**本层没有同名 def** 的三个名字：算术族沿用 prelude 的递归 def，
+            // 因为本层无原生 `Val::Nat`，换基元会改变卡住 match 的形状、破坏既有证明。
+            "nat_to_dec" => {
+                let n = self.count_nat_forced(decl, args.first()?);
+                Some(Val::LiteralIntro(empty_span(n.to_string())))
+            }
+            "width_range" => {
+                let w = self.count_nat_forced(decl, args.first()?);
+                let s = if w <= 1 { String::new() } else { format!("[{}:0] ", w - 1) };
+                Some(Val::LiteralIntro(empty_span(s)))
+            }
+            "nat_is_ground" => {
+                let ground = self.nat_is_ground(decl, args.first()?);
+                let key = if ground { "Boolean.true" } else { "Boolean.false" };
+                Some(match decl.get(key) {
+                    Some(e) => e.val.clone(),
+                    None => Val::Decl(SmolStr::new(key), List::new()),
+                })
             }
             "create_global" => {
                 if args.len() < 2 {

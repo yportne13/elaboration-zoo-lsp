@@ -772,7 +772,8 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
         // 不容许的话跨行调用会退化成**元组字面量**（`Eq (Tuple2.mk A B)`），
         // 于是 `Eq` 只拿到一个实参、`check_universe` 报 `got (y: Tuple2) → Type 0`
         // （真实示例 `adder_proof` 的 `vec_adder_correct` 返回类型即此）。
-        p_raw.many1_sep((kw(Comma), kw(EndLine).many0())),
+        // `many0_sep`：支持**零元调用** `f()`（L13 表面里大量出现，例如 `combDepth()`）。
+        p_raw.many0_sep((kw(Comma), kw(EndLine).many0())),
         kw(RParen),
     )
         .map(|(_, items, _)| {

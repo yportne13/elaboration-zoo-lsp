@@ -309,6 +309,33 @@ impl Cxt {
         );
         self
     }
+    /// `nat.typort` 装载之后的 Nat 基元注册（L13 `register_nat_builtins` 的同位移植）。
+    ///
+    /// 只注册本层**尚无同名 def** 的三个（名字解析缺它们就装不进 HDL prelude）：
+    /// `nat_to_dec` / `width_range` / `nat_is_ground`。算术族（`nat_add` 等）保持
+    /// prelude 的递归 def：本层没有原生 `Val::Nat`，换成基元会改变卡住 match 的形状，
+    /// 反而破坏既有证明（见 `docs/L13a-move-2026-12-13.md`）。
+    /// `bool.typort` 装载之后把 `str_eq` 重注册成 `String → String → Boolean`
+    /// （L13 的契约）：HDL prelude 用 `match str_eq(…) { case true … }`，
+    /// 返回 String 的话 match 的对象不是和类型。`prim_reduce` 里同一实现会
+    /// 检测 `Boolean` 是否已定义来决定结果形式，因此两种签名下都自洽。
+    pub fn register_str_eq_bool(infer: &Infer, cxt: Self) -> Self {
+        cxt.add_builtin(
+            infer,
+            "str_eq",
+            str_pi(&["x", "y"], Tm::Decl(SmolStr::new("Boolean"))),
+        )
+    }
+    pub fn register_nat_builtins(infer: &Infer, cxt: Self) -> Self {
+        let nat = Tm::Decl(SmolStr::new("Nat"));
+        cxt.add_builtin(infer, "nat_to_dec", tm_pi("n", nat.clone(), Tm::LiteralType))
+            .add_builtin(infer, "width_range", tm_pi("w", nat.clone(), Tm::LiteralType))
+            .add_builtin(
+                infer,
+                "nat_is_ground",
+                tm_pi("w", nat, Tm::Decl(SmolStr::new("Boolean"))),
+            )
+    }
     pub fn empty() -> Self {
         Cxt {
             env: List::new(),

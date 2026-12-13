@@ -3947,3 +3947,43 @@ println g (new Tuple2(zero, succ zero))
     );
     assert_eq!(out.trim(), "Nat::zero", "跨行实参表应可解析，实际: {out}");
 }
+
+/// 臂体前的**注释行**（preprocess 后是两个 EndLine）：`case true =>` + 注释 + `let`。
+#[test]
+fn test_comment_line_before_arm_body() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def f(x: Nat): Nat = match x {
+    case zero =>
+        // 注释行在臂体之前
+        zero
+    case succ(n) => succ(n)
+}
+
+println(f (succ zero))
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::succ(Nat::zero)", "臂体前注释行不应打断解析，实际: {out}");
+}
+
+/// 零元调用 `f()`。
+#[test]
+fn test_nullary_call() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def n(): Nat = zero
+
+println(n())
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "零元调用应可用，实际: {out}");
+}

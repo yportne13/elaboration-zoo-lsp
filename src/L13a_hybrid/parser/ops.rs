@@ -463,12 +463,14 @@ pub(super) fn p_def_body<'a: 'b, 'b>(
             return Ok(r);
         }
     }
-    // 回退：保持原「可选一个 EndLine 后接表达式」的语义
-    let after = match input.first() {
-        Some(t) if t.data.1 == EndLine => &input[1..],
-        _ => input,
-    };
-    super::p_raw(after, state)
+    // 回退：跳过**全部**前导 EndLine 后接表达式。
+    //
+    // 只跳一个是不够的：注释行经 `preprocess` 变成空白后，一个「臂体前注释」
+    // 会产生**两个** EndLine token（本仓 lexer 的已知事实），于是 p_raw 落在
+    // 第二个 EndLine 上直接失败，整个 match 臂（进而 match、decl）报废。
+    // 实测症状：`case true =>` 后紧跟一行注释的臂全部解析失败
+    // （hdl-core.typort 的 pickAssign 即此）。前导空行/注释行本来就不承载语义。
+    super::p_raw(lead, state)
 }
 
 /// 已确认以 `{` 开头：解析语句块并折叠成嵌套 `Raw::Let`。

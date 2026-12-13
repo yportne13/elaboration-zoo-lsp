@@ -63,6 +63,14 @@ pub fn load_list(
                 .map_err(|e| Error::new(format!("prelude {name}: `{dname}`: {}", e.0)))?;
             cxt = nc;
         }
+        // `nat.typort` 之后注册 Nat 基元（L13 的 `register_nat_builtins` 同位）。
+        if *name == "nat" {
+            cxt = super::cxt::Cxt::register_nat_builtins(infer, cxt);
+        }
+        // `bool.typort` 之后把 `str_eq` 重注册成 Boolean 契约（L13 同款；HDL prelude 依赖）。
+        if *name == "bool" {
+            cxt = super::cxt::Cxt::register_str_eq_bool(infer, cxt);
+        }
     }
     Ok((cxt, macros))
 }
@@ -108,8 +116,93 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
         let out = crate::L13a_hybrid::prelude::run_with_core_prelude(src, 0).expect("三步 calc 链应通过");
         assert!(out.is_empty() || out.trim().is_empty(), "实际输出: {out}");
     }
+
+/// HDL prelude 文件（19 个；按 L13 的 `PRELUDE_HDL` 顺序）。
+/// 这里只声明清单：装载器 `load_list` 可接受任意文件列表，用于**可行性探测**。
+/// 现网 `run_with_core_prelude` 仍只装 core——HDL 侧依赖 Rust prim/derive 展开器，
+/// 尚未回移植（`docs/L13a-move-2026-12-13.md` 有清单）。
+pub const PRELUDE_HDL: &[(&str, &str)] = &[
+    ("hdl-core", include_str!("../prelude/hdl/hdl-core.typort")),
+    ("hdl-check", include_str!("../prelude/hdl/hdl-check.typort")),
+    ("hdl-check-graph", include_str!("../prelude/hdl/hdl-check-graph.typort")),
+    ("hdl-types", include_str!("../prelude/hdl/hdl-types.typort")),
+    ("hdl-ops", include_str!("../prelude/hdl/hdl-ops.typort")),
+    ("hdl-clock", include_str!("../prelude/hdl/hdl-clock.typort")),
+    ("hdl-bus", include_str!("../prelude/hdl/hdl-bus.typort")),
+    ("hdl-signals", include_str!("../prelude/hdl/hdl-signals.typort")),
+    ("hdl-enum", include_str!("../prelude/hdl/hdl-enum.typort")),
+    ("hdl-utils", include_str!("../prelude/hdl/hdl-utils.typort")),
+    ("hdl-stream", include_str!("../prelude/hdl/hdl-stream.typort")),
+    ("hdl-fsm", include_str!("../prelude/hdl/hdl-fsm.typort")),
+    ("hdl-crossclock", include_str!("../prelude/hdl/hdl-crossclock.typort")),
+    ("hdl-bus-proto", include_str!("../prelude/hdl/hdl-bus-proto.typort")),
+    ("hdl-misc-io", include_str!("../prelude/hdl/hdl-misc-io.typort")),
+    ("hdl-misc", include_str!("../prelude/hdl/hdl-misc.typort")),
+    ("hdl-macros", include_str!("../prelude/hdl/hdl-macros.typort")),
+    ("hdl-verilog-compat", include_str!("../prelude/hdl/hdl-verilog-compat.typort")),
+    ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
+];
+
 #[cfg(test)]
 mod prelude_load_tests {
+    /// 一次性**批量**探针：逐 decl 解析 HDL prelude，报出每个文件里解析失败的 decl 头，
+    /// 并累积已成功文件的宏导出（后续文件依赖）。用于把「HDL 侧解析缺口」一次性列全，
+    /// 避免每修一处都要重跑一次装载。
+    #[test]
+    fn probe_hdl_parse_per_decl() {
+        // 与 `load_list` 同型的累积宏表（`parser_with_macros` 的导出表）
+        let mut macros: HashMap<String, Rc<Vec<crate::L13a_hybrid::parser::MacroRule>>> = HashMap::default();
+        let mut reported = 0usize;
+        for (name, src) in crate::L13a_hybrid::prelude::PRELUDE_HDL.iter() {
+            let pre = crate::L13a_hybrid::preprocess(src);
+            // 按「行首 decl 关键字」切块（足够覆盖 prelude 的排版）
+            let mut chunks: Vec<(usize, usize)> = Vec::new();
+            let mut last = 0usize;
+            let mut off = 0usize;
+            for line in pre.split_inclusive('\n') {
+                let is_decl = line.starts_with("def ")
+                    || line.starts_with("enum ")
+                    || line.starts_with("struct ")
+                    || line.starts_with("impl ")
+                    || line.starts_with("trait ")
+                    || line.starts_with("macro_rules!")
+                    || line.starts_with("println")
+                    || line.starts_with("class ")
+                    || line.starts_with("#[");
+                if is_decl && off > last {
+                    chunks.push((last, off));
+                    last = off;
+                }
+                off += line.len();
+            }
+            if off > last { chunks.push((last, off)); }
+            let mut fails = Vec::new();
+            for (a, b) in chunks.iter() {
+                let chunk = &pre[*a..*b];
+                match crate::L13a_hybrid::parser::parser_with_macros(chunk, 0, &macros) {
+                    Ok((_, exports)) => macros.extend(exports),
+                    Err((m, _)) => {
+                        let head: String = chunk.trim_start().lines().next().unwrap_or("").chars().take(120).collect();
+                        fails.push(format!("{m} | {head}"));
+                    }
+                }
+            }
+            if !fails.is_empty() {
+                println!("[{}] {} 个 decl 解析失败（共 {}）", name, fails.len(), chunks.len());
+                for f in fails.iter().take(8) {
+                    println!("   {f}");
+                    reported += 1;
+                }
+            }
+            if reported >= 40 { break; }
+        }
+        println!("[batch-probe] 共报告 {reported} 处 HDL 解析失败");
+    }
+
+    /// HDL prelude 装载**可行性探测**：凑齐 core + hdl 后逐文件推进，
+    /// 报出第一个装不进去的文件名（上层据此排期回移植）。
+
+
     use super::*;
 
     /// **绿**：真实 core prelude 的前 **13** 个文件可装载：
