@@ -143,8 +143,41 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
     ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
 ];
 
+
+/// `show.typort` 恒排在**最后**（依赖 `nat_to_dec` prim，`nat` 装载后才注册）。
+pub const PRELUDE_SHOW: (&str, &str) = ("show", include_str!("../prelude/show.typort"));
+
+/// 全量 prelude（core → hdl → show；顺序与 L13 的 `PRELUDE_CORE/HDL/SHOW` 逐一对齐）。
+pub fn run_with_full_prelude(src: &str, path_id: u32) -> Result<String, Error> {
+    let mut files: Vec<(&'static str, &'static str)> = Vec::new();
+    files.extend(PRELUDE_CORE.iter().copied());
+    files.extend(PRELUDE_HDL.iter().copied());
+    files.push(PRELUDE_SHOW);
+    run_with_list(&files, src, path_id)
+}
+
 #[cfg(test)]
 mod prelude_load_tests {
+    /// 全量 prelude 探针（`#[ignore]`）：core+hdl+show 装载后跑一个 HDL 示例。
+    #[test]
+    #[ignore]
+    fn probe_full_prelude_load() {
+        let mut files: Vec<(&'static str, &'static str)> = crate::L13a_hybrid::prelude::PRELUDE_CORE.to_vec();
+        let _ = &mut files;
+        files.extend(crate::L13a_hybrid::prelude::PRELUDE_HDL.iter().copied());
+        files.push(crate::L13a_hybrid::prelude::PRELUDE_SHOW);
+        let mut infer = crate::L13a_hybrid::Infer::new();
+        match crate::L13a_hybrid::prelude::load_list(&mut infer, &files) {
+            Ok(_) => println!("[full-probe] core+hdl+show 装载成功"),
+            Err(e) => { println!("[full-probe] 装载失败：{e}"); return; }
+        }
+        let src = include_str!("../../examples/hdl/01-basics.typort");
+        match crate::L13a_hybrid::prelude::run_with_full_prelude(src, 0) {
+            Ok(out) => println!("[full-probe] examples/hdl/01-basics 通过，输出 {} 行", out.lines().count()),
+            Err(e) => println!("[full-probe] examples/hdl/01-basics 失败：{}", e.0),
+        }
+    }
+
     /// snippet 探针（`#[ignore]`）：core + 前 14 个 HDL 文件装载后，精化给定源码片段。
     /// 用来在真实 HDL 环境里最小复现精化层缺口。
     #[test]

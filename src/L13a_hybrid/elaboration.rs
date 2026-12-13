@@ -30,13 +30,24 @@ fn raw_head_name(r: &Raw) -> Option<SmolStr> {
 /// `goal` 是具体类型值。把 `Rigid(lvl)` 解进 `subst`；其余按 `Sum`/`SumCase`/`Pi`/`U`
 /// 同构比较。失败即不匹配（绝不回退成猜测）。
 fn match_val_pat(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<u32, Val>) -> bool {
-    // 归一：构造子值类型（`SumCase`）的**族**是它的 `typ`。
+    // **只在顶层**把构造子值归一成它的族类型（GADT 分支里的接收者 `xs.foldl`，
+    // `recv_ty` 是 `SumCase`、族是 `Sum`）。
+    //
+    // 递归比较**绝不能**做这个归一：`UInt[4]` 的参数槽里存的是构造子值 `4`，
+    // 展开成 `typ = Nat` 后，模式侧的 `width: Rigid` 就会被绑成 `Nat`
+    // ⇒ `width := Nat` ⇒ `that : UInt[Nat]` ⇒ `UInt[Nat] == UInt[4]`
+    //（hdl-misc-io 的 `bcdAddDigit` / `a +^ b` 就是这样炸的）。
     if let Val::SumCase { typ, .. } = goal {
-        return match_val_pat(pat, typ, subst);
+        return match_val_pat_inner(pat, typ, subst);
     }
     if let Val::SumCase { typ, .. } = pat {
-        return match_val_pat(typ, goal, subst);
+        return match_val_pat_inner(typ, goal, subst);
     }
+    match_val_pat_inner(pat, goal, subst)
+}
+
+/// 递归比较本体：**不**把构造子值展开成族类型（见 [`match_val_pat`] 的注释）。
+fn match_val_pat_inner(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<u32, Val>) -> bool {
     match (pat, goal) {
         (Val::Rigid(l, sp), _) if sp.is_empty() => match subst.get(&l.0) {
             Some(bound) => vals_same(bound, goal),
@@ -55,9 +66,9 @@ fn match_val_pat(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<u32, V
                 && ps1
                     .iter()
                     .zip(ps2.iter())
-                    .all(|((_, v1, _, _), (_, v2, _, _))| match_val_pat(v1, v2, subst))
+                    .all(|((_, v1, _, _), (_, v2, _, _))| match_val_pat_inner(v1, v2, subst))
         }
-        (Val::Pi(_, _, d1, _), Val::Pi(_, _, d2, _)) => match_val_pat(d1, d2, subst),
+        (Val::Pi(_, _, d1, _), Val::Pi(_, _, d2, _)) => match_val_pat_inner(d1, d2, subst),
         (a, b) => vals_same(a, b),
     }
 }
