@@ -193,6 +193,8 @@ mod unification;
 // 硬封印（2026-11-24）：孪生引擎默认不编译，见 Cargo.toml `twins`。
 #[cfg(feature = "l12-twin")]
 pub(crate) mod bump_spine_iter;
+/// 组合环检测纯核（L13 `cxt.rs` 同名函数原样移植）。
+pub(crate) mod comb_cycles;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MetaVar(u32);
@@ -1598,6 +1600,27 @@ impl Infer {
             // Nat 基元（succ 链口径；与 L13 的 `nat_to_dec`/`width_range`/`nat_is_ground` 同位）。
             // 只补**本层没有同名 def** 的三个名字：算术族沿用 prelude 的递归 def，
             // 因为本层无原生 `Val::Nat`，换基元会改变卡住 match 的形状、破坏既有证明。
+            // 组合环检测（hdl-check-graph）：把报告逐条追加进 CheckIssues 通道。
+            "check_comb_cycles" => {
+                let get = |i: usize| args.get(i).and_then(|v| lit(v)).unwrap_or_default();
+                let (module, blob) = (get(0), get(1));
+                if module.is_empty() || blob.is_empty() {
+                    return Some(Val::U(0));
+                }
+                for (code, m, sig, msg) in comb_cycles::comb_cycle_reports(&module, &blob) {
+                    let line = format!("{}|{}|{}|{}", code, m, sig, msg);
+                    let mut map = self.mutable_map.borrow_mut();
+                    let next = match map.get("CheckIssues") {
+                        Some(v) => match v {
+                            Val::LiteralIntro(prev) => format!("{}\n{}", prev.data, line),
+                            _ => line,
+                        },
+                        None => line,
+                    };
+                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                }
+                Some(Val::U(0))
+            }
             "nat_to_dec" => {
                 let n = self.count_nat_forced(decl, args.first()?);
                 Some(Val::LiteralIntro(empty_span(n.to_string())))

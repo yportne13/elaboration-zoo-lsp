@@ -768,15 +768,18 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
     // 必须排在单原子实参之前，否则 `(a, b)` 会被 p_atom 的括号原子吃掉后失败。
     let call_args = (
         kw(LParen),
-        // 实参表可跨行（`Eq(zero + n,` + 换行 + `n + zero)`）：逗号之后容许 EndLine。
-        // 不容许的话跨行调用会退化成**元组字面量**（`Eq (Tuple2.mk A B)`），
-        // 于是 `Eq` 只拿到一个实参、`check_universe` 报 `got (y: Tuple2) → Type 0`
-        // （真实示例 `adder_proof` 的 `vec_adder_correct` 返回类型即此）。
+        // 实参表可跨行：`(` 之后、逗号之后、`)` 之前都容许 EndLine。
+        // - 逗号后不容许 ⇒ 跨行调用退化成**元组字面量**（`Eq (Tuple2.mk A B)`），
+        //   `Eq` 只拿到一个实参 ⇒ `expected universe; got (y: Tuple2) → Type 0`；
+        // - `(` 后不容许 ⇒ `PortEntry.mk(` + 换行 直接解析失败（hdl-check 的
+        //   `registerPortTable` 即此）。与 L13 的括号后缀处理同款。
         // `many0_sep`：支持**零元调用** `f()`（L13 表面里大量出现，例如 `combDepth()`）。
+        kw(EndLine).many0(),
         p_raw.many0_sep((kw(Comma), kw(EndLine).many0())),
+        kw(EndLine).many0(),
         kw(RParen),
     )
-        .map(|(_, items, _)| {
+        .map(|(_, _, items, _, _)| {
             items
                 .into_iter()
                 .map(|t| (Either::Icit(Icit::Expl), t))
@@ -1133,12 +1136,70 @@ fn p_raw_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
         })
 }
 
+/// where 子句 → 尾部隐式参数（缺口特性 #7 的脱糖核心）。
+///
+/// `where T: C1` 对每个 (类型名, bound) 造一个隐式参数 `_<trait>_<Type>`，类型是
+/// trait 记录的应用（`Trait Type arg…`）。def 与 **trait 方法签名**共用这同一实现：
+/// hdl-types 的 `trait Data { def :=[T](that: T): Unit where T: Into[Self] }` 依赖它。
+fn where_to_params(
+    params: &mut Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)>,
+    items: Vec<(crate::parser_lib::Span<SmolStr>, Vec<Raw>)>,
+) {
+    for (type_name, bounds) in items {
+        for bound in bounds {
+            // 约束项写成 trait 记录类型： Trait Type arg1 arg2 …
+            let trait_name = match &bound {
+                Raw::Var(n) => n.data.clone(),
+                Raw::App(head, _, _) => match head.as_ref() {
+                    Raw::Var(n) => n.data.clone(),
+                    _ => SmolStr::new(""),
+                },
+                _ => SmolStr::new(""),
+            };
+            let inst_name = SmolStr::new(format!(
+                "_{}_{}",
+                trait_name.to_lowercase(),
+                type_name.data
+            ));
+            let mut app = Raw::App(
+                Box::new(Raw::Var(type_name.clone().map(|_| trait_name.clone()))),
+                Box::new(Raw::Var(type_name.clone())),
+                Either::Icit(Icit::Impl),
+            );
+            // bound 自己的显式实参按应用序追加成隐式实参
+            let mut args: Vec<&Raw> = Vec::new();
+            let mut cur = &bound;
+            while let Raw::App(head, arg, _) = cur {
+                args.push(arg.as_ref());
+                cur = head.as_ref();
+            }
+            for arg in args.into_iter().rev() {
+                app = Raw::App(
+                    Box::new(app),
+                    Box::new(arg.clone()),
+                    Either::Icit(Icit::Impl),
+                );
+            }
+            let name_span = crate::parser_lib::Span {
+                data: inst_name,
+                start_offset: type_name.start_offset,
+                end_offset: type_name.end_offset,
+                path_id: type_name.path_id,
+            };
+            params.push((name_span, app, Icit::Impl));
+        }
+    }
+}
 fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
     (
         kw(DefKeyword),
         // 方法/定义名允许运算符（`def +(v: A): A`）：运算符表达式的脱糖就是
         // 方法调用 `Obj(lhs, op)`，没有这个就声明不出被分发的那个方法。
-        smolstr(Ident).or(smolstr(Op)),
+        // `:=` 是**专属 token**（`AssignEq`，L12 的赋值语法），不在 `Op` 里；
+        // hdl-types 的 `trait Data { def :=[T](that: T): Unit … }` 要声明它。
+        smolstr(Ident)
+            .or(smolstr(Op))
+            .or(kw(AssignEq).map(|s| s.map(|_| SmolStr::new(":=")))),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
@@ -1153,50 +1214,7 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
         .map(|(_, name, params, ret, where_clause, _, body)| {
             let mut params = params;
             if let Some(items) = where_clause {
-                for (type_name, bounds) in items {
-                    for bound in bounds {
-                        // 约束项写成 trait 记录类型： Trait Type arg1 arg2 …
-                        let trait_name = match &bound {
-                            Raw::Var(n) => n.data.clone(),
-                            Raw::App(head, _, _) => match head.as_ref() {
-                                Raw::Var(n) => n.data.clone(),
-                                _ => SmolStr::new(""),
-                            },
-                            _ => SmolStr::new(""),
-                        };
-                        let inst_name = SmolStr::new(format!(
-                            "_{}_{}",
-                            trait_name.to_lowercase(),
-                            type_name.data
-                        ));
-                        let mut app = Raw::App(
-                            Box::new(Raw::Var(type_name.clone().map(|_| trait_name.clone()))),
-                            Box::new(Raw::Var(type_name.clone())),
-                            Either::Icit(Icit::Impl),
-                        );
-                        // bound 自己的显式实参按应用序追加成隐式实参
-                        let mut args: Vec<&Raw> = Vec::new();
-                        let mut cur = &bound;
-                        while let Raw::App(head, arg, _) = cur {
-                            args.push(arg.as_ref());
-                            cur = head.as_ref();
-                        }
-                        for arg in args.into_iter().rev() {
-                            app = Raw::App(
-                                Box::new(app),
-                                Box::new(arg.clone()),
-                                Either::Icit(Icit::Impl),
-                            );
-                        }
-                        let name_span = crate::parser_lib::Span {
-                            data: inst_name,
-                            start_offset: type_name.start_offset,
-                            end_offset: type_name.end_offset,
-                            path_id: type_name.path_id,
-                        };
-                        params.push((name_span, app, Icit::Impl));
-                    }
-                }
+                where_to_params(&mut params, items);
             }
             Decl::Def {
                 name,
@@ -1312,15 +1330,31 @@ fn p_trait_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -
     // 方法签名 + 可选默认体（`def m(x: A): B = body`；特性 #11）
     let p_def_declare = (
         kw(DefKeyword),
-        // 方法名允许运算符（prelude 的 `trait Add { def +(that: T): O }` 依赖这条）
-        smolstr(Ident).or(smolstr(Op)),
+        // 方法名允许运算符（prelude 的 `trait Add { def +(that: T): O }` 依赖这条）；
+        // `:=` 是专属 token（`AssignEq`），见 hdl-types 的 `trait Data`。
+        smolstr(Ident)
+            .or(smolstr(Op))
+            .or(kw(AssignEq).map(|s| s.map(|_| SmolStr::new(":=")))),
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
         (kw(T![:]), p_raw).map(|(_, x)| x),
-        (kw(T![=]), p_raw).map(|(_, x)| x).option(),
+        // **trait 方法签名也允许 where 子句**（与 def 同款脱糖）：
+        // `def :=[T](that: T): Unit where T: Into[Self]`（hdl-types 的 `trait Data`）。
+        ops::p_where_clause.option(),
+        // **默认体**：与 def 体同款（`p_def_body`）——容许 `=` 后换行、`let…;` 语句链、
+        // `{ … }` 块。`p_raw` 只认单表达式，hdl-types 的 `def <>（that） = <换行> let…`
+        // 因此会失败。
+        (kw(T![=]), kw(EndLine).many0(), ops::p_def_body)
+            .map(|(_, _, x)| x)
+            .option(),
     )
-        .map(|(_, name, params, ret, body)| TraitItem::Method(name, params, ret, body));
+        .map(|(_, name, mut params, ret, where_clause, body)| {
+            if let Some(items) = where_clause {
+                where_to_params(&mut params, items);
+            }
+            TraitItem::Method(name, params, ret, body)
+        });
     // 关联类型声明（特性 #12）：`type Elem` / `type Elem = 默认`。
     // L12 没有 type 关键字（它是 Ident 文本），按文本识别。
     let p_assoc_declare = (

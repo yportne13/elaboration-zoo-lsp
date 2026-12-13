@@ -376,10 +376,15 @@ pub(super) fn p_where_clause<'a: 'b, 'b>(
             input = skip_endlines(input);
             let (rest, b) = super::p_raw(input, state)?;
             bounds.push(b);
+            // bound 结束处的**原始**位置（不含其后 EndLine）：where 子句不该吞掉
+            // 项之间/末尾的换行，否则调用方的项分隔符（Semi|EndLine）就匹配不到，
+            // 导致 `trait Data { def :=[…] where T: Into[Self] <换行> def expr … }` 解析失败。
+            let bound_end = rest;
             input = skip_endlines(rest);
             // `,` 后面：Ident + Colon => 新的约束项；否则是同一项的多个 bound
             let Some(t) = input.first() else { break };
             if t.data.1 != Comma {
+                input = bound_end;
                 break;
             }
             let after = skip_endlines(&input[1..]);

@@ -145,9 +145,31 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod prelude_load_tests {
+    /// 装载进度探针（`#[ignore]`）：core + 逐个 HDL 文件**真正装载**（parse + infer），
+    /// 报出第一个装不进去的文件与错误。比批量 parse 探针更权威（后者切块会误报）。
+    #[test]
+    #[ignore]
+    fn probe_hdl_prelude_load() {
+        let mut files: Vec<(&str, &str)> = crate::L13a_hybrid::prelude::PRELUDE_CORE.to_vec();
+        let mut last_ok = String::from("<core>");
+        for (name, src) in crate::L13a_hybrid::prelude::PRELUDE_HDL.iter() {
+            files.push((*name, *src));
+            let mut infer = crate::L13a_hybrid::Infer::new();
+            match crate::L13a_hybrid::prelude::load_list(&mut infer, &files) {
+                Ok(_) => last_ok = name.to_string(),
+                Err(e) => {
+                    println!("[hdl-progress] 卡在 `{name}`（上一个成功: {last_ok}）：{e}");
+                    return;
+                }
+            }
+        }
+        println!("[hdl-progress] 全部 19 个 HDL 文件装载成功");
+    }
+
     /// 一次性**批量**探针：逐 decl 解析 HDL prelude，报出每个文件里解析失败的 decl 头，
     /// 并累积已成功文件的宏导出（后续文件依赖）。用于把「HDL 侧解析缺口」一次性列全，
     /// 避免每修一处都要重跑一次装载。
+    #[ignore]
     #[test]
     fn probe_hdl_parse_per_decl() {
         // 与 `load_list` 同型的累积宏表（`parser_with_macros` 的导出表）

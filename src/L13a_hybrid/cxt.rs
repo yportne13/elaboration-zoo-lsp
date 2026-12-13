@@ -211,6 +211,13 @@ impl Cxt {
                 str_pi(&["code", "module", "signal", "message"], Tm::U(0)),
             )
             .add_builtin(infer, "string_to_global_type", str_pi(&["x"], Tm::U(0)))
+            // 组合环检测（hdl-check-graph）：边表以 `dst|src|cross|leaves` 的换行串到达；
+            // 报告写进 CheckIssues 通道（HDL030 / HDL031）。见 `comb_cycles`。
+            .add_builtin(
+                infer,
+                "check_comb_cycles",
+                str_pi(&["module", "edges"], Tm::U(0)),
+            )
             .add_builtin(
                 infer,
                 "create_global",
