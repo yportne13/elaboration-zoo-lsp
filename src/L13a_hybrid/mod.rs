@@ -890,6 +890,10 @@ pub struct Infer {
     /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
     /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
     pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
+    /// 期望类型定向的投影派发提示（2026-12-09，旧 L13a 修法回移植）：
+    /// `check` 在投影位置设置 `(方法名, 期望类型)`，`trait_wrap` 只在同名方法上用它，
+    /// 且仅当该 trait 恰有一个 out 位时生效。
+    pub(crate) out_hint: Option<(SmolStr, Val)>,
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
@@ -976,6 +980,7 @@ impl Infer {
             trait_definition: FxHashMap::default(),
             trait_supertraits: FxHashMap::default(),
             trait_assoc: FxHashMap::default(),
+            out_hint: None,
             quoted: std::cell::RefCell::new(Vec::new()),
             inherent_seq: 0,
             trait_out_param: FxHashMap::default(),

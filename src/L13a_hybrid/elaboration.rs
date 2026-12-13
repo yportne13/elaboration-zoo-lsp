@@ -219,6 +219,18 @@ impl Infer {
                 compiler.compile(self, typ, tm.clone(), &clauses, cxt, expected)?;
                 Ok(Tm::Match(Box::new(tm), compiler.pats))
             }
+            // 期望类型定向的投影派发（2026-12-09，旧 L13a 修法回移植）：
+            // `x.into : UInt[vw]` 这类「out 参数由期望类型决定」的投影，靠 infer 模式
+            // 选实例会先命中兜底（`impl[T] Into[T] for T`）⇒ 结果类型是 Self，与期望不等。
+            // 这里把期望类型作为提示交给 trait_wrap；没有合格实例时退回无提示路径。
+            (Raw::Obj(x, f), expected) => {
+                let saved = self.out_hint.replace((f.data.clone(), expected.clone()));
+                let inferred = self.infer_expr(cxt, Raw::Obj(x, f));
+                self.out_hint = saved;
+                let (t_inferred, inferred_type) = self.insert(cxt, inferred)?;
+                self.unify_catch(decl, cxt, expected, inferred_type)?;
+                Ok(t_inferred)
+            }
             // 一般情形：推断 + 合一
             (t, expected) => {
                 let x = self.infer_expr(cxt, t);
@@ -1070,6 +1082,9 @@ impl Infer {
                     .get(trait_name.data.as_str())
                     .cloned()
                     .ok_or_else(|| Error::new(format!("trait `{}` not declared", trait_name.data)))?;
+                // 期望类型定向派发需要**未过滤**的实参（含 out 位的声明值），
+                // 先留一份再过滤（2026-12-09，旧 L13a 修法回移植）。
+                let full_args = trait_param.clone();
                 let trait_param = trait_param
                     .into_iter()
                     .zip(out_param.iter())
@@ -1082,6 +1097,7 @@ impl Infer {
                         name: trait_name.data.to_string(),
                         arguments: trait_param,
                     },
+                    full_arguments: full_args,
                     dependencies: List::new(),
                     lvl: trait_name.clone().map(|_| SmolStr::new(&typ_name)),
                 };
@@ -1398,6 +1414,109 @@ impl Infer {
     /// 断言让 Synth 试解；命中后拼一个 Let 包裹的「实例参数应用」项交给常规
     /// 推断（`$this` / `$$` 合成参数 + 方法 β 应用）。找不到可解候选报
     /// `has no object`（与 L09 的投影失败口径一致）。
+    /// `Tm` → `Raw` 的回写（2026-12-09，旧 L13a 修法回移植）：期望类型定向派发与
+    /// 「具体化实参的应用链」都要把已检查的项送回语法层再精化。只走规范形态；
+    /// 无法走查的形态返回 None（调用方退回更保守的路径）。
+    fn tm_to_raw(&self, cxt: &Cxt, tm: &Tm) -> Option<Raw> {
+        Some(match tm {
+            Tm::Var(ix) => {
+                let name = cxt.names().iter().nth(ix.0 as usize)?.clone();
+                Raw::Var(empty_span(name))
+            }
+            Tm::Decl(n) | Tm::Prim(n) => Raw::Var(empty_span(n.clone())),
+            Tm::U(u) => Raw::U(*u),
+            Tm::LiteralType => Raw::Var(empty_span(SmolStr::new("String"))),
+            Tm::LiteralIntro(s) => Raw::LiteralIntro(s.clone()),
+            Tm::App(f, a, i) => Raw::App(
+                Box::new(self.tm_to_raw(cxt, f)?),
+                Box::new(self.tm_to_raw(cxt, a)?),
+                Either::Icit(*i),
+            ),
+            Tm::Obj(h, n) => Raw::Obj(Box::new(self.tm_to_raw(cxt, h)?), n.clone()),
+            Tm::Pi(n, i, a, b) => Raw::Pi(
+                n.clone(),
+                *i,
+                Box::new(self.tm_to_raw(cxt, a)?),
+                Box::new(self.tm_to_raw(cxt, b)?),
+            ),
+            Tm::Lam(n, i, b) => Raw::Lam(
+                n.clone(),
+                Either::Icit(*i),
+                Box::new(self.tm_to_raw(cxt, b)?),
+            ),
+            Tm::Sum(n, params, _) => {
+                let mut out = Raw::Var(n.clone());
+                for (_, v, _, i) in params.iter() {
+                    out = Raw::App(Box::new(out), Box::new(self.tm_to_raw(cxt, v)?), Either::Icit(*i));
+                }
+                out
+            }
+            Tm::SumCase { case_name, datas, .. } => {
+                let mut out = Raw::Var(case_name.clone());
+                for (_, v, i) in datas.iter() {
+                    out = Raw::App(Box::new(out), Box::new(self.tm_to_raw(cxt, v)?), Either::Icit(*i));
+                }
+                out
+            }
+            _ => return None,
+        })
+    }
+
+    /// `Raw` 里的**变量替换**：`Raw::Var(name)` → `rep`（不在同名绑定器下替换，
+    /// 避免遮蔽捕获）。只用于期望类型定向派发：把 trait 的 out 参数名换成期望项。
+    fn raw_subst_var(t: &Raw, name: &str, rep: &Raw) -> Raw {
+        match t {
+            Raw::Var(x) if x.data == name => rep.clone(),
+            Raw::Var(_) | Raw::U(_) | Raw::LiteralIntro(_) | Raw::Quoted(_) => t.clone(),
+            Raw::Hole => t.clone(),
+            Raw::Obj(h, f) => Raw::Obj(Box::new(Self::raw_subst_var(h, name, rep)), f.clone()),
+            Raw::App(f, a, i) => Raw::App(
+                Box::new(Self::raw_subst_var(f, name, rep)),
+                Box::new(Self::raw_subst_var(a, name, rep)),
+                i.clone(),
+            ),
+            Raw::Lam(x, i, b) => Raw::Lam(
+                x.clone(),
+                i.clone(),
+                Box::new(Self::raw_subst_var(b, name, rep)),
+            ),
+            Raw::Pi(x, i, a, b) => Raw::Pi(
+                x.clone(),
+                *i,
+                Box::new(Self::raw_subst_var(a, name, rep)),
+                Box::new(Self::raw_subst_var(b, name, rep)),
+            ),
+            Raw::Let(x, ty, v, b) => Raw::Let(
+                x.clone(),
+                Box::new(Self::raw_subst_var(ty, name, rep)),
+                Box::new(Self::raw_subst_var(v, name, rep)),
+                Box::new(Self::raw_subst_var(b, name, rep)),
+            ),
+            Raw::Match(s, arms) => Raw::Match(
+                Box::new(Self::raw_subst_var(s, name, rep)),
+                arms.iter()
+                    .map(|(p, b)| (p.clone(), Self::raw_subst_var(b, name, rep)))
+                    .collect(),
+            ),
+            Raw::Sum(n, params, cases, u) => Raw::Sum(
+                n.clone(),
+                params
+                    .iter()
+                    .map(|(x, i, t)| (x.clone(), *i, Self::raw_subst_var(t, name, rep)))
+                    .collect(),
+                cases.clone(),
+                *u,
+            ),
+            Raw::SumCase { typ, case_name, datas } => Raw::SumCase {
+                typ: Box::new(Self::raw_subst_var(typ, name, rep)),
+                case_name: case_name.clone(),
+                datas: datas
+                    .iter()
+                    .map(|(x, v, i)| (x.clone(), Self::raw_subst_var(v, name, rep), *i))
+                    .collect(),
+            },
+        }
+    }
     fn trait_wrap(
         &mut self,
         cxt: &Cxt,
@@ -1444,6 +1563,13 @@ impl Infer {
         let wildcard = Val::Flex(MetaVar(u32::MAX), List::new());
         // clone 方法表（旧实现同款；trait_wrap 每调用一次的已知成本项）
         let table = self.trait_definition.clone();
+        // 期望类型提示（2026-12-09，旧 L13a 修法回移植）：`check` 在投影位置设置；
+        // 只在同名方法、且该 trait 恰有一个 out 位时生效。
+        let hint: Option<Val> = self
+            .out_hint
+            .as_ref()
+            .filter(|(m, _)| m.as_str() == t.data.as_str())
+            .map(|(_, e)| e.clone());
         let mut traits = Vec::new();
         let mut has_method = false;
         for (trait_name, (trait_params, out_param, methods)) in table.iter() {
@@ -1456,20 +1582,41 @@ impl Infer {
             if !args.is_empty() {
                 args[0] = recv_typ.clone();
             }
+            // **具体化 trait 实参**（2026-12-09，旧 L13a 修法回移植）：只对**无 out 位**
+            // 的 trait 做——有 out 位时过滤后的断言位置与合成 let 的参数位对不齐。
+            // 具体化后方法签名里的参数类型跟着实例化，`x => x.zz_expr` 的 x 不再是
+            // 未解 meta（此前整片 cannot project field）。
+            let mut instantiated: Option<Vec<Val>> = None;
+            if out_param.iter().all(|x| !*x) && !args.is_empty() {
+                if let Some(filled) = self
+                    .trait_solver
+                    .instantiate_for(trait_name, &recv_typ, &wildcard)
+                {
+                    if filled.len() == args.len() {
+                        args = filled.clone();
+                        instantiated = Some(filled);
+                    }
+                }
+            }
             self.trait_solver.clean();
-            // 保留求解器给出的**实例名**（`Instance.lvl`）：它就是 `$$`（记录字典）
-            // 那一项的实参。只当布尔判定用会丢信息——投影结果的类型会停在
-            // `Π($$ : Trait …)` 上（`def ! : Self` 这类方法因此在下一层投影失败）。
-            let solved = self.trait_solver.synth(Assertion {
+            let assertion = Assertion {
                 name: trait_name.clone(),
                 arguments: args.clone(),
-            });
-            if solved.is_some() {
+            };
+            let synth_ok = match &hint {
+                Some(exp) if out_param.iter().filter(|x| **x).count() == 1 => self
+                    .trait_solver
+                    .synth_hinted(assertion, out_param, exp)
+                    .is_some(),
+                _ => self.trait_solver.synth(assertion).is_some(),
+            };
+            if synth_ok {
                 traits.push((
                     trait_name.clone(),
                     trait_params.clone(),
                     method.clone(),
-                    solved.clone().unwrap(),
+                    instantiated,
+                    out_param.clone(),
                 ));
             }
         }
@@ -1477,7 +1624,8 @@ impl Infer {
             trait_name,
             trait_params,
             (methods_name, methods_params, ret_type, _default),
-            inst_lvl,
+            instantiated,
+            out_param,
         )) = traits.into_iter().next()
         else {
             if has_method {
@@ -1488,53 +1636,71 @@ impl Infer {
             }
             return Ok(None);
         };
-        //
-        // 通用记录路径（下面那段合成）在多参数 trait 上会留下**部分应用**
-        // （尾部字典 `$$` 靠隐式插入，插不进去），接收者类型随之变成
-        // `Π($$$ : …)`；索引族/复合自类型还会撞上「刚性对刚性」的实例匹配。
-        //
-        // inherent 方法的限定 def 是一等公民：它的 `this` domain 写着自类型形状，
-        // 与接收者类型做一级结构匹配即可解出全部 impl 参数，再逐个显式应用。
-        // 非 inherent trait（`Add` 等）不在此列——它们今天走通用路径是对的。
-        // 注意：parser 给**非裸类型名**（`impl[T, len] Vec[T] len`）合成的名字是
-        // `$inherent`（无类型后缀），裸名才是 `$inherent$Type`；唯一化再追加 `#n`。
-        // 所以门限必须用前缀 `$inherent`（而不是 `$inherent$`）。
+        // ── inherent trait：命名空间派发兜底（本轮既有机制） ───────────────
+        // 通用记录路径在多参数 trait 上会留下部分应用（尾部字典没填）；索引族/复合
+        // 自类型还会撞「刚性对刚性」。inherent 方法的限定 def 是一等公民，用结构匹配
+        // 解出全部 impl 参数再显式应用。非 inherent trait（`Add` 等）不走这条。
         if trait_name.starts_with("$inherent") {
             let recv_deep = self.force_deep(decl, recv_typ.clone());
             if let Some(r) = self.namespace_project(cxt, &t, &x, recv_deep) {
                 return r.map(Some);
             }
         }
-        // 合成项：let $m : Π(params ++ [$this: Self, $$: Trait self params] ++ methodParams)
-        //              -> ret = λ... . $$.$m $this args ; $m x
-        // `Self` 必须绑到**接收者的具体类型**上：否则它是未约束的隐式 binder，
-        // 应用结果的类型会停在 `Flex` 上（外层再投影就 `cannot project field`）。
-        // 真实 prelude 的 `trait Not { def ! : Self }` 正是这种「返回 Self」的形状。
-        // 用预检查项（`Raw::Quoted`）承载具体类型：它自己的类型是宇宙，正好可作 binder 类型。
-        let self_raw = {
-            let tm = self.quote(decl, cxt.lvl, recv_typ.clone());
-            let idx = self.intern_quoted(tm, Val::U(0));
-            Raw::Quoted(idx)
+        // **out 位钉成期望类型**（2026-12-09，旧 L13a 修法回移植）：期望已知且 trait
+        // 恰一个 out 位时，把合成项断言里该位、返回类型以及方法参数里的 out 参数名
+        // 都换成期望项（`quote` → `tm_to_raw` 引回）。否则派发项的 out 是未解 meta，
+        // 兜底实例（`impl[T] Into[T] for T`）会先把它解成 Self。
+        let out_pos = out_param.iter().position(|x| *x);
+        let exp_raw: Option<Raw> = hint
+            .as_ref()
+            .filter(|_| out_param.iter().filter(|x| **x).count() == 1)
+            .and_then(|exp| {
+                let tm = self.quote(decl, cxt.lvl, exp.clone());
+                self.tm_to_raw(cxt, &tm)
+            });
+        let (ret_type, methods_params) = match (&exp_raw, out_pos) {
+            (Some(exp), Some(oi)) if oi > 0 => {
+                let out_name = trait_params[oi].0.data.clone();
+                let sub = |t: &Raw| Self::raw_subst_var(t, out_name.as_str(), exp);
+                (
+                    sub(&ret_type),
+                    methods_params
+                        .iter()
+                        .map(|(n, ty, ic)| (n.clone(), sub(ty), *ic))
+                        .collect::<Vec<_>>(),
+                )
+            }
+            _ => (ret_type.clone(), methods_params.clone()),
         };
+        // 合成项：let $m : Π(params ++ [$$: Trait self params, $this: Self] ++ methodParams)
+        //              -> ret = λ... . $$.$m $this args ; $m …
+        //
+        // **`$$` 必须排在 `$this` 之前**（2026-12-09）：派发项只给一个显式实参，
+        // 它之前的隐式位（Self / T / $$）由隐式插入补齐、`x` 落到 `$this` 上；
+        // 若 `$$` 排在 `$this` 之后，应用后类型停在 `Π($$: Trait…)`，继续投影会把
+        // 接收者当成函数类型 ⇒ 派发 no-candidate。
         let params = {
             let mut params = trait_params.clone();
+            params.push((
+                methods_name.clone().map(|_| SmolStr::new("$$")),
+                {
+                    let mut ret =
+                        Raw::Var(methods_name.clone().map(|_| SmolStr::new(&trait_name)));
+                    for (i, x) in trait_params.iter().enumerate() {
+                        let arg = match (&exp_raw, out_param.get(i)) {
+                            (Some(exp), Some(true)) if i > 0 => exp.clone(),
+                            _ => Raw::Var(x.0.clone()),
+                        };
+                        ret = Raw::App(Box::new(ret), Box::new(arg), Either::Icit(Icit::Impl));
+                    }
+                    ret
+                },
+                Icit::Impl,
+            ));
             params.push((
                 methods_name.clone().map(|_| SmolStr::new("$this")),
                 Raw::Var(methods_name.clone().map(|_| SmolStr::new("Self"))),
                 Icit::Expl,
-            ));
-            params.push((
-                methods_name.clone().map(|_| SmolStr::new("$$")),
-                trait_params
-                    .iter()
-                    .map(|x| x.0.clone())
-                    .fold(
-                        Raw::Var(methods_name.clone().map(|_| SmolStr::new(&trait_name))),
-                        |ret, x| {
-                            Raw::App(Box::new(ret), Box::new(Raw::Var(x)), Either::Icit(Icit::Impl))
-                        },
-                    ),
-                Icit::Impl,
             ));
             params.append(&mut methods_params.clone());
             params
@@ -1551,33 +1717,6 @@ impl Infer {
             ),
             |ret, (x, icit)| Raw::App(Box::new(ret), Box::new(x), Either::Icit(icit)),
         );
-        // 只有 `Self` 一个参数的 trait：参数表里没有未知量，可以把 `Self` 与字典
-        // **完全显式**地传进去 ⇒ 投影结果的类型是具体的（`def ! : Self` 这类形状因此可用）。
-        // 多参数 trait 不走这条：其余参数（`Ok`/`Err`/`O` …）的值只能靠隐式插入与求解，
-        // 显式传 `Self` 反而会把它们的 meta 解错（实测 `result.ok_to_option` 的
-        // `Result[E, r]` vs `Result[A, E]`）。
-        let explicit_self = trait_params.len() == 1;
-        let applied = if explicit_self {
-            Raw::App(
-                Box::new(Raw::App(
-                    Box::new(Raw::App(
-                        Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
-                        Box::new(self_raw.clone()),
-                        Either::Icit(Icit::Impl),
-                    )),
-                    x.clone(),
-                    Either::Icit(Icit::Expl),
-                )),
-                Box::new(Raw::Var(inst_lvl)),
-                Either::Icit(Icit::Impl),
-            )
-        } else {
-            Raw::App(
-                Box::new(Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))))),
-                x.clone(),
-                Either::Icit(Icit::Expl),
-            )
-        };
         let decl_raw = Raw::Let(
             methods_name.clone().map(|x| SmolStr::new(format!("${x}"))),
             Box::new(params.iter().rev().fold(ret_type.clone(), |a, b| {
@@ -1586,13 +1725,48 @@ impl Infer {
             Box::new(params.iter().rev().fold(body, |a, b| {
                 Raw::Lam(b.0.clone(), Either::Icit(b.2), Box::new(a))
             })),
-            // `Self` 是记录的隐式首参：把**接收者的类型**作为它的实参传进去。
-            // 不传的话 `Self` 会停在未约束的 meta 上，应用结果的类型就不是具体类型
-            // （`trait Not { def ! : Self }` 这类「返回 Self」的方法会因此在外层投影失败）。
-            Box::new(applied),
+            Box::new({
+                // **具体化实参的应用链**（2026-12-09）：推导出的 trait 实参作为项喂回
+                // `$m`（icit 取合成 let 的 trait 参数位），方法签名里的绑定器类型随之
+                // 实例化。任一实参转不回 Raw ⇒ 退回单实参应用。
+                let mut call =
+                    Raw::Var(methods_name.clone().map(|x| SmolStr::new(format!("${x}"))));
+                if let Some(vals) = &instantiated {
+                    let raw_args: Option<Vec<Raw>> = vals
+                        .iter()
+                        .map(|v| {
+                            let tm = self.quote(decl, cxt.lvl, v.clone());
+                            self.tm_to_raw(cxt, &tm)
+                        })
+                        .collect();
+                    if let Some(raw_args) = raw_args {
+                        for (i, a) in raw_args.into_iter().enumerate() {
+                            let icit = trait_params.get(i).map(|p| p.2).unwrap_or(Icit::Impl);
+                            call = Raw::App(Box::new(call), Box::new(a), Either::Icit(icit));
+                        }
+                    }
+                }
+                call
+            }),
         );
-        Ok(Some(self.infer_expr(cxt, decl_raw)?))
-    }
+        // **接收者在项层应用，不再重精化其 Raw**（2026-12-10，旧 L13a 修法回移植）：
+        // 接收者表达式已由调用方精化过（`tm`）；把它的 Raw 塞回合成项会让每个投影
+        // 重新精化整棵接收者子树（长链因此指数爆炸）。这里只让合成项产生派发 shim，
+        // 事后 insert 隐式参数并 `Tm::App` 到 `tm` 上。
+        let (shim_tm, shim_ty) = self.infer_expr(cxt, decl_raw)?;
+        let (ins_tm, ins_ty) = self.insert(cxt, Ok((shim_tm, shim_ty)))?;
+        let recv_val = self.eval(decl, &cxt.env, &tm);
+        match self.force(decl, ins_ty) {
+            Val::Pi(_, icit, dom, cl) => {
+                self.unify_catch(decl, cxt, recv_typ.clone(), (*dom).clone())?;
+                let ret_ty = self.closure_apply(decl, &cl, recv_val);
+                Ok(Some((
+                    Tm::App(Box::new(ins_tm), Box::new(tm), icit),
+                    ret_ty,
+                )))
+            }
+            _ => Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data))),
+        }    }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();

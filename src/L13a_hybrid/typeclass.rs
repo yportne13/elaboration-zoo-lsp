@@ -24,6 +24,9 @@ pub struct Assertion {
 #[derive(Debug, Clone)]
 pub struct Instance {
     pub assertion: Assertion,
+    /// **未过滤**的实参向量（含 out 位）：期望类型定向派发要用 out 位的声明值
+    /// 与期望比对（2026-12-09，旧 L13a 修法回移植）。
+    pub full_arguments: Vec<Val>,
     pub dependencies: List<Assertion>,
     pub lvl: Span<SmolStr>,
 }
@@ -92,6 +95,8 @@ pub struct Synth {
     pub class_instances: FxHashMap<String, Vec<Instance>>,
     /// Information about each `subgoal` being solved.
     assertion_table: Vec<(Assertion, TableEntry)>,
+    /// 期望类型定向派的过滤提示：`(out 掩码, 期望类型)`，只作用于根目标。
+    out_hint: Option<(Vec<bool>, Val)>,
     /// The "final" answer for the algorithm.
     root_answer: Option<Span<SmolStr>>,
 }
@@ -116,6 +121,106 @@ impl Synth {
             .push(instance);
     }
 
+    /// 用实例的**声明实参**具体化 trait 参数（2026-12-09，旧 L13a 修法回移植）。
+    ///
+    /// `trait_wrap` 过去给 Self 之外的 trait 参数一律填空通配，于是方法签名里提到
+    /// 这些参数的绑定器类型仍是未解 meta（`x : ?T` ⇒ `x.f` 报 cannot project）。
+    /// 这里对每个候选实例把 `recv` 与断言第 1 实参做一阶匹配，成功则用替换把其余
+    /// 实参**具体化**（未绑定位退回通配）；返回值与实例断言实参同长（含第 1 位 = recv）。
+    pub fn instantiate_for(&self, trait_name: &str, recv: &Val, wildcard: &Val) -> Option<Vec<Val>> {
+        let instances = self.class_instances.get(trait_name)?;
+        for inst in instances {
+            let args = &inst.assertion.arguments;
+            let Some((first, rest)) = args.split_first() else {
+                continue;
+            };
+            let mut subst = FxHashMap::default();
+            if !Self::val_match(recv, first, &mut subst) {
+                continue;
+            }
+            let mut out = Vec::with_capacity(args.len());
+            out.push(recv.clone());
+            for pat in rest {
+                out.push(Self::subst_instance_arg(pat, &subst).unwrap_or_else(|| wildcard.clone()));
+            }
+            // 还有通配（未绑定的实例 rigid）就换下一个实例：通配不能进 quote
+            // （`quote` 会 force 它，`MetaVar(u32::MAX)` 在 meta 表里越界）。
+            if out.iter().any(|v| matches!(v, Val::Flex(m, _) if m.0 == u32::MAX)) {
+                continue;
+            }
+            return Some(out);
+        }
+        None
+    }
+
+    /// 把实例模式里的裸 Rigid 依替换具体化；未绑定 / 无法走查的形态返回 None。
+    fn subst_instance_arg(v: &Val, subst: &FxHashMap<u32, Val>) -> Option<Val> {
+        match v {
+            Val::Rigid(x, sp) if sp.is_empty() => subst.get(&x.0).cloned(),
+            Val::Rigid(..) => None,
+            Val::Sum(n, params, cases) => {
+                let mut ps = Vec::with_capacity(params.len());
+                for (nm, val, ty, i) in params.iter() {
+                    ps.push((
+                        nm.clone(),
+                        std::rc::Rc::new(Self::subst_instance_arg(val, subst)?),
+                        std::rc::Rc::new(Self::subst_instance_arg(ty, subst)?),
+                        *i,
+                    ));
+                }
+                Some(Val::Sum(n.clone(), std::rc::Rc::new(ps), cases.clone()))
+            }
+            Val::SumCase { typ, case_name, datas } => {
+                let mut ds = Vec::with_capacity(datas.len());
+                for (nm, val, i) in datas.iter() {
+                    ds.push((nm.clone(), std::rc::Rc::new(Self::subst_instance_arg(val, subst)?), *i));
+                }
+                Some(Val::SumCase {
+                    typ: std::rc::Rc::new(Self::subst_instance_arg(typ, subst)?),
+                    case_name: case_name.clone(),
+                    datas: std::rc::Rc::new(ds),
+                })
+            }
+            Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// 期望类型定向派的**实例过滤**（2026-12-09）：实例断言第 1 实参与 `recv`
+    /// 一阶匹配得到替换后，out 位代入的声明值必须与 `expected` 再匹配一次。
+    /// 兜底实例（`impl[T] Into[T] for T`）的 out 位与 self 同源，代入后 = recv
+    /// ≠ expected，自然被排除；具体实例的 out 位代入后 = expected ✓。
+    pub fn out_param_candidate(&self, inst: &Instance, recv: &Val, expected: &Val, out_mask: &[bool]) -> bool {
+        let full = &inst.full_arguments;
+        if full.len() != out_mask.len() {
+            return false;
+        }
+        let mut subst = FxHashMap::default();
+        if !Self::val_match(recv, &full[0], &mut subst) {
+            return false;
+        }
+        for (i, is_out) in out_mask.iter().enumerate().skip(1) {
+            if !*is_out {
+                continue;
+            }
+            let Some(concrete) = Self::subst_instance_arg(&full[i], &subst) else {
+                return false;
+            };
+            let mut s2 = FxHashMap::default();
+            if !Self::val_match(expected, &concrete, &mut s2) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 带期望类型过滤的求解入口：只对**根目标**的实例集合做 out 位过滤。
+    pub fn synth_hinted(&mut self, assertion: Assertion, out_mask: &[bool], expected: &Val) -> Option<Span<SmolStr>> {
+        self.out_hint = Some((out_mask.to_vec(), expected.clone()));
+        let r = self.synth(assertion);
+        self.out_hint = None;
+        r
+    }
     pub fn clean(&mut self) {
         self.generator_stack.clear();
         self.resume_stack.clear();
@@ -367,7 +472,22 @@ impl Synth {
             },
         ));
         // Find instances to try for this subgoal.
-        let instances = self.class_instances.get(&subgoal.name).unwrap().clone();
+        let mut instances = self.class_instances.get(&subgoal.name).unwrap().clone();
+        // 根目标的期望定向过滤（2026-12-09）：只保留 out 位代入后与期望匹配的实例。
+        if self.generator_stack.is_empty() {
+            if let Some((mask, expected)) = self.out_hint.clone() {
+                if let Some(recv) = subgoal.arguments.first().cloned() {
+                    let kept: Vec<Instance> = instances
+                        .iter()
+                        .filter(|i| self.out_param_candidate(i, &recv, &expected, &mask))
+                        .cloned()
+                        .collect();
+                    if !kept.is_empty() {
+                        instances = kept;
+                    }
+                }
+            }
+        }
         // Try instances from the beginning (more specific first).
         let index = 0usize;
         // Always push a generator node.
