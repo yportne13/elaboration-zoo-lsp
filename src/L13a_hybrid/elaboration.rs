@@ -1112,7 +1112,12 @@ impl Infer {
                     .filter(|x| !*x.1)
                     .map(|x| x.0)
                     .collect::<Vec<_>>();
-                let typ_name = format!("{:?}{:?}", trait_name.data, trait_param);
+                // 实例记录（trait 字典 def）的名字必须**唯一标识这个 impl**。
+                // 用**过滤前**的实参：out 位的值也是区分不同 impl 的关键——
+                // `Into` 的参数全是 out 位，过滤后只剩 `[Self]`，于是
+                // `impl Into[Bool] for Boolean` 与 `impl Into[String] for Boolean`
+                // 会撞同一个名字 `Into[Boolean]` ⇒ redefine（hdl-types 装载失败）。
+                let typ_name = format!("{:?}{:?}", trait_name.data, full_args);
                 let inst = Instance {
                     assertion: Assertion {
                         name: trait_name.data.to_string(),

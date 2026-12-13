@@ -145,6 +145,75 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod prelude_load_tests {
+    /// 前缀二分探针（`#[ignore]`）：core + hdl-core/check/check-graph + **hdl-types 的前 k 个 decl**，
+    /// 找到第一个装不进去的 k 并打印其 decl 头。用于精化层缺口的精确定位。
+    #[test]
+    #[ignore]
+    fn probe_hdl_types_prefix() {
+        let core: Vec<(&str, &str)> = crate::L13a_hybrid::prelude::PRELUDE_CORE.to_vec();
+        let base: Vec<(&str, &str)> = crate::L13a_hybrid::prelude::PRELUDE_HDL[..3].to_vec(); // core/check/check-graph
+        let types: &str = crate::L13a_hybrid::prelude::PRELUDE_HDL[3].1; // hdl-types
+        let pre = crate::L13a_hybrid::preprocess(types);
+        // 按行首 decl 关键字切块（`impl[` 也匹配）
+        // 从第一个 decl 开始记录（前面的注释/空行前言随前缀一起带上是无害的）
+        let mut cuts: Vec<usize> = Vec::new();
+        let mut off = 0usize;
+        for line in pre.split_inclusive('\n') {
+            if off > 0
+                && (line.starts_with("def ")
+                    || line.starts_with("enum ")
+                    || line.starts_with("struct ")
+                    || line.starts_with("impl ")
+                    || line.starts_with("impl[")
+                    || line.starts_with("trait ")
+                    || line.starts_with("macro_rules!")
+                    || line.starts_with("class ")
+                    || line.starts_with("println"))
+            {
+                cuts.push(off);
+            }
+            off += line.len();
+        }
+        println!("[prefix-probe] hdl-types 共 {} 个 decl 块（首块起于 {}）", cuts.len(), cuts.first().copied().unwrap_or(0));
+        let mut last_ok = 0usize;
+        for k in 1..=cuts.len() {
+            let end = if k < cuts.len() { cuts[k] } else { pre.len() };
+            let prefix: &'static str = Box::leak(pre[..end].to_string().into_boxed_str());
+            let mut files: Vec<(&'static str, &'static str)> = Vec::new();
+            files.extend(core.iter().copied());
+            files.extend(base.iter().copied());
+            files.push(("hdl-types", prefix));
+            let mut infer = crate::L13a_hybrid::Infer::new();
+            match crate::L13a_hybrid::prelude::load_list(&mut infer, &files) {
+                Ok(_) => { last_ok = k; }
+                Err(e) => {
+                    let head = pre[cuts[k - 1]..end].trim_start().chars().take(110).collect::<String>();
+                    println!("[prefix-probe] k={k} 失败（上一个成功 {last_ok}）：{e}");
+                    println!("[prefix-probe] decl 头：{head}");
+                    // 隔离 A：只装「第一个 decl … 到 k-1」+ **单独** k（不带 6..k-1 中间块）
+                    let only_k: &'static str = Box::leak(pre[..end].to_string().into_boxed_str());
+                    let _ = only_k;
+                    // 隔离 B：只装第 k 个 decl 自身（core+3 个 hdl 后）
+                    let last_start = *cuts.last().unwrap_or(&0);
+                    let _ = last_start;
+                    let single_start = cuts[k - 1];
+                    let single: &'static str = Box::leak(pre[single_start..end].to_string().into_boxed_str());
+                    let mut f2: Vec<(&'static str, &'static str)> = Vec::new();
+                    f2.extend(core.iter().copied());
+                    f2.extend(base.iter().copied());
+                    f2.push(("hdl-types", single));
+                    let mut i2 = crate::L13a_hybrid::Infer::new();
+                    match crate::L13a_hybrid::prelude::load_list(&mut i2, &f2) {
+                        Ok(_) => println!("[prefix-probe] 隔离B（仅该 decl）成功 ⇒ 与前面块有关"),
+                        Err(e2) => println!("[prefix-probe] 隔离B（仅该 decl）也失败：{e2}"),
+                    }
+                    return;
+                }
+            }
+        }
+        println!("[prefix-probe] hdl-types 全部前缀装载成功");
+    }
+
     /// 装载进度探针（`#[ignore]`）：core + 逐个 HDL 文件**真正装载**（parse + infer），
     /// 报出第一个装不进去的文件与错误。比批量 parse 探针更权威（后者切块会误报）。
     #[test]

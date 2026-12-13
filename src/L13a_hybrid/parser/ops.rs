@@ -213,6 +213,18 @@ fn expr_bp<'a: 'b, 'b>(
             input = &input[2..];
             continue;
         }
+        // `:=`（AssignEq）在**表达式位置**也是运算符：`let _ = out.valid := input.valid;`
+        // 脱糖成方法调用 `Obj(lhs, ":=") rhs`（与 trait 里声明的 `def :=` 配套；
+        // 语句块里的赋值由 `parse_block_items` 另行处理）。右结合、最低优先级。
+        // **必须排在 `kind != Op` 的兜底 break 之前**：AssignEq 不是 Op。
+        // hdl-stream 的 `streamConnectUInt` 等整片依赖这条。
+        if input[0].data.1 == crate::L13a_hybrid::parser::lex::TokenKind::AssignEq {
+            let (rest, rhs) = expr_bp(1, &input[1..], state)?;
+            let m = Raw::Obj(Box::new(lhs), input[0].clone().map(|_| SmolStr::new(":=")));
+            lhs = Raw::App(Box::new(m), Box::new(rhs), Either::Icit(Icit::Expl));
+            input = rest;
+            continue;
+        }
         if kind != Op {
             break;
         }
