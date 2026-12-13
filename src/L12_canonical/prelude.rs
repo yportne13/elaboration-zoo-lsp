@@ -166,6 +166,46 @@ println(nat_to_bool zero)
     /// 这条曾经 `#[ignore]`，卡点依次是 `calc` 宏 matcher（§8）、`vec` 索引 impl（§10）、
     /// `vec`/`list` 的索引族派发（§14/§16）、`string` 的基元类型派发（§17）。
     #[test]
+    /// **真实证明文件**（在完整 15 文件 core prelude 之上）：
+    /// `rfl` 反射、prelude 归纳引理（`add_comm` / `add_assoc`）、`calc` 链式证明，
+    /// 并以计算出的 `Nat` 输出作为可观测断言。
+    ///
+    /// 与上一条的区别：不只是「能装载/能跑一行」，而是**证明项真的通过检查**，
+    /// 且证明用到的引理是 prelude 里**已经证过**的定理。
+    #[test]
+    fn prelude_core_full_proof_file() {
+        let out = run_with_list(
+            PRELUDE_CORE,
+            r#"
+def two: Nat = succ (succ zero)
+def four: Nat = succ (succ two)
+
+/// 具体计算：反射即可（`nat_add` 对具体值定义性地归约）
+def p_refl: Eq (two + two) four = rfl
+
+/// prelude 的交换律（归纳证明）直接用在具体值上
+def p_comm: Eq (two + two) (two + two) = add_comm two two
+
+/// 结合律
+def p_assoc: Eq ((two + two) + two) (two + (two + two)) = add_assoc two two two
+
+/// `calc` 链：一步走完，但走的是宏展开路径（let 链 + trans 组合）
+def p_chain: Eq ((two + two) + two) (two + (two + two)) =
+    calc {
+        (two + two) + two = two + (two + two) by add_assoc two two two
+    }
+
+println(two * two)
+"#,
+            0,
+        )
+        .expect("真实证明文件应在完整 core prelude 上通过");
+        assert_eq!(
+            out.trim(),
+            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+            "2 * 2 应为 4，实际: {out}"
+        );
+    }
     fn prelude_core_full_loads_and_runs_user_program() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(
@@ -175,3 +215,4 @@ println(nat_to_bool zero)
         );
     }
 }
+

@@ -1567,6 +1567,8 @@ fn p_macro_matcher_single<'a: 'b, 'b>(
         .or(smolstr(Semi).map(|span| MacroMatcher::Token(Semi, span)))
         .or(smolstr(Comma).map(|span| MacroMatcher::Token(Comma, span)))
         .or(smolstr(CaseKeyword).map(|span| MacroMatcher::Token(CaseKeyword, span)))
+        // `by`（calc 链的步骤分隔符）也必须是可匹配的字面 token
+        .or(smolstr(ByKeyword).map(|span| MacroMatcher::Token(ByKeyword, span)))
         .or(smolstr(MatchKeyword).map(|span| MacroMatcher::Token(MatchKeyword, span)));
     
     metavar_parser
