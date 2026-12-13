@@ -1414,13 +1414,15 @@ impl Infer {
         let recv_typ = self.force_deep(decl, a);
         // 门槛：只有「可作类型」的接收者才尝试 trait 候选。
         //
-        // 注意**基元类型**（`String` 的 `val` 是 `Val::LiteralType`）也是类型：
-        // 漏掉它会让 `impl Add[String, String] for String` 的 `s + t` 直接报
-        // `cannot project field +`（真实 prelude `string.typort` 的 `str_repeat` 就是），
-        // 而 `typeclass.rs` 的两个匹配器（`val_match` / `vals_eq_ground_impl`）
-        // 早已支持 `LiteralType` —— 只差这道门。
-        let typ_ok = matches!(&recv_typ, Val::Sum(..) | Val::U(_) | Val::LiteralType)
-            || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
+        // 基元类型（`String` 的 `val` 是 `Val::LiteralType`）也是类型；
+        // **未解 meta（`Flex`）与 `Pi` 也放行**：`cong(x => x + b, e1)` 里 lambda 的域
+        // 是 fresh meta（`cong` 的 A 还没被 `e1`/期望类型钉住），`x + b` 的接收者类型
+        // 就是 `Flex`——不让候选留下就只能报 `cannot project field +`（`theorem_proving`
+        // 的 `add_cong` 即此）。放行后由后续合一钉住实例（旧 L13a 2026-12-10 的同一修法）。
+        let typ_ok = matches!(
+            &recv_typ,
+            Val::Sum(..) | Val::U(_) | Val::LiteralType | Val::Pi(..) | Val::Flex(..)
+        ) || matches!(&recv_typ, Val::Rigid(_, sp) if sp.is_empty());
         if !typ_ok {
             return Ok(None);
         }
@@ -1673,6 +1675,10 @@ impl Infer {
                         _ => {}
                     }
                 }
+                // 深归一：接收者类型可能是**卡住的 `VSub`**（σ 包裹值，force 后仍是包裹），
+                // 只在浅层看会把它误判成「不可作 trait 接收者」⇒ `cannot project field +`
+                // （`theorem_proving` 的 `cong(x => x + b, e1)` 即此）。
+                let ty_deep = self.force_deep(decl, ty_orig.clone());
                 match ty_forced {
                     // 接收者类型是 Sum：字段=索引参数，类型取参数的**类型槽**
                     Val::Sum(sname, params, cases) => {
@@ -1713,7 +1719,7 @@ impl Infer {
                                 }
                             }
                         }
-                        match self.trait_wrap(cxt, f.clone(), ty_orig, x, tm)? {
+                        match self.trait_wrap(cxt, f.clone(), ty_deep.clone(), x, tm)? {
                             Some(v) => Ok(v),
                             None => Err(Error::new(format!(
                                 "{} has no field {}",
@@ -1779,7 +1785,7 @@ impl Infer {
                                     ty = self.closure_apply(decl, &closure, u);
                                 }
                                 _ => {
-                                    return match self.trait_wrap(cxt, f.clone(), ty_orig, x, tm)? {
+                                    return match self.trait_wrap(cxt, f.clone(), ty_deep.clone(), x, tm)? {
                                         Some(v) => Ok(v),
                                         None => Err(Error::new(format!(
                                             "{} has no field {}",
@@ -1790,9 +1796,20 @@ impl Infer {
                             }
                         }
                     }
-                    _ => match self.trait_wrap(cxt, f.clone(), ty_orig, x, tm)? {
+                    _ => match self.trait_wrap(cxt, f.clone(), ty_deep.clone(), x, tm)? {
                         Some(v) => Ok(v),
-                        None => Err(Error::new(format!("cannot project field {}", f.data))),
+                        None => {
+                            // 诊断：把接收者类型印出来（投影失败最常见的根因是类型不可作 trait 接收者）。
+                            let ty_disp = pretty_tm(
+                                0,
+                                cxt.names(),
+                                &self.quote(decl, cxt.lvl, ty_deep.clone()),
+                            );
+                            Err(Error::new(format!(
+                                "cannot project field {} on `{}`",
+                                f.data, ty_disp
+                            )))
+                        }
                     },
                 }
             }

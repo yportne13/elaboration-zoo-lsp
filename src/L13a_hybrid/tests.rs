@@ -3894,3 +3894,28 @@ println f
     );
     assert_eq!(out.trim(), "Nat::zero", "`=` 后换行的 let 应可解析，实际: {out}");
 }
+
+/// 未解 meta 作为接收者也要能走 trait 派发（`cong(x => x + b, e1)` 形状）。
+/// 早先 `typ_ok` 只认 `Sum/U/LiteralType/Rigid`，`Flex` 被挡在门外 ⇒
+/// `cannot project field +`（真实示例 `theorem_proving` 的 `add_cong` 即此）。
+#[test]
+fn test_flex_receiver_trait_dispatch() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def apply_fn[A, B](f: A -> B, x: A): B = f x
+
+impl Nat {
+    def +(that: Nat): Nat = that
+}
+
+def use_flex: Nat = apply_fn(x => x + zero, zero)
+
+println use_flex
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "Flex 接收者的 trait 派发应可用，实际: {out}");
+}
