@@ -156,6 +156,10 @@ fn macro_depth_error(input: &[TokenNode<'_>]) -> IError {
     }
 }
 
+pub fn debug_owned_tokens_to_string(tokens: &[OwnedToken]) -> String {
+    owned_tokens_to_string(tokens)
+}
+
 fn owned_tokens_to_string(tokens: &[OwnedToken]) -> String {
     let mut result = String::new();
     for (i, tok) in tokens.iter().enumerate() {
@@ -1417,25 +1421,21 @@ fn p_class_item<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
     // 字段：`let x [: T] = v`
     let field = (
         kw(LetKeyword),
-        smolstr(Ident),
+        // 字段 binder 允许 `_`（丢弃结果的语句字段）：HDL 的 `module` 宏展开成
+        // `class … { let _ = change_mutable_default(…); let a : UInt[w] = …; … }`。
+        // 把 `_` 留给 stmt 分支的话，`p_raw` 会把它当 **let 表达式**、把后面所有项
+        // 都吞进 let 的 body，class 体随之报废（`examples/hdl/*` 全部卡在这里）。
+        smolstr(Ident).or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_")))),
         (kw(T![:]), p_raw).map(|(_, x)| x).option(),
         kw(T![=]),
         p_raw,
     )
         .map(|(_, name, ty, _, value)| ClassItem::Field(name, ty, value));
-    // 类体语句（缺口特性 #5c）：表达式，或 `lhs := rhs` 驱动语句（结果丢弃）
-    let stmt = (ops::p_expr, (kw(AssignEq), ops::p_expr).map(|(_, x)| x).option())
-        .map(|(lhs, rhs)| match rhs {
-            None => ClassItem::Stmt(lhs),
-            Some(rhs) => {
-                let op_span = empty_span(SmolStr::new(":="));
-                ClassItem::Stmt(Raw::App(
-                    Box::new(Raw::Obj(Box::new(lhs), op_span)),
-                    Box::new(rhs),
-                    Either::Icit(Icit::Expl),
-                ))
-            }
-        });
+    // 类体语句（缺口特性 #5c）：**走 `p_raw`**（含宏分支）——HDL 的 `module` 宏展开成
+    // `class … { input a = UInt[w] … }`，其中 `input`/`output` 是**类体级宏**：
+    // 用 `ops::p_expr`（无宏分支）只能吃下 `input a`，剩下的 `= UInt[w]` 会让项分隔符失败，
+    // 整个 class（进而整个 module 展开）报废。`:=` 已由 `p_raw` 的中缀分支处理。
+    let stmt = p_raw.map(ClassItem::Stmt);
     // `static def …`（不挂 this）或普通方法
     let stat = (smolstr(Ident), p_def).map(|(kw, d)| {
         let _ = kw;
@@ -2010,6 +2010,90 @@ fn p_top<'a: 'b, 'b>(
     input: &'b [TokenNode<'a>],
     state: &mut MacroState,
 ) -> IResult<'a, 'b, Option<Decl>> {
+    // **声明级宏调用**（L13 `p_decl` 的同款分支）：当首个 token 是已注册宏名时，
+    // 用规则表匹配、拼接展开，再把展开后的 token 流**按声明重解析**。
+    //
+    // 必要性：HDL 的 `module foo[w: Nat] { … }`（以及 `class`/`when` 等）是
+    // **声明级**宏——它们的展开结果是一串声明（module 块 → enum + def…）。
+    // 本层原来只在 `p_raw`（表达式级）里展开宏，声明位置遇到 `module` 就直接
+    // leftover（`examples/hdl/*` 全部卡在这里）。
+    if let Some(rules) = input.first().and_then(|x| state.1.get(x.data.0).cloned()) {
+        let is_cut = rules.len() == 1;
+        for rule in rules.iter() {
+            let after = input.get(1..).unwrap_or(&[]);
+            // 匹配器消耗的位置 = 一次「宏调用」的结束点；返回它而不是 `after`，
+            // 否则调用体（`basicDecls[w: Nat] { … }`）会被当成 leftover 再解析一遍。
+            let (matcher_rest, caps) = match rule.matcher.to_parser().parse(after, state) {
+                Ok((r, c)) => {
+                    // 回退一个 token 以保留分隔符（L13 `p_decl` 的同款处理）：
+                    // 宏调用常常正好吃掉尾随换行，导致声明列表的 `EndLine.many1()`
+                    // 分隔符匹配不到，下一条声明变成 leftover（`println` 即此）。
+                    let rest_pos = if matches!(r.first().map(|x| x.data.1), Some(EndLine)) || r.is_empty() {
+                        r
+                    } else if input.len() != r.len() {
+                        input.get(input.len() - r.len() - 1..).unwrap_or(r)
+                    } else {
+                        r
+                    };
+                    (rest_pos, c)
+                }
+                Err(e) => {
+                    if is_cut {
+                        state.0.push(e);
+                        return Ok((after, None));
+                    }
+                    continue;
+                }
+            };
+            // 拼接展开（与 L13 `p_decl` 同款：先产出 owned token，再在同一作用域里借出）
+            let t_owned = match rule.transcriber.replace(
+                caps.into_iter()
+                    .map(|(n, v)| (n.to_string(), v))
+                    .collect::<Vec<_>>(),
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    if is_cut {
+                        state.0.push(e);
+                        return Ok((after, None));
+                    }
+                    continue;
+                }
+            };
+            if let Some(dir) = std::env::var_os("L13A_DUMP_DECL_MACROS") {
+                let path = format!(
+                    "{}/expansion_{}.txt",
+                    dir.to_string_lossy(),
+                    owned_tokens_to_string(&t_owned).len()
+                );
+                let _ = std::fs::write(&path, owned_tokens_to_string(&t_owned));
+                eprintln!("[decl-macro] {} 展开写入 {path}", input[0].data.0);
+            }
+            let t_borrowed: Vec<TokenNode> = t_owned
+                .iter()
+                .map(|tok| Span {
+                    data: (tok.data.0.as_str(), tok.data.1),
+                    start_offset: tok.start_offset,
+                    end_offset: tok.end_offset,
+                    path_id: tok.path_id,
+                })
+                .collect();
+            let mut temp_state: MacroState = (vec![], std::rc::Rc::clone(&state.1), vec![]);
+            let ret = match p_top(&t_borrowed, &mut temp_state) {
+                Ok(r) => r,
+                Err(e) => {
+                    state.0.extend(temp_state.0);
+                    if is_cut {
+                        state.0.push(e);
+                        return Ok((matcher_rest, None));
+                    }
+                    continue;
+                }
+            };
+            state.0.extend(temp_state.0);
+            return Ok((matcher_rest, ret.1));
+        }
+    }
     p_macro_def
         .map(|_| None::<Decl>)
         .or(p_decl.map(Some))

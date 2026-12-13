@@ -158,6 +158,8 @@ pub fn run_with_full_prelude(src: &str, path_id: u32) -> Result<String, Error> {
 
 #[cfg(test)]
 mod prelude_load_tests {
+
+
     /// 全量 prelude 探针（`#[ignore]`）：core+hdl+show 装载后跑一个 HDL 示例。
     #[test]
     #[ignore]
@@ -172,9 +174,25 @@ mod prelude_load_tests {
             Err(e) => { println!("[full-probe] 装载失败：{e}"); return; }
         }
         let src = include_str!("../../examples/hdl/01-basics.typort");
+        // 先手动 parse，失败时打印错误位置与上下文（比 run 的 "parse error" 有信息量）
+        let mut infer2 = crate::L13a_hybrid::Infer::new();
+        match crate::L13a_hybrid::prelude::load_list(&mut infer2, &files) {
+            Ok((_c, macros)) => {
+                let pre = crate::L13a_hybrid::preprocess(src);
+                match crate::L13a_hybrid::parser::parser_with_macros(&pre, 0, &macros) {
+                    Ok((ds, _)) => println!("[full-probe] 01-basics parse OK, {} decls", ds.len()),
+                    Err((m, sp)) => {
+                        let mut ctx = String::new();
+                        if let Some(s2) = sp { let o = s2.start_offset as usize; ctx = pre.get(o.saturating_sub(120)..(o + 120).min(pre.len())).unwrap_or("").to_string(); }
+                        println!("[full-probe] 01-basics parse ERR {m} ctx={ctx:?}");
+                    }
+                }
+            }
+            Err(e) => println!("[full-probe] 二次装载失败：{e}"),
+        }
         match crate::L13a_hybrid::prelude::run_with_full_prelude(src, 0) {
-            Ok(out) => println!("[full-probe] examples/hdl/01-basics 通过，输出 {} 行", out.lines().count()),
-            Err(e) => println!("[full-probe] examples/hdl/01-basics 失败：{}", e.0),
+            Ok(out) => println!("[full-probe] 01-basics 运行通过，输出 {} 行", out.lines().count()),
+            Err(e) => println!("[full-probe] 01-basics 运行失败：{}", e.0),
         }
     }
 
