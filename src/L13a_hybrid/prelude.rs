@@ -145,6 +145,50 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod prelude_load_tests {
+    /// snippet 探针（`#[ignore]`）：core + 前 14 个 HDL 文件装载后，精化给定源码片段。
+    /// 用来在真实 HDL 环境里最小复现精化层缺口。
+    #[test]
+    #[ignore]
+    fn probe_hdl_snippet() {
+        let files: Vec<(&str, &str)> = crate::L13a_hybrid::prelude::PRELUDE_CORE
+            .iter()
+            .chain(crate::L13a_hybrid::prelude::PRELUDE_HDL[..14].iter())
+            .copied()
+            .collect();
+        let src = r#"
+def probeA: UInt[4] = UInt.mk(None, literal(1))
+
+def probeB2(a: UInt[4]): UInt[4] = UInt.mk(None, a.zz_expr)
+
+def probeB3(a: UInt[4], b: UInt[4]): UInt[5] = a +^ b
+
+def probeB4(a: UInt[4], b: UInt[4]): UInt[5] =
+    let s = a +^ b;
+    s
+"#;
+        let mut infer = crate::L13a_hybrid::Infer::new();
+        match crate::L13a_hybrid::prelude::load_list(&mut infer, &files) {
+            Ok((cxt, macros)) => {
+                let pre = crate::L13a_hybrid::preprocess(src);
+                match crate::L13a_hybrid::parser::parser_with_macros(&pre, 0, &macros) {
+                    Ok((decls, _)) => {
+                        let mut c = cxt;
+                        for d in decls {
+                            let dname = d.name();
+                            match infer.infer_owned(c, d) {
+                                Ok((_, _, nc)) => c = nc,
+                                Err(e) => { println!("[snippet] `{dname}`: {}", e.0); return; }
+                            }
+                        }
+                        println!("[snippet] 全部通过");
+                    }
+                    Err((m, _)) => println!("[snippet] parse error: {m}"),
+                }
+            }
+            Err(e) => println!("[snippet] prelude 装载失败：{e}"),
+        }
+    }
+
     /// 前缀二分探针（`#[ignore]`）：core + hdl-core/check/check-graph + **hdl-types 的前 k 个 decl**，
     /// 找到第一个装不进去的 k 并打印其 decl 头。用于精化层缺口的精确定位。
     #[test]

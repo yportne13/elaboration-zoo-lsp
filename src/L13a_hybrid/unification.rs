@@ -711,6 +711,15 @@ impl Infer {
     }
 
     fn solve(&mut self, decl: &Decls, gamma: Lvl, m: MetaVar, sp: Spine, rhs: Val) -> Result<(), UnifyError> {
+        let dbg = std::env::var_os("L13A_UNIFY_DBG").is_some();
+        if dbg {
+            eprintln!(
+                "[solve] meta=?{} spine_len={} rhs_kind={}",
+                m.0,
+                sp.len(),
+                match &rhs { Val::SumCase { case_name, .. } => format!("SumCase({})", case_name.data), Val::Flex(m2, _) => format!("Flex(?{})", m2.0), Val::Sum(n, ..) => format!("Sum({})", n.data), Val::Rigid(l, _) => format!("Rigid({})", l.0), Val::U(_) => "U".into(), _ => "other".into() },
+            );
+        }
         let (pren, prune_non_linear) = self.invert(decl, gamma, sp)?;
         self.solve_with_pren(decl, m, pren, prune_non_linear, rhs)
     }

@@ -41,6 +41,9 @@ fn match_val_pat(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<u32, V
         (Val::Rigid(l, sp), _) if sp.is_empty() => match subst.get(&l.0) {
             Some(bound) => vals_same(bound, goal),
             None => {
+                if std::env::var_os("L13A_NS_DBG").is_some() {
+                    eprintln!("[mvp] bind lvl {} := {:?}", l.0, goal);
+                }
                 subst.insert(l.0, goal.clone());
                 true
             }
@@ -1363,6 +1366,15 @@ impl Infer {
         if !match_val_pat(&pat, &recv_norm, &mut subst) {
             return None;
         }
+        if std::env::var_os("L13A_NS_DBG").is_some() {
+            eprintln!(
+                "[ns] {} recv_norm = {}",
+                qualified,
+                pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, recv_norm.clone())),
+            );
+            eprintln!("[ns] {} pat = {:?}", qualified, pat);
+            eprintln!("[ns] {} subst = {:?}", qualified, subst);
+        }
         let mut app: Raw = Raw::Var(f.clone().map(|_| SmolStr::new(&qualified)));
         let mut cur_ty = self.force(decl, def_ty);
         for (lvl, icit) in binders.iter() {
@@ -1370,6 +1382,9 @@ impl Infer {
                 return None;
             };
             let v = self.force_deep(decl, subst.get(&lvl.0)?.clone());
+            if std::env::var_os("L13A_NS_DBG").is_some() {
+                eprintln!("[ns] {} binder arg = {:?}", qualified, v);
+            }
             let idx = {
                 let tm = self.quote(decl, cxt.lvl, v.clone());
                 self.intern_quoted(tm, (*bdom).clone())
@@ -1378,6 +1393,7 @@ impl Infer {
             cur_ty = self.closure_apply(decl, &closure, v);
         }
         let app = Raw::App(Box::new(app), Box::new(recv.clone()), Either::Icit(Icit::Expl));
+
         Some(self.infer_expr(cxt, app))
     }
     fn check_ctor_wf(
