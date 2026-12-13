@@ -441,31 +441,72 @@ impl Infer {
                 let mut fields: Vec<(Span<SmolStr>, Raw)> = Vec::new();
                 let mut methods: Vec<(Decl, bool)> = Vec::new();
                 let mut stmts: Vec<Raw> = Vec::new();
+                // **Module 类的隐式 `bn: BindingName`**（L13 Phase A 同款）：
+                // `module` 宏展开的类体里成片引用 `bn.name`（`subSignal`/`mkInstanceIfParent`），
+                // 而 `bn` 不是类参数、也不是字段——它是 `create` 的隐式参数，
+                // 类体求值时必须先在作用域里（否则 `name not in scope: bn`）。
+                let has_module = traits.iter().any(|(t, _)| t.data == "Module");
+                let mut a_cxt = cxt.clone();
+                for (pname, pty, _) in params.iter() {
+                    let (a_checked, _) = self.check_universe(&a_cxt, pty.clone())?;
+                    let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
+                    let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
+                    a_cxt = a_cxt.bind(pname.clone(), Rc::new(q), a_eval);
+                }
+                if has_module {
+                    let bn_ty = Raw::Var(empty_span(SmolStr::new("BindingName")));
+                    let (a_checked, _) = self.check_universe(&a_cxt, bn_ty)?;
+                    let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
+                    let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
+                    a_cxt = a_cxt.bind(empty_span(SmolStr::new("bn")), Rc::new(q), a_eval);
+                }
                 for it in items.iter() {
                     match it {
                         // 类体语句只能含**类参数/全局**的自由变量，不含 `this`：
                         // 它在 `create` 里求值、结果丢弃（见下面的 create 体折叠）。
                         ClassItem::Stmt(e) => stmts.push(e.clone()),
-                        ClassItem::Field(n, ty, v) => match ty {
+                        ClassItem::Field(n, ty, v) => {
+                            // **`_` binder 的「字段」其实是语句**：`let _ = y := a + x`
+                            // 在 HDL 的 module 展开里成片出现（记录不起作用，只求值丢弃）。
+                            // 当字段收下会有两个问题：①`_` 混进记录字段；②无注解字段的类型
+                            // 在**外层** cxt 推断，值里引用的先前字段（`y`/`a`/`x`）不在作用域
+                            // ⇒ `name not in scope: y`。归成语句后它在 `create` 体里求值——
+                            // 那时字段的 let 链已经在外层，可见性正确。
+                            if n.data == "_" {
+                                stmts.push(v.clone());
+                                continue;
+                            }
+                            match ty {
                             // 标注了类型：直接用（值在 Phase B 的 create 里会再检查一遍）
-                            Some(t) => fields.push((n.clone(), t.clone())),
+                            Some(t) => {
+                                fields.push((n.clone(), t.clone()));
+                                // 注解在 a_cxt 里查（可见先前字段/类参数/bn），并绑定本字段
+                                let t_checked = self.check_ty(&a_cxt, t.clone())?;
+                                let t_val = self.eval(&a_cxt.decl, &a_cxt.env, &t_checked);
+                                let qa = self.quote(&a_cxt.decl, a_cxt.lvl, t_val.clone());
+                                a_cxt = a_cxt.bind(n.clone(), Rc::new(qa), t_val);
+                            }
                             // **Phase A 推断**（缺口特性 #5 补齐）：以 `Hole` 作期望类型，
                             // 检查字段值让精化器解出它的类型；解出的类型经 force+quote
                             // 回写成 `Tm`，登记进预检查表，生成的 enum 用 `Raw::Quoted(idx)`
                             // 引用它——这样字段类型既不是空洞、也不必要求用户标注。
                             None => {
-                                let ty_tm = self.check_ty(&cxt, Raw::Hole)?;
-                                let ty_val = self.eval(cxt.decl(), &cxt.env, &ty_tm);
-                                let v_tm = self.check(&cxt, v.clone(), ty_val.clone())?;
+                                let ty_tm = self.check_ty(&a_cxt, Raw::Hole)?;
+                                let ty_val = self.eval(&a_cxt.decl, &a_cxt.env, &ty_tm);
+                                let v_tm = self.check(&a_cxt, v.clone(), ty_val.clone())?;
                                 let _ = v_tm;
-                                let solved = self.force(cxt.decl(), ty_val.clone());
-                                let ty_tm2 = self.quote(cxt.decl(), cxt.lvl, solved.clone());
+                                let solved = self.force(&a_cxt.decl, ty_val.clone());
+                                let ty_tm2 = self.quote(&cxt.decl, cxt.lvl, solved.clone());
+                                // 让**后续**字段看得到本字段（L13 Phase A 的 define 同款）
+                                let qa = self.quote(&a_cxt.decl, a_cxt.lvl, solved.clone());
+                                a_cxt = a_cxt.bind(n.clone(), Rc::new(qa), solved.clone());
                                 // 存的是**类型项**：它自己的类型是宇宙（`Quoted` 只作类型用，
                                 // 例如生成 enum 的字段类型），不是字段值的类型值。
                                 let idx = self.intern_quoted(ty_tm2, Val::U(0));
                                 fields.push((n.clone(), Raw::Quoted(idx)));
                             }
-                        },
+                            }
+                        }
                         ClassItem::Method(d, is_static) => methods.push((d.clone(), *is_static)),
                     }
                 }
@@ -531,15 +572,25 @@ impl Infer {
                             Either::Icit(Icit::Impl),
                         )
                     });
-                let (_, _, nc) = self.infer_owned(
+                let mut create_params = params.clone();
+                if has_module {
+                    create_params.push((
+                        empty_span(SmolStr::new("bn")),
+                        Raw::Var(empty_span(SmolStr::new("BindingName"))),
+                        Icit::Impl,
+                    ));
+                }
+                let (_, _, nc) = self
+                    .infer_owned(
                     cxt,
                     Decl::Def {
                         name: name.clone().map(|n| SmolStr::new(format!("{n}.create"))),
-                        params: params.clone(),
+                        params: create_params.clone(),
                         ret_type: self_ty.clone(),
                         body,
                     },
-                )?;
+                )
+                    .map_err(|e| Error::new(format!("{}.create: {}", name.data, e.0)))?;
                 cxt = nc;
                 // 3) 头部每个 `impl Trait` 生成一个 **class 派生** 的 trait impl。
                 //    from_class=true 让 impl 臂先丢弃 trait 未声明的方法（它们归
