@@ -3775,3 +3775,102 @@ println f
     );
     assert_eq!(out.trim(), "Nat::zero", "`let _` 应可解析并丢弃结果，实际: {out}");
 }
+
+// L13 表面：后缀调用 / 跨行参数 / 解构 let / 元组模式（2026-12-13）
+// --------------------------------------------------------------------------------
+
+/// 后缀调用：点投影之后接 `(...)`（`Some(2).fmap_option(x => x + 1)`）。
+#[test]
+fn test_postfix_call_after_projection() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+struct Box[A] {
+    v: A
+}
+
+impl Box[Nat] {
+    def get(k: Nat): Nat = this.v
+}
+
+def b: Box[Nat] = new Box(zero)
+
+println(b.get(zero))
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "点投影后的后缀调用应可用，实际: {out}");
+}
+
+/// 参数表跨行（`def f(a: Nat,\n  b: Nat)`）——`theorem_proving` 的 `add_cong` 形状。
+#[test]
+fn test_multiline_param_list() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+def f(a: Nat,
+       b: Nat): Nat = a
+
+println(f zero zero)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "跨行参数表应可解析，实际: {out}");
+}
+
+/// 解构 let：`let (a, b) = v;` ⇒ 临时绑定 + `._1/._2` 投影（`adder_proof` 形状）。
+#[test]
+fn test_destructuring_let_binds_components() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+}
+
+struct Tuple2[A, B] {
+    _1: A
+    _2: B
+}
+
+def f: Nat =
+    let t = (zero, zero);
+    let (a, b) = t;
+    a
+
+println f
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::zero", "解构 let 应绑定两个分量，实际: {out}");
+}
+
+/// 元组模式 `case (a, b) =>`（`adder_proof` 的 `case (nil, nil)` 形状）。
+#[test]
+fn test_tuple_pattern_in_match() {
+    let out = check(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+struct Tuple2[A, B] {
+    _1: A
+    _2: B
+}
+
+def swap(p: Tuple2[Nat, Nat]): Tuple2[Nat, Nat] =
+    match p {
+        case (a, b) => new Tuple2(b, a)
+    }
+
+def t: Tuple2[Nat, Nat] = new Tuple2(zero, succ zero)
+
+println((swap t)._1)
+"#,
+    );
+    assert_eq!(out.trim(), "Nat::succ(Nat::zero)", "元组模式应可解构，实际: {out}");
+}

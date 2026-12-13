@@ -836,7 +836,9 @@ fn p_pi_binder<'a: 'b, 'b>(
             kw(Colon).with(p_raw),
         )
             .map(|(xs, a)| (xs, a.1, Icit::Expl))
-            .many0_sep(kw(T![,])),
+            // 参数列表可跨行（`def add_cong(a: Nat, a2: Nat,\n             e1: …)`）：
+            // 逗号之后容许任意多 EndLine（真实示例 `theorem_proving` 即此）。
+            .many0_sep((kw(T![,]), kw(EndLine).many0())),
     );
 
     p_pi_impl_binder.or(explicit_binder).parse(input, state)
@@ -871,22 +873,54 @@ fn fun_or_spine<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
 }
 
 fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Raw> {
+    let simple_lhs = smolstr(Ident).or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_"))));
+    let tuple_lhs = paren(
+        smolstr(Ident)
+            .or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_"))))
+            .many1_sep((kw(T![,]), kw(EndLine).many0())),
+    );
     (
         kw(LetKeyword),
-        // binder 接受 `_`（Hole token）：`calc` 的重复体转写是
-        // `let _ : Eq (x2) (z) = (q);` —— 只收 Ident 会让**多步**链展开后重解析失败
-        // （单步链不经过该分支，所以「一步能过、两步失败」正是这个原因）。
-        smolstr(Ident).or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_")))),
-        (kw(Colon), p_raw).map(|(_, x)| x).option(),
+        tuple_lhs
+            .map(|v| (Some(v), None))
+            .or(simple_lhs.map(|s| (None, Some(s))))
+            .or_far(kw(Hole).map(|s| (None, Some(s.map(|_| SmolStr::new("_")))))),
+        (kw(Colon), kw(EndLine).many0(), p_raw).map(|(_, _, x)| x).option(),
         kw(Eq),
         p_raw,
         kw(Semi),
-        kw(EndLine).option(),
+        kw(EndLine).many0(),
         p_raw,
     )
-        .map(|(_, binder, ann, _, val, _, _, body)| {
+        .map(|(let_kw, (tuple, simple), ann, _, val, _, _, body)| {
+            // **解构 let** `let (x, y) = v; body` 脱糖成：
+            // `let _tk = v; let x = _tk._1; let y = _tk._2; body`
+            // （TupleN 的字段就是 `_1.._n`；来源是 L13 表面 —— 真实示例
+            //  `adder_proof` 的 `let (sum, co) = full_adder(…)` 即此）。
+            if let Some(ids) = tuple {
+                let tmp = SmolStr::new(format!("_tk{}", let_kw.start_offset));
+                let mut out = body;
+                for (i, id) in ids.iter().enumerate().rev() {
+                    let proj = Raw::Obj(
+                        Box::new(Raw::Var(let_kw.map(|_| tmp.clone()))),
+                        id.clone().map(|_| SmolStr::new(format!("_{}", i + 1))),
+                    );
+                    out = Raw::Let(
+                        id.clone(),
+                        Box::new(Raw::Hole),
+                        Box::new(proj),
+                        Box::new(out),
+                    );
+                }
+                return Raw::Let(
+                    let_kw.map(|_| tmp.clone()),
+                    Box::new(ann.unwrap_or(Raw::Hole)),
+                    Box::new(val),
+                    Box::new(out),
+                );
+            }
             Raw::Let(
-                binder,
+                simple.unwrap_or_else(|| let_kw.map(|_| SmolStr::new("_"))),
                 Box::new(ann.unwrap_or(Raw::Hole)),
                 Box::new(val),
                 Box::new(body),
@@ -918,6 +952,26 @@ fn p_pattern<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> 
         )
             .map(|(x, t)| Pattern::Con(x, t, Icit::Expl)))
         .or(kw(T![_]).map(|x| Pattern::Any(x, Icit::Expl)))
+        // **元组模式** `(p1, p2, …)` → `TupleN.mk(p1, …)`（L13 表面）：
+        // 真实示例 `adder_proof` 的 `case (nil, nil)` / `case (cons(…), cons(…))` 依赖它。
+        .or_far(|input: &'b [TokenNode<'a>], state: &mut MacroState| {
+            let (input2, _) = kw(LParen).parse(input, state)?;
+            let (input3, pats) = p_pattern
+                .many1_sep((kw(T![,]), kw(EndLine).many0()))
+                .parse(input2, state)?;
+            let (rest, _) = kw(RParen).parse(input3, state)?;
+            if pats.len() >= 2 {
+                let n = pats.len();
+                let first_span = input.first().map(|t| t.to_span()).unwrap_or_else(|| empty_span(()));
+                let last_idx = input.len() - rest.len() - 1;
+                let last_span = input.get(last_idx).map(|t| t.to_span()).unwrap_or_else(|| empty_span(()));
+                let span = (first_span + last_span)
+                    .map(|_| SmolStr::new(format!("Tuple{n}.mk")));
+                Ok((rest, Pattern::Con(span, pats, Icit::Expl)))
+            } else {
+                Ok((rest, pats.into_iter().next().unwrap()))
+            }
+        })
         .parse(input, state)
 }
 
@@ -1061,7 +1115,8 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
         p_pi_binder
             .many0()
             .map(|x| x.into_iter().flatten().collect::<Vec<_>>()),
-        (kw(T![:]), p_raw).map(|(_, x)| x).option(),
+        // 返回类型可写在 `:` 的下一行（真实示例 `adder_proof` 的 `double_step` 即此）
+        (kw(T![:]), kw(EndLine).many0(), p_raw).map(|(_, _, x)| x).option(),
         // where 子句（缺口特性 #7）：解析期脱糖成尾部隐式参数，见 ops::p_where_clause
         ops::p_where_clause.option(),
         kw(T![=]),

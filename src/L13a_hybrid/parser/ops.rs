@@ -185,6 +185,24 @@ fn expr_bp<'a: 'b, 'b>(
     loop {
         let Some((text, kind)) = peek(input) else { break };
         // . 在 L12 是独立 token kind（Dot）；= / : / := / -> 是结构 token，不当运算符。
+        // **后缀调用** `f(...)` / 隐式应用 `f[...]`：与 `p_spine` 的实参链同语义。
+        // 必要性：`Some(2).fmap_option(x => x + 1)` 这类「点投影之后接调用」在
+        // 基线里没有分支——投影后 `(` 无处可去，清化时留下 leftover `(`
+        // （真实示例 `typeclass_complex` 即此）。
+        if kind == LParen || kind == LSquare {
+            match super::p_arg(input, state) {
+                Ok((rest, args)) => {
+                    let mut acc = lhs;
+                    for (icit, arg) in args.into_iter() {
+                        acc = Raw::App(Box::new(acc), Box::new(arg), icit);
+                    }
+                    lhs = acc;
+                    input = rest;
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
         if kind == Dot {
             let Some(t) = input.get(1) else { break };
             if t.data.1 != Ident {
