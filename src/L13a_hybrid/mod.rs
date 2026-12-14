@@ -896,6 +896,9 @@ pub struct Infer {
     /// `check` 在投影位置设置 `(方法名, 期望类型)`，`trait_wrap` 只在同名方法上用它，
     /// 且仅当该 trait 恰有一个 out 位时生效。
     pub(crate) out_hint: Option<(SmolStr, Val)>,
+    /// 当前 let/字段绑定名（L13 `cxt.binding_name` 的同位）：
+    /// 隐式 `BindingName` 参数合成时取它（`newUIntInput` 之类的工厂靠这条拿到信号名）。
+    pub(crate) binding_name: Option<SmolStr>,
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
@@ -983,6 +986,7 @@ impl Infer {
             trait_supertraits: FxHashMap::default(),
             trait_assoc: FxHashMap::default(),
             out_hint: None,
+            binding_name: None,
             quoted: std::cell::RefCell::new(Vec::new()),
             inherent_seq: 0,
             trait_out_param: FxHashMap::default(),

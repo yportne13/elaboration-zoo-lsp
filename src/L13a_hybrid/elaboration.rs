@@ -92,9 +92,48 @@ fn vals_same(a: &Val, b: &Val) -> bool {
 }
 
 impl Infer {
+    /// 该类型是不是 `BindingName`（隐式参数由**编译器合成**，不造元变量）。
+    fn is_binding_name_ty(&self, decl: &crate::L13a_hybrid::cxt::Decls, a: &Val) -> bool {
+        match self.force(decl, a.clone()) {
+            Val::Sum(name, ..) => name.data == "BindingName",
+            Val::Decl(n, sp) => n == "BindingName" && sp.is_empty(),
+            _ => false,
+        }
+    }
+
     fn insert_go(&mut self, cxt: &Cxt, t: Tm, va: Val) -> Result<(Tm, Val), Error> {
         match self.force(cxt.decl(), va) {
             Val::Pi(_, Icit::Impl, a, b) => {
+                // **BindingName 隐参合成**（L13 `insert_go` 同款）：
+                // 这类隐参不是「待求解的未知量」，而是「当前 let/字段绑定名」——
+                // 造元变量会让 `create[8]` 的类型停在 `Π(bn: BindingName) → …`，
+                // 后续 `.tree` 投影到函数类型上（`has no object tree`）。
+                // 名字取 `self.binding_name`（无绑定名时空串，与 L13 同口径）。
+                if self.is_binding_name_ty(cxt.decl(), &a) {
+                    let name_str = self.binding_name.clone().unwrap_or_else(|| SmolStr::new(""));
+                    // 构造子键可能是双重限定名（`.BindingName.mk`）；确定性选择
+                    let mk_key = if cxt.decl().contains_key("BindingName.mk") {
+                        SmolStr::new("BindingName.mk")
+                    } else {
+                        cxt.decl()
+                            .keys()
+                            .filter(|k| k.ends_with(".BindingName.mk"))
+                            .min_by(|x, y| x.as_str().cmp(y.as_str()))
+                            .cloned()
+                            .unwrap_or_else(|| SmolStr::new("BindingName.mk"))
+                    };
+                    let bn_tm = Tm::App(
+                        Box::new(Tm::Decl(mk_key)),
+                        Box::new(Tm::LiteralIntro(empty_span(name_str.to_string()))),
+                        Icit::Expl,
+                    );
+                    let bn_val = self.eval(cxt.decl(), &cxt.env, &bn_tm);
+                    return self.insert_go(
+                        cxt,
+                        Tm::App(Box::new(t), Box::new(bn_tm), Icit::Impl),
+                        self.closure_apply(cxt.decl(), &b, bn_val),
+                    );
+                }
                 let m = self.fresh_meta(cxt.decl(), cxt, (*a).clone());
                 let mv = self.eval(cxt.decl(), &cxt.env, &m);
                 self.insert_go(
@@ -180,6 +219,10 @@ impl Infer {
             }
             // let
             (Raw::Let(x, a, t, u), a_prime) => {
+                // **绑定名上下文**（L13 `cxt.binding_name` 同款）：检查**值**时把
+                // `binding_name` 设成本 let 的名字，隐式 `BindingName` 参数据此合成
+                // `BindingName.mk "x"`（`let myInput = newUIntInput(8)` ⇒ 信号名 myInput）。
+                let saved_bn = self.binding_name.replace(x.data.clone());
                 let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole) {
                     // 无注解 let **且值是 match**（2026-12-09，旧 L13a 修法回移植）：
                     // match 只能在 check 模式编译（分支体要有期望类型），而 let 没有注解
@@ -217,6 +260,7 @@ impl Infer {
                     *u,
                     a_prime,
                 )?;
+                self.binding_name = saved_bn;
                 Ok(Tm::Let(
                     x,
                     Box::new(a_checked),
@@ -529,10 +573,14 @@ impl Infer {
                 )?;
                 cxt = nc;
                 // 2) create：按声明序 let 链绑定字段，再 `Name.mk` 应用
+                // **`_` binder 的「字段」不是记录字段**（Phase A 已把它归类成语句）：
+                // 这里必须同样跳过——否则语句的值会被当成 `mk` 的实参塞进记录，
+                // 最后一个字段位（`_res : ModuleTree`）会收到语句值的类型，
+                // 报 `can not unify ModuleTree == <语句值类型>`（t_expr/t_assign 实测）。
                 let field_vals: Vec<(Span<SmolStr>, Raw, Raw)> = items
                     .iter()
                     .filter_map(|it| match it {
-                        ClassItem::Field(n, ty, v) => Some((
+                        ClassItem::Field(n, ty, v) if n.data != "_" => Some((
                             n.clone(),
                             ty.clone().unwrap_or(Raw::Hole),
                             v.clone(),
@@ -1714,6 +1762,14 @@ impl Infer {
                     .is_some(),
                 _ => self.trait_solver.synth(assertion).is_some(),
             };
+            if std::env::var_os("L13A_TW_DBG").is_some() {
+                eprintln!("[trait_wrap] method={} trait={} synth={} args={:?}", t.data, trait_name, synth_ok, args);
+                if let Some(insts) = self.trait_solver.class_instances.get(trait_name.as_str()) {
+                    for inst in insts.iter().take(3) {
+                        eprintln!("   [inst] {}{:?}", inst.assertion.name, inst.assertion.arguments);
+                    }
+                }
+            }
             if synth_ok {
                 traits.push((
                     trait_name.clone(),
@@ -1934,6 +1990,11 @@ impl Infer {
                 }
                 let recv_span = surface::raw_span(&x);
                 let (tm, ty) = self.infer_expr(cxt, (*x).clone())?;
+                // **投影接收者走隐式插入**（L13 在投影位置插入）：接收者类型可能是
+                // 带隐式 Π 的（`basicDecls.create[8] : Π(bn: BindingName) → …`），
+                // 不插入就会在函数类型上投影（`has no object tree`）。
+                // 插入同时负责 `BindingName` 隐参的**合成**（见 `insert_go`）。
+                let (tm, ty) = self.insert(cxt, Ok((tm, ty)))?;
                 let ty_orig = ty.clone();
                 let ty_forced = self.force(decl, ty);
                 // 观察面：投影的补全候选 = 接收者类型上的字段名（Sum 的索引参数 /
