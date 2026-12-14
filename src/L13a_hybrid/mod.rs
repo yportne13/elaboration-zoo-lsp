@@ -2571,6 +2571,85 @@ fn is_ctor_like(v: &Val) -> bool {
 ///
 /// 生产入口走 [`Infer::simpl_decl_cached`]（按 `Decls::ver` 旁表缓存）；本
 /// 函数保持纯构建语义（供缓存 miss 与直接调用）。
+/// 值里是否出现 `Decl(本名, …)`（直接自引用）；`Closure` 的 **Tm 体**也扫。
+/// 深度上限防病态大值遍历；超过上限按「可能自引用」处理（保守：冻结）。
+fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match v {
+        Val::Decl(n, sp) => {
+            if n.as_str() == name {
+                return true;
+            }
+            sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Flex(_, sp) | Val::Rigid(_, sp) | Val::Prim(_, sp) => {
+            sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Obj(o, _, sp) => {
+            self_ref_decl(o, name, depth + 1)
+                || sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Lam(_, _, c) => closure_self_ref(c, name, depth),
+        Val::Pi(_, _, a, c) => {
+            self_ref_decl(a, name, depth + 1) || closure_self_ref(c, name, depth)
+        }
+        Val::Sum(_, ps, _) => ps.iter().any(|(_, v2, t2, _)| {
+            self_ref_decl(v2, name, depth + 1) || self_ref_decl(t2, name, depth + 1)
+        }),
+        Val::SumCase { typ, datas, .. } => {
+            self_ref_decl(typ, name, depth + 1)
+                || datas.iter().any(|(_, v2, _)| self_ref_decl(v2, name, depth + 1))
+        }
+        Val::Match(s2, env, cases, pending) => {
+            self_ref_decl(s2, name, depth + 1)
+                || env.iter().any(|x| self_ref_decl(x, name, depth + 1))
+                || cases.iter().any(|(_, t)| tm_refs_decl(t, name, 0))
+                || pending.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::VSub(v2, _) => self_ref_decl(v2, name, depth + 1),
+        _ => false,
+    }
+}
+
+/// `Closure`（env + Tm）里查自引用：**env 值与 Tm 体都扫**。
+/// 只看 env 会把 `pow2`（递归只出现在 Tm 体的 `Decl(pow2)` 上）误判成非递归，
+/// 冻结策略随之失效、求值发散（2026-12-14 实测栈溢出）。
+fn closure_self_ref(c: &Closure, name: &str, depth: u32) -> bool {
+    c.0.iter().any(|x| self_ref_decl(x, name, depth + 1))
+        || tm_refs_decl(&c.1, name, 0)
+}
+
+/// Tm 里是否引用全局名（含 `Decl` 与 `Obj` 头）。
+fn tm_refs_decl(t: &Tm, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match t {
+        Tm::Decl(n) => n.as_str() == name,
+        Tm::Obj(h, _) => tm_refs_decl(h, name, depth + 1),
+        Tm::App(f, a, _) => tm_refs_decl(f, name, depth + 1) || tm_refs_decl(a, name, depth + 1),
+        Tm::AppPruning(h, _) => tm_refs_decl(h, name, depth + 1),
+        Tm::Lam(_, _, b) => tm_refs_decl(b, name, depth + 1),
+        Tm::Pi(_, _, a, b) => tm_refs_decl(a, name, depth + 1) || tm_refs_decl(b, name, depth + 1),
+        Tm::Let(_, a, v, b) => tm_refs_decl(a, name, depth + 1)
+            || tm_refs_decl(v, name, depth + 1)
+            || tm_refs_decl(b, name, depth + 1),
+        Tm::Sum(_, ps, _) => ps.iter().any(|(_, v, ty, _)| {
+            tm_refs_decl(v, name, depth + 1) || tm_refs_decl(ty, name, depth + 1)
+        }),
+        Tm::SumCase { typ, datas, .. } => {
+            tm_refs_decl(typ, name, depth + 1)
+                || datas.iter().any(|(_, v, _)| tm_refs_decl(v, name, depth + 1))
+        }
+        Tm::Match(s2, cases) => {
+            tm_refs_decl(s2, name, depth + 1)
+                || cases.iter().any(|(_, b)| tm_refs_decl(b, name, depth + 1))
+        }
+        _ => false,
+    }
+}
 fn simpl_decl(decl: &Decls) -> Decls {
     let map = decl
         .iter()
@@ -2580,8 +2659,15 @@ fn simpl_decl(decl: &Decls) -> Decls {
                 || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
             {
                 e.val.clone()
-            } else {
+            } else if self_ref_decl(&e.val, k.as_str(), 0) {
+                // **只冻结自引用（递归）def**：非递归 def（`double` 之类）保留值，
+                // 否则 quote/rename 的 Match 臂用本表**求值分支体**时全局 def 永久
+                // 不透明，同一子项一处展开、一处停在 `Decl` 应用 ⇒「同形判不等」
+                // （adder_proof 的 `double (pow2 _l)` vs 展开体）。
+                // 递归 def 冻结（`pow2`/`nat_add`/`to_nat`…），防重展开发散。
                 Val::Decl(k.clone(), List::new())
+            } else {
+                e.val.clone()
             };
             (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
         })

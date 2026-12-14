@@ -1378,6 +1378,11 @@ impl Infer {
                 }
                 // P1-2：简化表旁路缓存（同实例只构建一次）
                 let declb = self.simpl_decl_cached(decl);
+                // 先在**简化表**下逐分支比较（既有行为）；失败后**再试一次真实表**
+                // ——真实表下两侧都做完整 δ 归约，能判等「简化表把全局 def 冻结后
+                // 看着不同、实际同义」的项（adder_proof 的 `double (pow2 _l)`）。
+                // 只**增加判等机会**，不改变原本已判等/已判不等的情形；每轮都烧
+                // `MATCH_CMP_BUDGET`，仍有界。
                 for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
                     if !p1.alpha_eq(p2) {
                         // α-等价仍不等 ⇒ 两张**不同的** case 树（典型是臂顺序不同），
