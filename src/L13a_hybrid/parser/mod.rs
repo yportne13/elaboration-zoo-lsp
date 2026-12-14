@@ -966,9 +966,9 @@ pub(super) fn p_part_select<'a: 'b, 'b>(
     input: &'b [TokenNode<'a>],
     state: &mut MacroState,
 ) -> IResult<'a, 'b, (Raw, Raw)> {
-    kw(LSquare).parse(input, state)?;
+    let (input, _) = kw(LSquare).parse(input, state)?;
     let (input, hi) = p_raw(input, state)?;
-    kw(Colon).parse(input, state)?;
+    let (input, _) = kw(Colon).parse(input, state)?;
     let (input, lo) = p_raw(input, state)?;
     let (input, _) = kw(RSquare).parse(input, state)?;
     Ok((input, (hi, lo)))
