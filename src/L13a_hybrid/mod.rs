@@ -171,7 +171,7 @@ use cxt::{Cxt, DeclEntry, Decls};
 use parser::syntax::Raw;
 use typeclass::{Assertion, Synth};
 use pretty::pretty_tm;
-use syntax::{Pruning, close_ty};
+use syntax::{Locals, Pruning, close_ty};
 
 use crate::{list::List, parser_lib::Span};
 use smol_str::SmolStr;
@@ -850,11 +850,8 @@ pub struct Infer {
     unify_fuel: std::cell::Cell<u32>,
     /// 卡住 match 相等性比较的**总次数**预算（与 fuel 无关；每顶层合一入口
     /// 重置）。`(Match, Match)` 臂在结构快路径失效后会逐分支在 fresh rigid 下
-    /// 重求值；递归 def 的分支体每层再产生新的卡住 match，层级递增、永不结构
-    /// 收敛（实测：4 个 def 的 `Eq (add x zero) (add y zero)` 要 256 s 才靠
-    /// fuel 停下）。次数预算把它变成"有界失败"，并与孪生版
-    /// `bump_spine_iter::MATCH_CMP_BUDGET = 64`（同一"每顶层调用 64 次"口径）
-    /// 逐点对齐（review R3/R8：快路径先试，只有慢路径比较才计数）。
+    /// 重求值；递归 def 的分支体每层再产生新的卡住 match。次数预算把它变成
+    /// 有界失败（快路径先试，只有慢路径比较才计数；review R3/R8）。
     match_cmp_budget: std::cell::Cell<u32>,
     /// 最近一次合一失败的**原因分档**（见 [`UnifyKind`]）。顶层入口 reset、
     /// 失败臂 note、调用方读取；`Cell` 让 `&self` 的 force/quote 路径也能标注。
@@ -959,15 +956,14 @@ fn unify_fuel_budget() -> u32 {
 ///
 /// 口径（2026-11-08 review R3/R8 修正）：结构快路径**先试**，只有快路径失效、
 /// 真正逐分支重求值的比较才计入并消耗；一个顶层 `unify`（每个特化方程 / 每次
-/// 分支体检查）最多做 64 次这样的比较，超出按"无法判定为相等"保守失败
+/// 分支体检查）最多做这么多次比较，超出按"无法判定为相等"保守失败
 /// （L07 P3 记为 `Undecided`）。
 ///
-/// 与孪生 `bump_spine_iter::MATCH_CMP_BUDGET = 64` 完全同口径（此前参考版是
-/// "递归深度 40、快路径前检查"，与孪生的"总次数 64、快路径后计数"不同构，
-/// 会产生双向判定漂移——见 `docs/review-l07-hardening-2026-11-08/FINAL.md`
-/// 的 R3）。64 次足以覆盖 `Vec`/`add` 这类教学负载；已知取舍：合法但
-/// **>64 次比较**的深/宽嵌套会报"无法判定"（启发式上限，文档化）。
-pub(crate) const MATCH_CMP_BUDGET: u32 = 64;
+/// 2026-12-15：64 → 256。递归定义在中性参数上保留调用身份后，转换比较会做
+/// 少量按需 δ / 常量 case 树比较；`adder_proof` 需要 >64 次（128 已通过，
+/// 256 留余量）。有界性测试钉住「耗尽 ⇒ Undecided」，不把判不出来当相等。
+/// 已知取舍：更深的合法比较仍可能报无法判定（文档化启发式上限）。
+pub(crate) const MATCH_CMP_BUDGET: u32 = 256;
 
 /// [`Infer::meta_snapshot`] 的回滚句柄：undo 轨迹与 meta 表的两个水位
 /// （undo-log 方案，见 [`Infer::meta_snapshot`] 文档）。
@@ -982,6 +978,197 @@ pub(crate) struct MetaSnapshot {
 pub(crate) enum QEntry {
     Term(Tm, Val),
     Type(Val),
+}
+
+
+/// 词法上下文中的一项（外层→内层序）。meta 类型只需要对真正的绑定器
+/// （`Bind`）抽象；`let` 定义（`Define`）已经被求值成值，绝不能把它
+/// 的原始右端项重新包进 `Let` 再求值：那会在每次求解 meta 时重算整段
+/// 局部定义（昂贵的字段表达式会烧光共享 fuel 池，却与 meta 类型无关）。
+/// 这里保存两类条目，`close_tm_to_binds` 负责把引用到的 `Define` 内联为其项。
+enum CloseLocal {
+    Bind { name: Span<SmolStr>, ty: Rc<Tm> },
+    Define { tm: Rc<Tm> },
+}
+
+fn collect_close_locals(l: &Locals, out: &mut Vec<CloseLocal>) {
+    match l {
+        Locals::Here => {}
+        Locals::Bind(rest, name, ty) => {
+            collect_close_locals(rest, out);
+            out.push(CloseLocal::Bind {
+                name: name.clone(),
+                ty: ty.clone(),
+            });
+        }
+        Locals::Define(rest, _name, _ty, tm) => {
+            collect_close_locals(rest, out);
+            out.push(CloseLocal::Define { tm: tm.clone() });
+        }
+    }
+}
+
+/// 把 `tm` 的自由 de Bruijn 变量从旧上下文（`old_n` 个槽）搬到只含
+/// `Bind` 槽的新上下文（当前作用域里共 `target_n` 个保留绑定器）。
+/// `slots` 是旧上下文的外层→内层槽表（长度 >= old_n）。
+/// 返回 `None` 表示遇到无法表示的自由变量（调用方回退到旧的 close_ty，
+/// 不允许静默改错作用域）。
+fn close_tm_to_binds(
+    tm: &Tm,
+    old_n: u32,
+    target_n: u32,
+    slots: &[CloseLocal],
+    depth: u32,
+    inline_budget: &mut u32,
+) -> Option<Tm> {
+    let go = |t: &Tm,
+              old_n: u32,
+              target_n: u32,
+              depth: u32,
+              budget: &mut u32|
+     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, depth, budget) };
+    match tm {
+        Tm::Var(ix) => {
+            if ix.0 < depth {
+                return Some(Tm::Var(*ix));
+            }
+            let free = (ix.0 - depth) as i64;
+            let level = (old_n as i64) - 1 - free;
+            if level < 0 || level >= slots.len() as i64 || level >= old_n as i64 {
+                return None;
+            }
+            let j = level as u32;
+            match &slots[j as usize] {
+                CloseLocal::Bind { .. } => {
+                    // 保留绑定器的外层序下标：第 k 个 Bind 在外层序中的序号。
+                    let kept_idx = slots[..=j as usize]
+                        .iter()
+                        .filter(|s| matches!(s, CloseLocal::Bind { .. }))
+                        .count() as u32
+                        - 1;
+                    if kept_idx >= target_n {
+                        return None;
+                    }
+                    Some(Tm::Var(Ix(target_n - 1 - kept_idx + depth)))
+                }
+                CloseLocal::Define { tm } => {
+                    if *inline_budget == 0 {
+                        return None;
+                    }
+                    *inline_budget -= 1;
+                    // 定义的右端项是在“此前局部变量”的上下文中写的（大小 j）。
+                    close_tm_to_binds(tm, j, target_n, slots, depth, inline_budget)
+                }
+            }
+        }
+        Tm::Decl(_) | Tm::U(_) | Tm::Meta(_) | Tm::LiteralType | Tm::LiteralIntro(_)
+        | Tm::Prim(_) => Some(tm.clone()),
+        Tm::Obj(h, name) => Some(Tm::Obj(
+            Box::new(go(h, old_n, target_n, depth, inline_budget)?),
+            name.clone(),
+        )),
+        Tm::Lam(name, icit, body) => Some(Tm::Lam(
+            name.clone(),
+            *icit,
+            Rc::new(go(body, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::App(f, a, icit) => Some(Tm::App(
+            Box::new(go(f, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(a, old_n, target_n, depth, inline_budget)?),
+            *icit,
+        )),
+        Tm::AppPruning(h, pr) => Some(Tm::AppPruning(
+            Box::new(go(h, old_n, target_n, depth, inline_budget)?),
+            pr.clone(),
+        )),
+        Tm::Pi(name, icit, a, b) => Some(Tm::Pi(
+            name.clone(),
+            *icit,
+            Rc::new(go(a, old_n, target_n, depth, inline_budget)?),
+            Rc::new(go(b, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::Let(name, ty, val, body) => Some(Tm::Let(
+            name.clone(),
+            Box::new(go(ty, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(val, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(body, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::Sum(name, params, cases) => {
+            let mut ps = Vec::with_capacity(params.len());
+            for (n, v, t, i) in params {
+                ps.push((
+                    n.clone(),
+                    go(v, old_n, target_n, depth, inline_budget)?,
+                    go(t, old_n, target_n, depth, inline_budget)?,
+                    *i,
+                ));
+            }
+            Some(Tm::Sum(name.clone(), ps, cases.clone()))
+        }
+        Tm::SumCase {
+            typ,
+            case_name,
+            datas,
+        } => {
+            let mut ds = Vec::with_capacity(datas.len());
+            for (n, v, i) in datas {
+                ds.push((
+                    n.clone(),
+                    go(v, old_n, target_n, depth, inline_budget)?,
+                    *i,
+                ));
+            }
+            Some(Tm::SumCase {
+                typ: Box::new(go(typ, old_n, target_n, depth, inline_budget)?),
+                case_name: case_name.clone(),
+                datas: ds,
+            })
+        }
+        Tm::Match(scrut, cases) => {
+            let scrut = go(scrut, old_n, target_n, depth, inline_budget)?;
+            let mut cs = Vec::with_capacity(cases.len());
+            for (p, b) in cases {
+                let inner = depth + p.bind_count();
+                cs.push((
+                    p.clone(),
+                    go(b, old_n, target_n, inner, inline_budget)?,
+                ));
+            }
+            Some(Tm::Match(Box::new(scrut), cs))
+        }
+    }
+}
+
+/// 元变量类型的正确闭合：对真正的 `Bind` 槽做 Π，`Define` 槽不重新求值。
+/// 旧实现用 `close_ty(cxt.locals, ...)`，把每个局部 let 的原始右端项包成
+/// `Tm::Let`；求解时 `lams` 为取下一个 Π 会重新求值这些 Let，昂贵字段
+/// 表达式会重算并耗尽共享 fuel（07-registers 的 `Vec[ModuleDef] 0` 求解）。
+fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
+    let mut locals = Vec::new();
+    collect_close_locals(&cxt.locals, &mut locals);
+    if locals.len() as u32 != cxt.lvl.0 {
+        return None;
+    }
+    let mut budget = 100_000u32;
+    let mut binds: Vec<(Span<SmolStr>, Tm, u32)> = Vec::new();
+    let mut slot = 0usize;
+    let mut kept = 0u32;
+    for l in &locals {
+        if let CloseLocal::Bind { name, ty: bty } = l {
+            // 该绑定器的类型项写在“此前局部变量”的旧上下文（大小 slot）里；
+            // 新上下文里在它前面已有 kept 个保留绑定器。
+            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], 0, &mut budget)?;
+            binds.push((name.clone(), dom, kept));
+            kept += 1;
+        }
+        slot += 1;
+    }
+    let body = close_tm_to_binds(&ty, cxt.lvl.0, kept, &locals, 0, &mut budget)?;
+    let mut out = body;
+    for (name, dom, _) in binds.into_iter().rev() {
+        out = Tm::Pi(name, Icit::Expl, Rc::new(dom), Rc::new(out));
+    }
+    Some(out)
 }
 
 impl Infer {
@@ -1052,7 +1239,13 @@ impl Infer {
                 return Tm::Meta(m);
             }
         }
-        let closed = close_ty(cxt.locals.clone(), self.quote(decl, cxt.lvl, a));
+        let quoted = self.quote(decl, cxt.lvl, a);
+        let closed = match close_meta_ty(cxt, quoted.clone()) {
+            Some(closed) => closed,
+            // 无法表示（例如类型真的引用了无法内联的局部定义）：回退到旧闭合，
+            // 保持行为不变；不静默丢变量。
+            None => close_ty(cxt.locals.clone(), quoted),
+        };
         let m = self.new_meta(self.eval(decl, &List::new(), &closed));
         Tm::AppPruning(Box::new(Tm::Meta(m)), cxt.pruning.clone())
     }
@@ -1290,7 +1483,13 @@ impl Infer {
                     if !matches!(&e.val, Val::Decl(n2, s2) if *n2 == *name && s2.is_empty())
                         && burn(&self.unify_fuel) =>
                 {
-                    self.force(decl, self.v_app_sp(decl, e.val.clone(), sp))
+                    let recursive = self_ref_decl(&e.val, name.as_str(), 0);
+                    let unfolded = self.force(decl, self.v_app_sp(decl, e.val.clone(), sp.clone()));
+                    if recursive && matches!(unfolded, Val::Match(..)) {
+                        Val::Decl(name, sp)
+                    } else {
+                        unfolded
+                    }
                 }
                 None => Val::Decl(name, sp),
                 _ => Val::Decl(name, sp),

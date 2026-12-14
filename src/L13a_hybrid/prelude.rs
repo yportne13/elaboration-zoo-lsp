@@ -168,6 +168,79 @@ pub fn run_with_full_prelude(src: &str, path_id: u32) -> Result<String, Error> {
 mod prelude_load_tests {
 
 
+    /// 回归：`adder_proof` 端到端（卡住 match 的按需 δ + 递归中性调用 +
+    /// 模式特化不可逆约束）。此前因「简化表/真实表 δ 不一致」与 match 比较
+    /// 预算耗尽长期失败；现在完整检查并输出 3 行证明结果。
+    #[test]
+    fn adder_proof_example_full_prelude() {
+        let out = crate::L13a_hybrid::prelude::run_with_full_prelude(
+            include_str!("../../examples/adder_proof.typort"),
+            0,
+        )
+        .expect("adder_proof 应在全量 prelude 上通过");
+        assert_eq!(out.lines().count(), 3, "adder_proof 输出行数不对: {out}");
+        assert!(out.contains("adder_proof.typort loaded"), "输出缺少声明标记: {out}");
+    }
+
+    /// 回归：`07-registers` 端到端。关注点是 meta 类型闭合不得重放局部
+    /// `let` 定义：class Phase A 的字段上下文里有昂贵表达式，旧
+    /// `close_ty` 在每次 `solve/lams` 时重算它们，烧光共享 fuel，报
+    /// `Vec[ModuleDef] 0 == Vec[ModuleDef] 0 (fuel exhausted)`。
+    #[test]
+    fn registers_example_full_prelude() {
+        let out = crate::L13a_hybrid::prelude::run_with_full_prelude(
+            include_str!("../../examples/hdl/07-registers.typort"),
+            0,
+        )
+        .expect("07-registers 应在全量 prelude 上通过");
+        assert_eq!(out.lines().count(), 1470, "07-registers 输出行数不对");
+        assert!(out.contains("=== 07g: regInitExpr"), "缺少 07g 输出");
+    }
+
+    /// 全量 examples 判定矩阵（`#[ignore]`，A 组 = 32 个示例）：
+    /// 每个示例在 core+hdl+show 全量 prelude 上端到端运行。用于验证
+    /// 机制修复不只是在最小片段上成立。
+    #[test]
+    #[ignore]
+    fn probe_all_examples_full_prelude() {
+        let manifest = include_str!("../../tools/l13a_manifest.tsv");
+        let mut ok = 0usize;
+        let mut failed = Vec::new();
+        let mut total = 0usize;
+        for line in manifest.lines() {
+            let line = line.trim_end_matches('\r');
+            if !line.starts_with("A\t") {
+                continue;
+            }
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() != 3 {
+                continue;
+            }
+            let path = parts[2];
+            total += 1;
+            let src = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    failed.push(format!("{path}: read error {e}"));
+                    continue;
+                }
+            };
+            match crate::L13a_hybrid::prelude::run_with_full_prelude(&src, 0) {
+                Ok(out) => {
+                    ok += 1;
+                    println!("[examples] ok {path} ({} lines)", out.lines().count());
+                }
+                Err(e) => {
+                    let msg: String = e.0.chars().take(200).collect();
+                    println!("[examples] ERR {path}: {msg}");
+                    failed.push(format!("{path}: {msg}"));
+                }
+            }
+        }
+        println!("[examples] {ok}/{total} passed");
+        assert!(failed.is_empty(), "失败示例: {}", failed.join("; "));
+    }
+
     /// 全量 prelude 探针（`#[ignore]`）：core+hdl+show 装载后跑一个 HDL 示例。
     #[test]
     #[ignore]

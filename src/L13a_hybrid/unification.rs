@@ -1084,6 +1084,37 @@ impl Infer {
             }
         }
 
+        // 转换层的按需 δ：递归 def 在中性参数上由 force 保留为 `Decl`（规范化
+        // 中性调用，见 mod.rs force），但当另一侧已经是它的展开形态（卡住
+        // match）时，比较必须能看到定义体。这里**仅**对 Decl×Match 做一步真实
+        // 展开再重试；有进展（结果确实成为 Match）才重试，燃料/匹配预算仍然
+        // 有界，不引入第二条转换语义。
+        let delta = if spec.is_none() {
+            match (&t, &u) {
+                (Val::Decl(n, sp), Val::Match(..)) => Some((n.clone(), sp.clone(), false)),
+                (Val::Match(..), Val::Decl(n, sp)) => Some((n.clone(), sp.clone(), true)),
+                _ => None,
+            }
+        } else {
+            // 特化合一（模式匹配方程）不能用递归函数的 δ  congruence 去解
+            // 参数：`f x = f y` 不蕴含 `x = y`；这里只做普通转换的按需展开。
+            None
+        };
+        if let Some((n, sp, decl_is_rhs)) = delta {
+            if let Some(e) = decl.get(n.as_str()) {
+                if e.prim.is_none() && !matches!(&e.val, Val::Decl(n2, s2) if *n2 == n && s2.is_empty()) {
+                    let app = self.v_app_sp(decl, e.val.clone(), sp);
+                    let unfolded = self.force(decl, app);
+                    if matches!(unfolded, Val::Match(..)) {
+                        return if decl_is_rhs {
+                            self.unify(decl, l, cxt, t.clone(), unfolded, spec.as_deref_mut())
+                        } else {
+                            self.unify(decl, l, cxt, unfolded, u.clone(), spec.as_deref_mut())
+                        };
+                    }
+                }
+            }
+        }
         match (&t, &u) {
             (Val::U(x), Val::U(y)) if x == y => Ok(()),
             (Val::Pi(x, i, a, b), Val::Pi(x_prime, i_prime, a_prime, b_prime)) if i == i_prime => {
@@ -1140,6 +1171,7 @@ impl Infer {
                         return Err(UnifyError);
                     }
                 }
+
                 let s = spec.as_deref_mut().unwrap();
                 s.acc = Subst::extend(&s.acc, *x, v.clone());
                 Ok(())
@@ -1162,13 +1194,26 @@ impl Infer {
                         return Err(UnifyError);
                     }
                 }
+
                 let s = spec.as_deref_mut().unwrap();
                 s.acc = Subst::extend(&s.acc, *x, v.clone());
                 Ok(())
             }
             // 全局引用：同名比 spine，不同名失败（force 已展开可展开的）
             (Val::Decl(a, sp), Val::Decl(b, sp_prime)) if a == b => {
-                self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
+                // 递归定义在中性参数上保持 `Decl` 形状；**不能**把它的同名
+                // 调用当成可逆构造子来解参数（`f x = f y` 不蕴含 `x = y`）。
+                // 特化模式（模式匹配方程求解）下只接受实参已经定义性相等；
+                // 有可解变量时宁可 Undecided，也不伪造精化。
+                let is_recursive = decl
+                    .get(a.as_str())
+                    .map(|e| super::self_ref_decl(&e.val, a.as_str(), 0))
+                    .unwrap_or(false);
+                if spec.is_some() && is_recursive {
+                    self.unify_sp(decl, l, cxt, sp, sp_prime, None)
+                } else {
+                    self.unify_sp(decl, l, cxt, sp, sp_prime, spec.as_deref_mut())
+                }
             }
             (Val::Flex(m, sp), Val::Flex(m_prime, sp_prime)) if m == m_prime => {
                 self.intersect(decl, l, cxt, *m, sp.clone(), sp_prime.clone(), spec.as_deref_mut())
@@ -1410,15 +1455,79 @@ impl Infer {
                     }
                 }
                 // 总次数预算（review R3/R8）：快路径**先试**，只有快路径失效、
-                // 真正逐分支重求值的比较才计入并消耗——与孪生
-                // `bump_spine_iter::MATCH_CMP_BUDGET = 64`（每顶层调用一份）
-                // 同口径。超出按"无法判定为相等"保守失败（P3：Undecided；
-                // 不放过真矛盾——任何 Err 在所有消费点都是失败/不可达）。
+                // 真正逐分支重求值的比较才计入并消耗；每个顶层合一入口一份。
+                // 超出按"无法判定为相等"保守失败（P3：Undecided；不放过真
+                // 矛盾——任何 Err 在所有消费点都是失败/不可达）。
                 if !self.burn_match_cmp_budget() {
                     self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
-                self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), spec.as_deref_mut())?;
+                // 模式特化禁止把卡住 match 的比较当成可逆方程去解 rigid：
+                // `match x {…} = match y {…}` 的输出相等不蕴含 x=y。Match 的
+                // 比较一律按普通转换（spec=None）进行——仍需解元变量，但不得
+                // 解模式刚性变量。这样「判不出来」保持 Undecided，不会伪造精化。
+                let rs = self.unify(decl, l, cxt, (**s1).clone(), (**s2).clone(), None);
+                if rs.is_err() {
+                    // **常量 case 树判等**（sound 充分条件）：scrutinee 不同的
+                    // 两张 case 树仍可能处处返回同一个值（例如忽略参数的常量
+                    // 函数）。逐分支在**两套互不相交的 fresh rigid** 下求值再
+                    // 比较：只有左右都不依赖自己的 scrutinee/模式变量时才可能
+                    // 成功。若两侧都用同一套 fresh 变量，`match x {…x…}` 与
+                    // `match y {…y…}` 会被错误判等（x 与 y 未必相等），所以
+                    // 独立变量是这条捷径健全性的关键。
+                    let snap = self.meta_snapshot();
+                    let kind_before = self.unify_kind();
+                    let max_count = cases1
+                        .iter()
+                        .map(|(p, _)| p.bind_count())
+                        .max()
+                        .unwrap_or(0);
+                    let right_base = l + max_count;
+                    let cmp_lvl = l + 2 * max_count;
+                    let declb = self.simpl_decl_cached(decl);
+                    let mut ok = cases1.len() == cases2.len();
+                    if ok {
+                        for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
+                            if !p1.alpha_eq(p2) {
+                                ok = false;
+                                break;
+                            }
+                            let count = p1.bind_count();
+                            let env1 = (0..count)
+                                .fold(env1.clone(), |env, i| env.prepend(Val::vvar(l + i)));
+                            let env2 = (0..count)
+                                .fold(env2.clone(), |env, i| env.prepend(Val::vvar(right_base + i)));
+                            let v1 = self.eval(&declb, &env1, b1);
+                            let v2 = self.eval(&declb, &env2, b2);
+                            if self.unify(decl, cmp_lvl, cxt, v1, v2, None).is_err() {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok && pending1.len() != pending2.len() {
+                        ok = false;
+                    }
+                    if ok {
+                        for ((u1, i1), (u2, i2)) in pending1.iter().zip(pending2.iter()) {
+                            if i1 != i2
+                                || self
+                                    .unify(decl, l, cxt, u1.clone(), u2.clone(), None)
+                                    .is_err()
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        return Ok(());
+                    }
+                    self.meta_restore(snap);
+                    self.unify_kind.set(kind_before);
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    return Err(UnifyError);
+                }
                 if cases1.len() != cases2.len() {
                     // 分支数不同 = 两张**不同的** case 树，不是结构矛盾：同一个
                     // 函数可以有「多一个通配臂」与「穷举构造子臂」两种等价写法。
@@ -1427,13 +1536,10 @@ impl Infer {
                     self.note_unify_kind(super::UnifyKind::Undecided);
                     return Err(UnifyError);
                 }
-                // P1-2：简化表旁路缓存（同实例只构建一次）
+                // 分支体在 `simpl_decl`（递归 def 冻结成中性 Decl）下求值，与
+                // quote/rename 的分支体语义一致；两侧共用同一组 fresh rigid，
+                // 对应 scrutinee 相等时逐分支比较 case 树。
                 let declb = self.simpl_decl_cached(decl);
-                // 先在**简化表**下逐分支比较（既有行为）；失败后**再试一次真实表**
-                // ——真实表下两侧都做完整 δ 归约，能判等「简化表把全局 def 冻结后
-                // 看着不同、实际同义」的项（adder_proof 的 `double (pow2 _l)`）。
-                // 只**增加判等机会**，不改变原本已判等/已判不等的情形；每轮都烧
-                // `MATCH_CMP_BUDGET`，仍有界。
                 for ((p1, b1), (p2, b2)) in cases1.iter().zip(cases2.iter()) {
                     if !p1.alpha_eq(p2) {
                         // α-等价仍不等 ⇒ 两张**不同的** case 树（典型是臂顺序不同），
@@ -1450,7 +1556,7 @@ impl Infer {
                         .fold(env2.clone(), |env, i| env.prepend(Val::vvar(l + i)));
                     let v1 = self.eval(&declb, &env1, b1);
                     let v2 = self.eval(&declb, &env2, b2);
-                    self.unify(decl, l + count, cxt, v1, v2, spec.as_deref_mut())?;
+                    self.unify(decl, l + count, cxt, v1, v2, None)?;
                 }
                 if pending1.len() != pending2.len() {
                     // 累积实参数不同：判不出相等，不是矛盾。不得落回默认 Absurd 档。
@@ -1463,7 +1569,7 @@ impl Infer {
                         self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
-                    self.unify(decl, l, cxt, u1.clone(), u2.clone(), spec.as_deref_mut())?;
+                    self.unify(decl, l, cxt, u1.clone(), u2.clone(), None)?;
                 }
                 Ok(())
             }
@@ -1515,6 +1621,7 @@ impl Infer {
     /// 其余（中性头 vs 别的东西、卡住 match vs 非 eta、混合形态）⇒ 判不出来
     /// （Undecided，对齐 dpm `conv` false ⇒ `UIDK`）。
     fn unify_no_arm(&self, t: &Val, u: &Val) -> Result<(), UnifyError> {
+
         let definite = Self::is_canonical_head(t) && Self::is_canonical_head(u);
         if !definite {
             self.note_unify_kind(super::UnifyKind::Undecided);
