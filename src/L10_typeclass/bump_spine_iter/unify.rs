@@ -30,11 +30,11 @@ use super::syntax::{Tm, V, v_clo_of, v_lit_ty, v_lvl, v_lvl_of, v_meta_of, v_pi_
 /// Match/Match 臂真正逐分支重求值的次数」作代理。结构快路径失效后该臂会
 /// 逐分支在 fresh rigid 下重求值，递归 def 的分支体每层再产生新的卡住
 /// match——无预算时只能等 fuel 烧完（实测 `Eq (add x zero) (add y zero)`：
-/// debug 26.3 s）。64 次足以覆盖正常的构造子嵌套/宽 spine 比较，同时把最坏
+/// debug 26.3 s）。256 次足以覆盖正常的构造子嵌套/宽 spine 比较，同时把最坏
 /// 情况压到与参考版同量级；超出按「无法判定为相等」保守失败（与 L07
 /// 参考版/孪生版同一口径：每顶层 `unify_iter` 一份、快路径后计数，review
 /// R3 已对齐；`unify_with` 每次调用即一次顶层入口）。
-const MATCH_CMP_BUDGET: u32 = 64;
+const MATCH_CMP_BUDGET: u32 = 256;
 
 /// A/B 实验开关（unify 工作表的判等记忆化消融）：置 `L06_NO_CONV_MEMO=1`
 /// 关闭（`=0` 不关闭）。

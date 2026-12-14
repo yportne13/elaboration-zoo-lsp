@@ -840,7 +840,7 @@ pub struct Infer {
     /// 重求值；递归 def 的分支体每层再产生新的卡住 match，层级递增、永不结构
     /// 收敛（实测：4 个 def 的 `Eq (add x zero) (add y zero)` 要 256 s 才靠
     /// fuel 停下）。次数预算把它变成"有界失败"，并与孪生版
-    /// `bump_spine_iter::MATCH_CMP_BUDGET = 64`（同一"每顶层调用 64 次"口径）
+    /// `bump_spine_iter::MATCH_CMP_BUDGET = 256`（同一"每顶层调用 256 次"口径）
     /// 逐点对齐（review R3/R8：快路径先试，只有慢路径比较才计数）。
     match_cmp_budget: std::cell::Cell<u32>,
     /// 最近一次合一失败的**原因分档**（见 [`UnifyKind`]）。顶层入口 reset、
@@ -922,11 +922,11 @@ fn unify_fuel_budget() -> u32 {
 /// 分支体检查）最多做 64 次这样的比较，超出按"无法判定为相等"保守失败
 /// （L07 P3 记为 `Undecided`）。
 ///
-/// 与孪生 `bump_spine_iter::MATCH_CMP_BUDGET = 64` 完全同口径（此前参考版是
+/// 与孪生 `bump_spine_iter::MATCH_CMP_BUDGET = 256` 完全同口径（此前参考版是
 /// "递归深度 40、快路径前检查"，与孪生的"总次数 64、快路径后计数"不同构，
 /// 会产生双向判定漂移——见 `docs/review-l07-hardening-2026-11-08/FINAL.md`
-/// 的 R3）。64 次足以覆盖 `Vec`/`add` 这类教学负载；已知取舍：合法但
-/// **>64 次比较**的深/宽嵌套会报"无法判定"（启发式上限，文档化）。
+/// 的 R3）。256 次足以覆盖 `Vec`/`add` 这类教学负载；已知取舍：合法但
+/// **>256 次比较**的深/宽嵌套会报"无法判定"（启发式上限，文档化）。
 pub(crate) const MATCH_CMP_BUDGET: u32 = 256;
 
 /// [`Infer::meta_snapshot`] 的回滚句柄：undo 轨迹与 meta 表的两个水位
