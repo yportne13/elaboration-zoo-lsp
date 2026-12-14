@@ -2243,18 +2243,20 @@ impl Machine {
                         trait_name.data
                     )));
                 };
+                let full_args = trait_param.clone();
                 let trait_param = trait_param
                     .into_iter()
                     .zip(out_param.iter())
                     .filter(|x| !*x.1)
                     .map(|x| x.0)
                     .collect::<Vec<_>>();
-                let typ_name = format!("{:?}{:?}", trait_name.data, trait_param);
+                let typ_name = format!("{:?}{:?}", trait_name.data, full_args);
                 let inst = Instance {
                     assertion: Assertion {
                         name: trait_name.data.to_string(),
                         arguments: trait_param,
                     },
+                    full_arguments: full_args,
                     dependencies: crate::list::List::new(),
                     lvl: trait_name
                         .clone()
