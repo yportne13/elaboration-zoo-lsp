@@ -445,6 +445,39 @@ println "done"
     assert_eq!(out, "done\n");
 }
 
+/// 健全性回归（2026-12-15 由 L13a 同步）：卡住 match 的相同分支结构**不**
+/// 允许把两个不同 scrutinee 解成相等。`idm x` 与 `idm y` 的 case 树相同，
+/// 但输出依赖 scrutinee；模式 `refl(a)` 只能判为无法判定，绝不能解出 x=y
+/// 而伪造分支可达性（常量 case 树 g 的接受由 test_stuck_match_nonrecursive_still_equal 钉住）。
+#[test]
+fn test_match_comparison_does_not_solve_scrutinee() {
+    let msg = check_err(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl(a: A) -> Eq a a
+}
+
+def idm(x: Nat): Nat =
+    match x {
+        case zero => zero
+        case succ(n) => succ n
+    }
+
+def bad(x: Nat, y: Nat, e: Eq[Nat] (idm x) (idm y)): Nat =
+    match e {
+        case refl(a) => a
+    }
+"#,
+    );
+    assert!(msg.contains("无法判定"), "err: {msg}");
+    assert!(!msg.contains("不相容"), "判不出来不得伪装成矛盾: {msg}");
+}
+
 /// 基础 ADT + 多态 + 高阶函数（移植自 L07a test2）
 #[test]
 fn test_basic() {

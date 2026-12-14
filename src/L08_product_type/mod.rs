@@ -171,7 +171,7 @@ pub mod phases {
 
 use cxt::{Cxt, DeclEntry, Decls};
 use pretty::pretty_tm;
-use syntax::{Pruning, close_ty};
+use syntax::{Locals, Pruning, close_ty};
 
 use crate::{list::List, parser_lib::Span};
 use smol_str::SmolStr;
@@ -914,7 +914,7 @@ fn unify_fuel_budget() -> u32 {
 /// 会产生双向判定漂移——见 `docs/review-l07-hardening-2026-11-08/FINAL.md`
 /// 的 R3）。64 次足以覆盖 `Vec`/`add` 这类教学负载；已知取舍：合法但
 /// **>64 次比较**的深/宽嵌套会报"无法判定"（启发式上限，文档化）。
-pub(crate) const MATCH_CMP_BUDGET: u32 = 64;
+pub(crate) const MATCH_CMP_BUDGET: u32 = 256;
 
 /// [`Infer::meta_snapshot`] 的回滚句柄：undo 轨迹与 meta 表的两个水位
 /// （undo-log 方案，见 [`Infer::meta_snapshot`] 文档）。
@@ -922,6 +922,196 @@ pub(crate) const MATCH_CMP_BUDGET: u32 = 64;
 pub(crate) struct MetaSnapshot {
     undo_len: usize,
     meta_len: usize,
+}
+
+/// 词法上下文中的一项（外层→内层序）。meta 类型只需要对真正的绑定器
+/// （`Bind`）抽象；`let` 定义（`Define`）已经被求值成值，绝不能把它
+/// 的原始右端项重新包进 `Let` 再求值：那会在每次求解 meta 时重算整段
+/// 局部定义（昂贵的字段表达式会烧光共享 fuel 池，却与 meta 类型无关）。
+/// 这里保存两类条目，`close_tm_to_binds` 负责把引用到的 `Define` 内联为其项。
+enum CloseLocal {
+    Bind { name: Span<SmolStr>, ty: Rc<Tm> },
+    Define { tm: Rc<Tm> },
+}
+
+fn collect_close_locals(l: &Locals, out: &mut Vec<CloseLocal>) {
+    match l {
+        Locals::Here => {}
+        Locals::Bind(rest, name, ty) => {
+            collect_close_locals(rest, out);
+            out.push(CloseLocal::Bind {
+                name: name.clone(),
+                ty: ty.clone(),
+            });
+        }
+        Locals::Define(rest, _name, _ty, tm) => {
+            collect_close_locals(rest, out);
+            out.push(CloseLocal::Define { tm: tm.clone() });
+        }
+    }
+}
+
+/// 把 `tm` 的自由 de Bruijn 变量从旧上下文（`old_n` 个槽）搬到只含
+/// `Bind` 槽的新上下文（当前作用域里共 `target_n` 个保留绑定器）。
+/// `slots` 是旧上下文的外层→内层槽表（长度 >= old_n）。
+/// 返回 `None` 表示遇到无法表示的自由变量（调用方回退到旧的 close_ty，
+/// 不允许静默改错作用域）。
+fn close_tm_to_binds(
+    tm: &Tm,
+    old_n: u32,
+    target_n: u32,
+    slots: &[CloseLocal],
+    depth: u32,
+    inline_budget: &mut u32,
+) -> Option<Tm> {
+    let go = |t: &Tm,
+              old_n: u32,
+              target_n: u32,
+              depth: u32,
+              budget: &mut u32|
+     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, depth, budget) };
+    match tm {
+        Tm::Var(ix) => {
+            if ix.0 < depth {
+                return Some(Tm::Var(*ix));
+            }
+            let free = (ix.0 - depth) as i64;
+            let level = (old_n as i64) - 1 - free;
+            if level < 0 || level >= slots.len() as i64 || level >= old_n as i64 {
+                return None;
+            }
+            let j = level as u32;
+            match &slots[j as usize] {
+                CloseLocal::Bind { .. } => {
+                    // 保留绑定器的外层序下标：第 k 个 Bind 在外层序中的序号。
+                    let kept_idx = slots[..=j as usize]
+                        .iter()
+                        .filter(|s| matches!(s, CloseLocal::Bind { .. }))
+                        .count() as u32
+                        - 1;
+                    if kept_idx >= target_n {
+                        return None;
+                    }
+                    Some(Tm::Var(Ix(target_n - 1 - kept_idx + depth)))
+                }
+                CloseLocal::Define { tm } => {
+                    if *inline_budget == 0 {
+                        return None;
+                    }
+                    *inline_budget -= 1;
+                    // 定义的右端项是在“此前局部变量”的上下文中写的（大小 j）。
+                    close_tm_to_binds(tm, j, target_n, slots, depth, inline_budget)
+                }
+            }
+        }
+        Tm::Decl(_) | Tm::U | Tm::Meta(_) | Tm::LiteralType | Tm::LiteralIntro(_)
+        | Tm::Prim(_) => Some(tm.clone()),
+        Tm::Obj(h, name) => Some(Tm::Obj(
+            Box::new(go(h, old_n, target_n, depth, inline_budget)?),
+            name.clone(),
+        )),
+        Tm::Lam(name, icit, body) => Some(Tm::Lam(
+            name.clone(),
+            *icit,
+            Rc::new(go(body, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::App(f, a, icit) => Some(Tm::App(
+            Box::new(go(f, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(a, old_n, target_n, depth, inline_budget)?),
+            *icit,
+        )),
+        Tm::AppPruning(h, pr) => Some(Tm::AppPruning(
+            Box::new(go(h, old_n, target_n, depth, inline_budget)?),
+            pr.clone(),
+        )),
+        Tm::Pi(name, icit, a, b) => Some(Tm::Pi(
+            name.clone(),
+            *icit,
+            Rc::new(go(a, old_n, target_n, depth, inline_budget)?),
+            Rc::new(go(b, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::Let(name, ty, val, body) => Some(Tm::Let(
+            name.clone(),
+            Box::new(go(ty, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(val, old_n, target_n, depth, inline_budget)?),
+            Box::new(go(body, old_n, target_n, depth + 1, inline_budget)?),
+        )),
+        Tm::Sum(name, params, cases) => {
+            let mut ps = Vec::with_capacity(params.len());
+            for (n, v, t, i) in params {
+                ps.push((
+                    n.clone(),
+                    go(v, old_n, target_n, depth, inline_budget)?,
+                    go(t, old_n, target_n, depth, inline_budget)?,
+                    *i,
+                ));
+            }
+            Some(Tm::Sum(name.clone(), ps, cases.clone()))
+        }
+        Tm::SumCase {
+            typ,
+            case_name,
+            datas,
+        } => {
+            let mut ds = Vec::with_capacity(datas.len());
+            for (n, v, i) in datas {
+                ds.push((
+                    n.clone(),
+                    go(v, old_n, target_n, depth, inline_budget)?,
+                    *i,
+                ));
+            }
+            Some(Tm::SumCase {
+                typ: Box::new(go(typ, old_n, target_n, depth, inline_budget)?),
+                case_name: case_name.clone(),
+                datas: ds,
+            })
+        }
+        Tm::Match(scrut, cases) => {
+            let scrut = go(scrut, old_n, target_n, depth, inline_budget)?;
+            let mut cs = Vec::with_capacity(cases.len());
+            for (p, b) in cases {
+                let inner = depth + p.bind_count();
+                cs.push((
+                    p.clone(),
+                    go(b, old_n, target_n, inner, inline_budget)?,
+                ));
+            }
+            Some(Tm::Match(Box::new(scrut), cs))
+        }
+    }
+}
+
+/// 元变量类型的正确闭合：对真正的 `Bind` 槽做 Π，`Define` 槽不重新求值。
+/// 旧实现用 `close_ty(cxt.locals, ...)`，把每个局部 let 的原始右端项包成
+/// `Tm::Let`；求解时 `lams` 为取下一个 Π 会重新求值这些 Let，昂贵字段
+/// 表达式会重算并耗尽共享 fuel（07-registers 的 `Vec[ModuleDef] 0` 求解）。
+fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
+    let mut locals = Vec::new();
+    collect_close_locals(&cxt.locals, &mut locals);
+    if locals.len() as u32 != cxt.lvl.0 {
+        return None;
+    }
+    let mut budget = 100_000u32;
+    let mut binds: Vec<(Span<SmolStr>, Tm, u32)> = Vec::new();
+    let mut slot = 0usize;
+    let mut kept = 0u32;
+    for l in &locals {
+        if let CloseLocal::Bind { name, ty: bty } = l {
+            // 该绑定器的类型项写在“此前局部变量”的旧上下文（大小 slot）里；
+            // 新上下文里在它前面已有 kept 个保留绑定器。
+            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], 0, &mut budget)?;
+            binds.push((name.clone(), dom, kept));
+            kept += 1;
+        }
+        slot += 1;
+    }
+    let body = close_tm_to_binds(&ty, cxt.lvl.0, kept, &locals, 0, &mut budget)?;
+    let mut out = body;
+    for (name, dom, _) in binds.into_iter().rev() {
+        out = Tm::Pi(name, Icit::Expl, Rc::new(dom), Rc::new(out));
+    }
+    Some(out)
 }
 
 impl Infer {
@@ -967,7 +1157,13 @@ impl Infer {
 
     /// 生成一个元变量：类型按当前上下文封口，项形如 `?m <pruning>`（只取可见参数）。
     fn fresh_meta(&mut self, decl: &Decls, cxt: &Cxt, a: VTy) -> Tm {
-        let closed = close_ty(cxt.locals.clone(), self.quote(decl, cxt.lvl, a));
+        let quoted = self.quote(decl, cxt.lvl, a);
+        let closed = match close_meta_ty(cxt, quoted.clone()) {
+            Some(closed) => closed,
+            // 无法表示（例如类型真的引用了无法内联的局部定义）：回退到旧闭合，
+            // 保持行为不变；不静默丢变量。
+            None => close_ty(cxt.locals.clone(), quoted),
+        };
         let m = self.new_meta(self.eval(decl, &List::new(), &closed));
         Tm::AppPruning(Box::new(Tm::Meta(m)), cxt.pruning.clone())
     }
@@ -1164,7 +1360,15 @@ impl Infer {
                     if !matches!(&e.val, Val::Decl(n2, s2) if *n2 == *name && s2.is_empty())
                         && burn(&self.unify_fuel) =>
                 {
-                    self.force(decl, self.v_app_sp(decl, e.val.clone(), sp))
+                    let recursive = self_ref_decl(&e.val, name.as_str(), 0);
+                    let unfolded = self.force(decl, self.v_app_sp(decl, e.val.clone(), sp.clone()));
+                    // 递归调用在中性参数上展开后若只得到卡住的 match，保留调用
+                    // 身份（Decl(name, spine)）而非匿名 case 树。
+                    if recursive && matches!(unfolded, Val::Match(..)) {
+                        Val::Decl(name, sp)
+                    } else {
+                        unfolded
+                    }
                 }
                 None => Val::Decl(name, sp),
                 _ => Val::Decl(name, sp),
@@ -2244,6 +2448,86 @@ fn project(v: &Val, name: &Span<SmolStr>) -> Option<Val> {
 /// `match (succ k) {…}` 这类**以构造子为 scrutinee 的 ι-redex 在存根表下永远
 /// 归约不了** ⇒ `quote` 读回成「卡在构造子上的 match」，与已归约形态差恰好
 /// 一步 ι，判等永远失败；`quote` 也因此**不是同余**，读回规则随之失效。
+/// 值里是否出现 `Decl(本名, …)`（直接自引用）；`Closure` 的 **Tm 体**也扫。
+/// 深度上限防病态大值遍历；超过上限按「可能自引用」处理（保守：冻结）。
+fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match v {
+        Val::Decl(n, sp) => {
+            if n.as_str() == name {
+                return true;
+            }
+            sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Flex(_, sp) | Val::Rigid(_, sp) | Val::Prim(_, sp) => {
+            sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Obj(o, _, sp) => {
+            self_ref_decl(o, name, depth + 1)
+                || sp.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::Lam(_, _, c) => closure_self_ref(c, name, depth),
+        Val::Pi(_, _, a, c) => {
+            self_ref_decl(a, name, depth + 1) || closure_self_ref(c, name, depth)
+        }
+        Val::Sum(_, ps, _) => ps.iter().any(|(_, v2, t2, _)| {
+            self_ref_decl(v2, name, depth + 1) || self_ref_decl(t2, name, depth + 1)
+        }),
+        Val::SumCase { typ, datas, .. } => {
+            self_ref_decl(typ, name, depth + 1)
+                || datas.iter().any(|(_, v2, _)| self_ref_decl(v2, name, depth + 1))
+        }
+        Val::Match(s2, env, cases, pending) => {
+            self_ref_decl(s2, name, depth + 1)
+                || env.iter().any(|x| self_ref_decl(x, name, depth + 1))
+                || cases.iter().any(|(_, t)| tm_refs_decl(t, name, 0))
+                || pending.iter().any(|(x, _)| self_ref_decl(x, name, depth + 1))
+        }
+        Val::VSub(v2, _) => self_ref_decl(v2, name, depth + 1),
+        _ => false,
+    }
+}
+
+/// `Closure`（env + Tm）里查自引用：**env 值与 Tm 体都扫**。
+/// 只看 env 会把 `pow2`（递归只出现在 Tm 体的 `Decl(pow2)` 上）误判成非递归，
+/// 冻结策略随之失效、求值发散（2026-12-14 实测栈溢出）。
+fn closure_self_ref(c: &Closure, name: &str, depth: u32) -> bool {
+    c.0.iter().any(|x| self_ref_decl(x, name, depth + 1))
+        || tm_refs_decl(&c.1, name, 0)
+}
+
+/// Tm 里是否引用全局名（含 `Decl` 与 `Obj` 头）。
+fn tm_refs_decl(t: &Tm, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match t {
+        Tm::Decl(n) => n.as_str() == name,
+        Tm::Obj(h, _) => tm_refs_decl(h, name, depth + 1),
+        Tm::App(f, a, _) => tm_refs_decl(f, name, depth + 1) || tm_refs_decl(a, name, depth + 1),
+        Tm::AppPruning(h, _) => tm_refs_decl(h, name, depth + 1),
+        Tm::Lam(_, _, b) => tm_refs_decl(b, name, depth + 1),
+        Tm::Pi(_, _, a, b) => tm_refs_decl(a, name, depth + 1) || tm_refs_decl(b, name, depth + 1),
+        Tm::Let(_, a, v, b) => tm_refs_decl(a, name, depth + 1)
+            || tm_refs_decl(v, name, depth + 1)
+            || tm_refs_decl(b, name, depth + 1),
+        Tm::Sum(_, ps, _) => ps.iter().any(|(_, v, ty, _)| {
+            tm_refs_decl(v, name, depth + 1) || tm_refs_decl(ty, name, depth + 1)
+        }),
+        Tm::SumCase { typ, datas, .. } => {
+            tm_refs_decl(typ, name, depth + 1)
+                || datas.iter().any(|(_, v, _)| tm_refs_decl(v, name, depth + 1))
+        }
+        Tm::Match(s2, cases) => {
+            tm_refs_decl(s2, name, depth + 1)
+                || cases.iter().any(|(_, b)| tm_refs_decl(b, name, depth + 1))
+        }
+        _ => false,
+    }
+}
+
 fn is_ctor_like(v: &Val) -> bool {
     let Val::Lam(_, _, clos) = v else {
         return false;
@@ -2277,8 +2561,11 @@ fn simpl_decl(decl: &Decls) -> Decls {
                 || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
             {
                 e.val.clone()
-            } else {
+            } else if self_ref_decl(&e.val, k.as_str(), 0) {
+                // 只冻结自引用（递归）def；非递归 def 仍照常 δ 展开。
                 Val::Decl(k.clone(), List::new())
+            } else {
+                e.val.clone()
             };
             (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
         })
