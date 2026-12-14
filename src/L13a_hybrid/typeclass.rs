@@ -368,6 +368,21 @@ impl Synth {
             }
             (Val::U(x1), Val::U(x2)) => x1 == x2,
             (Val::LiteralType, Val::LiteralType) => true,
+            // **字符串字面量**：实例断言里会成片出现（`ClockDomain.mk("clkA", …)`），
+            // 漏掉这条时两个同形值会掉进 `_ => false` ⇒ 判不等——`val_match` 的
+            // 「已绑定、比结构相等」分支随之失败，21-crossclock 的 `ccPulse` 实例
+            // 匹配正是踩在这里（2026-12-14）。
+            (Val::LiteralIntro(x1), Val::LiteralIntro(x2)) => x1.data == x2.data,
+            // **基元**（`vtostr` 等）与 **投影**：同样按结构比，别让合法形态掉进兜底。
+            (Val::Prim(n1, sp1), Val::Prim(n2, sp2)) => n1 == n2 && sp1.is_empty() && sp2.is_empty(),
+            (Val::Obj(o1, f1, sp1), Val::Obj(o2, f2, sp2)) => {
+                f1.data == f2.data
+                    && Self::vals_eq_ground_impl(o1, o2, visited)
+                    && sp1.iter().count() == sp2.iter().count()
+                    && sp1.iter().zip(sp2.iter()).all(|((v1, i1), (v2, i2))| {
+                        i1 == i2 && Self::vals_eq_ground_impl(v1, v2, visited)
+                    })
+            }
             (Val::Match(a1, b1, c1, _), Val::Match(a2, b2, c2, _)) => {
                 // 分支体也必须一致（L13 同款修复，原 TODO 落地）：只比
                 // scrutinee 与 env 长度不健全——同一变量上两个不同函数的
@@ -440,6 +455,7 @@ impl Synth {
 
     /// The entry point for the algorithm.
     pub fn synth(&mut self, assertion: Assertion) -> Option<Span<SmolStr>> {
+
         // Insert the "root" goal to be solved.
         self.new_subgoal(&assertion, &Waiter::Root);
 

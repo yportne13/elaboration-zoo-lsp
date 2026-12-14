@@ -423,7 +423,19 @@ impl Infer {
     /// `lvl2ix` panic、18-utils 的「同形判不等」都是这个根）。
     ///
     /// 实现上只保留最终声明表，层级/环境回退到入口快照（`Cxt::with_decl_from`）。
-    pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+    pub fn infer_owned(&mut self, cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+        // **声明精化的上下文不变量**（2026-12-14）：返回的上下文与入口**同层级**，
+        // 只有声明表增长。各臂检查方法体时临时 bind 的参数不能泄进后续 decl——
+        // 旧实现让 prelude 每处理一个 `impl` 就 `lvl + 1`，累积到 ~200 层，于是每个
+        // `fresh_meta` 都带 200 项 pruning spine，`unify`/`invert` 解不动：
+        // 07-registers 的 `fuel exhausted`、27-blackbox 的 `lvl2ix` panic、
+        // 18-utils 的「同形判不等」同源。
+        let entry = cxt.clone();
+        let (d, v, out) = self.infer_owned_inner(cxt, t)?;
+        Ok((d, v, entry.with_decl_from(&out)))
+    }
+
+    fn infer_owned_inner(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
             // ── #[derive(...)]（缺口特性 #10）：展开 v1 ─────────────────────
             // 能**无歧义**做到的只有一类：trait 的**所有方法都有默认体**、且没有额外
