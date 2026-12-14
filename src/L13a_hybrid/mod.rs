@@ -2394,11 +2394,20 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 // 假差异（adder_proof 的 `double (pow2 _l)` vs 展开体就是这么来的），
                 // 会把人引去查不存在的归约缺口。充值后两侧按同样预算归约，文案可信。
                 self.unify_fuel.set(unify_fuel_budget());
+                let diff = if std::env::var_os("L13A_VAL_DIFF").is_some() {
+                    match val_diff_desc(&t, &t_prime, "root", 0) {
+                        Some(d) => format!(" [diff: {d}]"),
+                        None => String::new(),
+                    }
+                } else {
+                    String::new()
+                };
                 Error::new(format!(
-                    "can't unify{} {} == {}",
+                    "can't unify{} {} == {}{}",
                     fuel_note,
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t)),
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t_prime)),
+                    diff,
                 ))
             })
     }
@@ -2648,6 +2657,78 @@ fn tm_refs_decl(t: &Tm, name: &str, depth: u32) -> bool {
                 || cases.iter().any(|(_, b)| tm_refs_decl(b, name, depth + 1))
         }
         _ => false,
+    }
+}
+/// 结构差异定位（诊断用）：两侧 pretty 相同但 unify 失败时，找出第一个不同的节点。
+fn val_diff_desc(a: &Val, b: &Val, path: &str, depth: u32) -> Option<String> {
+    if depth > 40 {
+        return None;
+    }
+    match (a, b) {
+        (Val::Flex(m1, _), Val::Flex(m2, _)) => {
+            if m1.0 != m2.0 { Some(format!("{path}: Flex {} vs {}", m1.0, m2.0)) } else { None }
+        }
+        (Val::Rigid(l1, _), Val::Rigid(l2, _)) => {
+            if l1.0 != l2.0 { Some(format!("{path}: Rigid {} vs {}", l1.0, l2.0)) } else { None }
+        }
+        (Val::Decl(n1, s1), Val::Decl(n2, s2)) => {
+            if n1 != n2 {
+                return Some(format!("{path}: Decl {} vs {}", n1, n2));
+            }
+            for (i, ((v1, _), (v2, _))) in s1.iter().zip(s2.iter()).enumerate() {
+                if let Some(d) = val_diff_desc(v1, v2, &format!("{path}.spine[{i}]"), depth + 1) { return Some(d); }
+            }
+            if s1.iter().count() != s2.iter().count() { Some(format!("{path}: Decl {} spine len {} vs {}", n1, s1.iter().count(), s2.iter().count())) } else { None }
+        }
+        (Val::Sum(n1, p1, _), Val::Sum(n2, p2, _)) => {
+            if n1.data != n2.data { return Some(format!("{path}: Sum {} vs {}", n1.data, n2.data)); }
+            for (i, ((nm1, v1, t1, _), (nm2, v2, t2, _))) in p1.iter().zip(p2.iter()).enumerate() {
+                if let Some(d) = val_diff_desc(v1, v2, &format!("{path}.[{i}].val"), depth + 1) { return Some(d); }
+                if let Some(d) = val_diff_desc(t1, t2, &format!("{path}.{}[{}].ty", nm1.data, i), depth + 1) { return Some(d); }
+            }
+            if p1.len() != p2.len() { Some(format!("{path}: Sum {} param count {} vs {}", n1.data, p1.len(), p2.len())) } else { None }
+        }
+        (Val::SumCase { case_name: c1, datas: d1, .. }, Val::SumCase { case_name: c2, datas: d2, .. }) => {
+            if c1.data != c2.data { return Some(format!("{path}: SumCase {} vs {}", c1.data, c2.data)); }
+            for (i, ((nm1, v1, _), (nm2, v2, _))) in d1.iter().zip(d2.iter()).enumerate() {
+                if let Some(d) = val_diff_desc(v1, v2, &format!("{path}.{}[{}]", nm1.data, i), depth + 1) { return Some(d); }
+            }
+            if d1.len() != d2.len() { Some(format!("{path}: SumCase {} field count {} vs {}", c1.data, d1.len(), d2.len())) } else { None }
+        }
+        (Val::U(u1), Val::U(u2)) => if u1 == u2 { None } else { Some(format!("{path}: U {} vs {}", u1, u2)) },
+        (Val::LiteralIntro(x1), Val::LiteralIntro(x2)) => {
+            if x1.data == x2.data { None } else { Some(format!("{path}: Lit {:?} vs {:?}", x1.data, x2.data)) }
+        }
+        (Val::Pi(_, i1, a1, _), Val::Pi(_, i2, a2, _)) => {
+            if i1 != i2 { return Some(format!("{path}: Pi icit {:?} vs {:?}", i1, i2)); }
+            val_diff_desc(a1, a2, &format!("{path}.dom"), depth + 1)
+        }
+        (Val::Lam(_, i1, _), Val::Lam(_, i2, _)) => {
+            if i1 != i2 { Some(format!("{path}: Lam icit {:?} vs {:?}", i1, i2)) } else { None }
+        }
+        (Val::Obj(o1, f1, s1), Val::Obj(o2, f2, s2)) => {
+            if f1.data != f2.data { return Some(format!("{path}: Obj {} vs {}", f1.data, f2.data)); }
+            if let Some(d) = val_diff_desc(o1, o2, &format!("{path}.recv"), depth + 1) { return Some(d); }
+            for (i, ((v1, _), (v2, _))) in s1.iter().zip(s2.iter()).enumerate() {
+                if let Some(d) = val_diff_desc(v1, v2, &format!("{path}.spine[{i}]"), depth + 1) { return Some(d); }
+            }
+            None
+        }
+        (Val::Match(s1, _, c1, _), Val::Match(s2, _, c2, _)) => {
+            if let Some(d) = val_diff_desc(s1, s2, &format!("{path}.match.scrut"), depth + 1) { return Some(d); }
+            if c1.len() != c2.len() { return Some(format!("{path}: Match cases {} vs {}", c1.len(), c2.len())); }
+            None
+        }
+        (Val::Prim(n1, s1), Val::Prim(n2, s2)) => {
+            if n1 != n2 { return Some(format!("{path}: Prim {} vs {}", n1, n2)); }
+            for (i, ((v1, _), (v2, _))) in s1.iter().zip(s2.iter()).enumerate() {
+                if let Some(d) = val_diff_desc(v1, v2, &format!("{path}.spine[{i}]"), depth + 1) { return Some(d); }
+            }
+            None
+        }
+        (Val::VSub(v1, _), _) => val_diff_desc(v1, b, path, depth + 1),
+        (_, Val::VSub(v2, _)) => val_diff_desc(a, v2, path, depth + 1),
+        _ => Some(format!("{path}: kind mismatch")),
     }
 }
 fn simpl_decl(decl: &Decls) -> Decls {
