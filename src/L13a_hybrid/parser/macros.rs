@@ -333,11 +333,20 @@ impl MacroTranscriber {
                         (x, t)
                     })
                     .collect::<HashMap<_, _>>();
+                // **重复次数的语义**（2026-12-14）：组里引用的元变量分两类——
+                // 组内重复捕获的（`$v`/`$s`，零次匹配时**没有条目**）与组外捕获的
+                // （`$e`，恒 1 份，属于**广播**）。原先用 `max`：零次匹配时 `$e` 的 1 份
+                // 把次数抬成 1，随后 `$v`（0 份）判「长度不符」⇒ 整个转写失败 ⇒
+                // `VExpr` 的 case 臂在「只有一个 label」时不展开（24-verilog-practice）。
+                // 正确语义：**只要有一个引用元变量零捕获 ⇒ 组展开零次**；否则取最大
+                // （1 份的自动广播到每一轮）。
                 let mut ret = vec![];
-                let loop_num = vars.iter()
-                    .map(|x| x.1.len())
-                    .max()
-                    .unwrap_or(0);
+                let lens: Vec<usize> = vars.values().map(|x| x.len()).collect();
+                let loop_num = if lens.iter().any(|n| *n == 0) {
+                    0
+                } else {
+                    lens.iter().copied().max().unwrap_or(0)
+                };
                 for i in 0..loop_num { 
                     let tables = vars.iter()
                         .map(|x| if x.1.len() == 1 {

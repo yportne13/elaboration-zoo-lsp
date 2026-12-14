@@ -2973,6 +2973,62 @@ println y
     assert_eq!(out.trim(), "Yes::y");
 }
 
+/// **宏重复体零匹配 + 紧跟字面 token**（2026-12-14 回归）：
+///
+/// `$( y $n:ident )*` 在零次匹配后必须让后面的 `z` 正常匹配——这是
+/// `VExpr` 的 `case` 臂（`case ( $e ) $v1: raw : $s1: VExpr $( … )* endcase`）
+/// 在「只有一个 label」时失败的最小形态（24-verilog-practice）。
+#[test]
+fn test_macro_repetition_zero_match_then_literal() {
+    let out = check(
+        r#"
+macro_rules rep {
+    (x $( y $n:ident )* z) => {
+        enum R {
+            c
+        }
+    }
+}
+
+rep x z
+
+println c
+"#,
+    );
+    assert_eq!(out.trim(), "R::c");
+}
+
+/// 同前，但重复体**零匹配**、其前一项是**片段宏捕获**（`$s1: Stmt`）、标签是尺寸字面量
+/// （`2`'`b00`）、末尾紧跟字面 `endcase`——与 `VExpr` 的 case 臂同形。
+#[test]
+fn test_macro_case_shape_zero_labels() {
+    let out = check(
+        r#"
+macro_rules Stmt {
+    ($l:ident = $r: raw ;) => {
+        enum S {
+            s
+        }
+    }
+}
+
+macro_rules Case {
+    (case ( $e: raw ) $v: raw : $s: Stmt $( $v2: raw : $s2: Stmt )* endcase) => {
+        enum C {
+            c
+        }
+    }
+}
+
+Case case (op) 2'b00 : y = 1 ;
+endcase
+
+println c
+"#,
+    );
+    assert_eq!(out.trim(), "C::c");
+}
+
 // 缺口特性 #11：trait 默认方法体
 // --------------------------------------------------------------------------------
 
