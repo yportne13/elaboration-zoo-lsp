@@ -68,6 +68,18 @@ impl Pattern {
     }
 }
 
+impl Raw {
+    /// 显式应用（L13 `Raw::app` 同款；derive 展开器与后续代码直接用它）。
+    pub fn app(lhs: Raw, rhs: Raw) -> Self {
+        Raw::App(Box::new(lhs), Box::new(rhs), Either::Icit(Icit::Expl))
+    }
+
+    /// 隐式应用（L13 `Raw::app_impl` 同款）。
+    pub fn app_impl(lhs: Raw, rhs: Raw) -> Self {
+        Raw::App(Box::new(lhs), Box::new(rhs), Either::Icit(Icit::Impl))
+    }
+}
+
 impl Pattern {
     pub fn to_raw(&self) -> Raw {
         match self {

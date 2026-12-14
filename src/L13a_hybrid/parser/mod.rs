@@ -11,6 +11,7 @@ use crate::parser_lib_resilient::*;
 use macros::*;
 pub use macros::MacroRule;
 
+mod derive;
 mod lex;
 pub mod syntax;
 mod macros;
@@ -428,7 +429,17 @@ pub fn parser_with_span(input: &str, id: u32) -> Result<Vec<Decl>, ParseError> {
             match p_top.many1_sep(kw(EndLine).many1()).parse(&ret, &mut err_collect) {
                 Ok((rest, opts)) => {
                     let decls: Vec<Decl> = opts.into_iter().flatten().collect();
+                    // **derive 展开**（L13 的 `expand_derives` 同位）：宏展开完成后、
+                    // 精化之前把 `#[derive(Bundle/HdlEnum/Show)]` 与 `impl IMasterSlave`
+                    // 展开成普通 decl。展开器本体在 `derive.rs`（L13 同源移植）。
+                    let (decls, derive_errors) = expand_derives(decls);
                     if rest.is_empty() {
+                        // 展开期的错误（如 `impl IMasterSlave for X` 缺 derive）按
+                        // 解析错误上报——绝不静默丢弃。
+                        if let Some(e) = derive_errors.into_iter().next() {
+                            let span = span_of(&e.msg);
+                            return Err((format!("derive error: {}", e.msg.data), span));
+                        }
                         Ok(decls)
                     } else {
                         let t = &rest[0];
@@ -495,7 +506,15 @@ pub fn parser_with_macros(
             match p_top.many1_sep(kw(EndLine).many1()).parse(&ret, &mut err_collect) {
                 Ok((rest, opts)) => {
                     let decls: Vec<Decl> = opts.into_iter().flatten().collect();
+                    // **derive 展开**（L13 的 `expand_derives` 同位，宏感知入口）：
+                    // 宏展开完成后、精化之前把 `#[derive(Bundle/HdlEnum/Show)]` 与
+                    // `impl IMasterSlave` 展开成普通 decl。
+                    let (decls, derive_errors) = expand_derives(decls);
                     if rest.is_empty() {
+                        if let Some(e) = derive_errors.into_iter().next() {
+                            let span = span_of(&e.msg);
+                            return Err((format!("derive error: {}", e.msg.data), span));
+                        }
                         // 导出表：只有带 `#[macro_export]` 哨兵的条目
                         let table = err_collect.1;
                         let exports: HashMap<String, Rc<Vec<MacroRule>>> = table
@@ -527,6 +546,135 @@ pub fn parser_with_macros(
         }
         None => Err(("parse error".to_owned(), None)),
     }
+}
+
+/// 从 `impl` 头的 Self 类型里取构造子名（`Raw::Var(n)` 或其应用链的头）。
+fn raw_ctor_name(r: &Raw) -> Option<SmolStr> {
+    match r {
+        Raw::Var(n) => Some(n.data.clone()),
+        Raw::App(t, ..) => raw_ctor_name(t),
+        _ => None,
+    }
+}
+
+/// derive 展开期的错误：名字的 span 若拿不到就退化为空 span（错误照样上报）。
+fn mk_derive_error(r: &Raw, text: String) -> IError {
+    let m = ErrMsg::Custom(text);
+    IError { msg: raw_ctor_span(r).map(|sp| sp.map(|_| m.clone())).unwrap_or_else(|| empty_span(m)) }
+}
+
+/// 同上，返回名字的 span（错误定位用）。
+fn raw_ctor_span(r: &Raw) -> Option<Span<()>> {
+    match r {
+        Raw::Var(n) => Some(n.to_span()),
+        Raw::App(t, ..) => raw_ctor_span(t),
+        _ => None,
+    }
+}
+
+/// derive 展开（移植自 L13 `parser::expand_derives`，字段按本层 AST 调整）：
+/// 逐 decl 展开 `#[derive(...)]`（Bundle / HdlEnum / Show），并把
+/// `impl IMasterSlave for X` 的端口方向规格替换成生成的方向化方法。
+fn expand_derives(decls: Vec<Decl>) -> (Vec<Decl>, Vec<IError>) {
+    if std::env::var_os("L13A_DERIVE_DBG").is_some() {
+        for d in decls.iter() {
+            if let Decl::Derive { traits, decl } = d {
+                eprintln!("[derive-dbg] {} traits={:?} inner-kind={}",
+                    decl.name(), traits.iter().map(|t| t.data.to_string()).collect::<Vec<_>>(),
+                    match decl.as_ref() { Decl::Enum { .. } => "enum", Decl::Class { .. } => "class", Decl::Def { .. } => "def", _ => "other" });
+            }
+        }
+    }
+    let registry = derive::default_derive_registry();
+    let mut result = vec![];
+    let mut errors = vec![];
+    // Pass 1：收集本文件里所有 `#[derive(Bundle)]` 结构（名字 → 参数/字段），
+    // 以及所有结构名与「有 impl IMasterSlave」的类型——与声明顺序无关。
+    let mut bundle_structs: HashMap<SmolStr, (Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Vec<(Span<SmolStr>, Raw, Icit)>)> = HashMap::default();
+    let mut all_structs: std::collections::HashSet<SmolStr> = std::collections::HashSet::new();
+    let mut imasterslave_types: derive::BundleSet = std::collections::HashSet::new();
+    for decl in &decls {
+        match decl {
+            Decl::Enum { name, .. } => {
+                all_structs.insert(name.data.clone());
+            }
+            Decl::Derive { traits, decl } => {
+                if let Decl::Enum { name, params, cases, .. } = decl.as_ref() {
+                    all_structs.insert(name.data.clone());
+                    if traits.iter().any(|t| t.data == "Bundle") && cases.len() == 1 {
+                        bundle_structs.insert(
+                            name.data.clone(),
+                            (name.clone(), params.clone(), cases[0].1.clone()),
+                        );
+                    }
+                }
+            }
+            Decl::ImplDecl { trait_name, name, need_create, .. } => {
+                if !*need_create && trait_name.data == "IMasterSlave" {
+                    if let Some(struct_name) = raw_ctor_name(name) {
+                        imasterslave_types.insert(struct_name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let bundle_names: derive::BundleSet = bundle_structs.keys().cloned().collect();
+
+    for decl in decls {
+        match decl {
+            Decl::Derive { traits, decl } => {
+                let inner = *decl;
+                // **只展开注册表认识的 derive 宏**（Bundle/HdlEnum/Show）。
+                // 其余（用户自定义 trait 的 derive、未知 trait）必须**保留**
+                // `Decl::Derive` 交给精化层：那里按「trait 方法都有默认体 ⇒
+                // 生成空 impl」派生，条件不满足就**明确报错**——解析期静默
+                // 吞掉会变成「坏程序静默通过」。
+                let known: Vec<_> = traits
+                    .iter()
+                    .filter(|t| registry.contains_key(t.data.as_str()))
+                    .cloned()
+                    .collect();
+                let unknown: Vec<_> = traits
+                    .iter()
+                    .filter(|t| !registry.contains_key(t.data.as_str()))
+                    .cloned()
+                    .collect();
+                let generated = derive::expand_derive(&registry, &known, &inner, &bundle_names);
+                if unknown.is_empty() {
+                    result.push(inner);
+                } else {
+                    result.push(Decl::Derive { traits: unknown, decl: Box::new(inner) });
+                }
+                result.extend(generated);
+            }
+            Decl::ImplDecl { trait_name, name, params, trait_params, methods, need_create, from_class, assoc, statics } => {
+                if !need_create && trait_name.data == "IMasterSlave" {
+                    if let Some(struct_name) = raw_ctor_name(&name) {
+                        if let Some((struct_span, struct_params, fields)) = bundle_structs.get(&struct_name) {
+                            match derive::derive_imasterslave(struct_span, struct_params, fields, &params, &methods, &bundle_names, &imasterslave_types) {
+                                Ok(methods) => {
+                                    result.push(Decl::ImplDecl { trait_name, name, params, trait_params, methods, need_create, from_class, assoc, statics });
+                                    continue;
+                                }
+                                Err(msg) => {
+                                    errors.push(mk_derive_error(&name, msg.clone()));
+                                }
+                            }
+                        } else if all_structs.contains(&struct_name) {
+                            errors.push(mk_derive_error(&name, format!(
+                                "impl IMasterSlave for `{}` requires `#[derive(Bundle)]` on the struct",
+                                struct_name
+                            )));
+                        }
+                    }
+                }
+                result.push(Decl::ImplDecl { trait_name, name, params, trait_params, methods, need_create, from_class, assoc, statics });
+            }
+            other => result.push(other),
+        }
+    }
+    (result, errors)
 }
 macro_rules! T {
     [def] => { $crate::L13a_hybrid::parser::TokenKind::DefKeyword };
