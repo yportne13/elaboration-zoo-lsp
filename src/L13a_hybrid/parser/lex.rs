@@ -228,6 +228,12 @@ fn ident(input: Span<&str>) -> Option<(Input<'_>, Token<'_>)> {
                 };
                 let kind = if let Some((_, k)) = KEYWORD.into_iter().find(|(k, _)| ident == *k) {
                     k
+                } else if ident == "until" {
+                    // **HDL range operator**（与 L13 lexer 同口径）：`0 until 4` 词法上
+                    // 是 Op，表达式层按中缀解析成 `0.until(4)`（`RangeSyntax` 的方法）。
+                    // 留在 Ident 会被并置应用读成 `App(App(0, until), 4)`，
+                    // 随后对 `Nat` 施加 Pi ⇒ `can not unify (x: ?…) == Nat`（08-control-flow）。
+                    Op
                 } else {
                     Ident
                 };
