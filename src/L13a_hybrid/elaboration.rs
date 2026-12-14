@@ -412,6 +412,17 @@ impl Infer {
         (q.len() - 1) as u32
     }
 
+    /// **声明精化的上下文不变量**：`infer_owned` 返回的上下文与入口**同层级**，
+    /// 只有声明表增长。
+    ///
+    /// 为什么必须这样：各臂在检查方法体/字段时只**临时** bind 参数（impl 参数、
+    /// `this`、字段链等），那些层级属于检查本身，不能泄进后续 decl。旧实现把
+    /// 检查期上下文原样返回，prelude 每处理一个 `impl` 就 `lvl + 1`，19 个文件
+    /// 累积到 ~200 层——于是每个 `fresh_meta` 都带 200 项 pruning spine，
+    /// `unify`/`invert` 解不动（07-registers 的 `fuel exhausted`、27-blackbox 的
+    /// `lvl2ix` panic、18-utils 的「同形判不等」都是这个根）。
+    ///
+    /// 实现上只保留最终声明表，层级/环境回退到入口快照（`Cxt::with_decl_from`）。
     pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
             // ── #[derive(...)]（缺口特性 #10）：展开 v1 ─────────────────────
@@ -1102,6 +1113,7 @@ impl Infer {
             } => {
                 // impl 声明：把方法登记为实例（Synth 表），再合成一个以实例类型
                 // 为参数的 def（构造 trait 的单构造子 enum 值）。
+
                 let mut cxt = cxt;
                 // 同一类型可以有**多个** inherent impl 块（真实 prelude 里 `bool.typort`
                 // 就有两个 `impl Boolean`）。每个块合成一个 trait，名字必须互不相同，

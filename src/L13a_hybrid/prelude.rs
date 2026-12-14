@@ -58,10 +58,14 @@ pub fn load_list(
         macros.extend(exports);
         for d in decls {
             let dname = d.name();
+            let before = cxt.lvl;
             let (_, _, nc) = infer
                 .infer_owned(cxt, d)
                 .map_err(|e| Error::new(format!("prelude {name}: `{dname}`: {}", e.0)))?;
             cxt = nc;
+            if std::env::var_os("L13A_LVL_DBG").is_some() {
+                eprintln!("[lvl] {name}: `{dname}` lvl {} -> {}", before.0, cxt.lvl.0);
+            }
         }
         // `nat.typort` 之后注册 Nat 基元（L13 的 `register_nat_builtins` 同位）。
         if *name == "nat" {

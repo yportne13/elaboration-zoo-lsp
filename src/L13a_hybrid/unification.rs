@@ -1246,16 +1246,23 @@ impl Infer {
                 self.unify_sp(decl, l, cxt, sp1, sp2, spec.as_deref_mut())
             }
             // Sum：同名即逐参数（含索引）合一
-            (Val::Sum(a, params_a, _), Val::Sum(b, params_b, _)) if a.data == b.data => {
-                for (a, b) in params_a.iter().zip(params_b.iter()) {
-                    self.unify(
+            (Val::Sum(san, params_a, _), Val::Sum(sbn, params_b, _)) if san.data == sbn.data => {
+                for (idx, (a, b)) in params_a.iter().zip(params_b.iter()).enumerate() {
+                    let r = self.unify(
                         decl,
                         l,
                         cxt,
                         a.1.as_ref().clone(),
                         b.1.as_ref().clone(),
                         spec.as_deref_mut(),
-                    )?;
+                    );
+                    if let Err(e) = r {
+                        if std::env::var_os("L13A_SUM_DBG").is_some() {
+                            eprintln!("[sum-dbg] outer={} idx={} name={} L={:?} R={:?}", san.data.as_str(), idx, a.0.data,
+                                a.1.as_ref(), b.1.as_ref());
+                        }
+                        return Err(e);
+                    }
                 }
                 Ok(())
             }

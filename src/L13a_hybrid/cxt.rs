@@ -392,6 +392,18 @@ impl Cxt {
         self.names.borrow().map.contains_key(n)
     }
 
+    /// 用 `self` 的**层级/环境**（入口上下文）配上 `other` 的**声明表**返回。
+    ///
+    /// 声明臂（如 `impl`）在检查方法体时只**临时** bind 参数；登记表要保留，
+    /// 但层级绝不能泄进后续 decl——prelude 每处理一个 impl 就 +1 层，累积到
+    /// ~200 层后每个 `fresh_meta` 都带巨型 pruning spine，`unify`/`invert` 解不动
+    /// （07-registers / 27-blackbox / 18-utils 的深 spine 症状同源）。
+    pub fn with_decl_from(&self, other: &Cxt) -> Cxt {
+        let mut c = self.clone();
+        c.decl = other.decl.clone();
+        c
+    }
+
     pub fn decl(&self) -> &Decls {
         &self.decl
     }
