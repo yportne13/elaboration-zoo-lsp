@@ -1201,13 +1201,64 @@ impl Infer {
                 spec.as_deref_mut(),
             ),
             (Val::Flex(m, sp), _) => {
+                // **陈旧的已解元变量**：`Val::Flex` 可能出现在 meta 已被解出**之后**
+                // （值槽里留着的引用）。此时 `solve` 对已解槽会自旋烧光 fuel
+                // （07-registers：`Vec[ModuleDef] 0` 的 T 槽一侧是 Sum、一侧是已解 Flex）。
+                // 先 force：解出就按解值重试。
+                let f = self.force(decl, Val::Flex(*m, sp.clone()));
+                if !matches!(f, Val::Flex(..)) {
+                    return self.unify(decl, l, cxt, f, u.clone(), spec.as_deref_mut());
+                }
                 self.solve(decl, l, *m, sp.clone(), u.clone())?;
                 // L10：flex 解开后类型可能成为 trait Sum——立刻补求解
                 self.solve_multi_trait(decl, cxt, *m)
             }
             (_, Val::Flex(m_prime, sp_prime)) => {
+                let f = self.force(decl, Val::Flex(*m_prime, sp_prime.clone()));
+                if !matches!(f, Val::Flex(..)) {
+                    return self.unify(decl, l, cxt, t.clone(), f, spec.as_deref_mut());
+                }
                 self.solve(decl, l, *m_prime, sp_prime.clone(), t.clone())?;
                 self.solve_multi_trait(decl, cxt, *m_prime)
+            }
+            // **窄 δ 臂**：一侧是同名的**中性全局引用** `Decl(n, [])`、另一侧是它的
+            // **构造子形**（`Sum`/`SumCase`，头名相同）。中性引用是 quote/rename/meta
+            // 解往返留下的；直接当值比较会报「同形判不等」（pretty 都是 `ModuleDef`）。
+            // 展开一次（`decl.get(n).val`）后重试；展开不出新值（自引用占位）则不重试，
+            // 保证有进展、不会自旋。
+            (Val::Decl(n, sp), other)
+                if sp.is_empty()
+                    && match other {
+                        Val::Sum(on, ..) => on.data.as_str() == n.as_str(),
+                        Val::SumCase { typ, .. } => match typ.as_ref() {
+                            Val::Sum(on, ..) => on.data.as_str() == n.as_str(),
+                            _ => false,
+                        },
+                        _ => false,
+                    } =>
+            {
+                match decl.get(n).map(|e| e.val.clone()) {
+                    Some(Val::Decl(n2, s2)) if n2.as_str() == n.as_str() && s2.is_empty() => Err(UnifyError),
+                    Some(v) => self.unify(decl, l, cxt, v, other.clone(), spec.as_deref_mut()),
+                    None => Err(UnifyError),
+                }
+            }
+            (other, Val::Decl(n, sp))
+                if sp.is_empty()
+                    && match other {
+                        Val::Sum(on, ..) => on.data.as_str() == n.as_str(),
+                        Val::SumCase { typ, .. } => match typ.as_ref() {
+                            Val::Sum(on, ..) => on.data.as_str() == n.as_str(),
+                            _ => false,
+                        },
+                        _ => false,
+                    } =>
+            {
+                match decl.get(n).map(|e| e.val.clone()) {
+                    Some(Val::Decl(n2, s2)) if n2.as_str() == n.as_str() && s2.is_empty() => Err(UnifyError),
+                    Some(v) => self.unify(decl, l, cxt, other.clone(), v, spec.as_deref_mut()),
+                    None => Err(UnifyError),
+                }
             }
             (Val::LiteralType, Val::LiteralType) => Ok(()),
             // 字面量相等：同值才可合一（L13 `unification.rs:1135` 同款）。

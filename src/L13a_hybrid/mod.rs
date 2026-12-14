@@ -2659,6 +2659,25 @@ fn tm_refs_decl(t: &Tm, name: &str, depth: u32) -> bool {
         _ => false,
     }
 }
+fn val_kind(v: &Val) -> &'static str {
+    match v {
+        Val::Flex(..) => "Flex",
+        Val::Rigid(..) => "Rigid",
+        Val::Decl(..) => "Decl",
+        Val::Obj(..) => "Obj",
+        Val::Lam(..) => "Lam",
+        Val::Pi(..) => "Pi",
+        Val::U(..) => "U",
+        Val::LiteralType => "LiteralType",
+        Val::LiteralIntro(..) => "LiteralIntro",
+        Val::Prim(..) => "Prim",
+        Val::Sum(..) => "Sum",
+        Val::SumCase { .. } => "SumCase",
+        Val::Match(..) => "Match",
+        Val::VSub(..) => "VSub",
+    }
+}
+
 /// 结构差异定位（诊断用）：两侧 pretty 相同但 unify 失败时，找出第一个不同的节点。
 fn val_diff_desc(a: &Val, b: &Val, path: &str, depth: u32) -> Option<String> {
     if depth > 40 {
@@ -2728,7 +2747,7 @@ fn val_diff_desc(a: &Val, b: &Val, path: &str, depth: u32) -> Option<String> {
         }
         (Val::VSub(v1, _), _) => val_diff_desc(v1, b, path, depth + 1),
         (_, Val::VSub(v2, _)) => val_diff_desc(a, v2, path, depth + 1),
-        _ => Some(format!("{path}: kind mismatch")),
+        _ => Some(format!("{path}: kind {} vs {}", val_kind(a), val_kind(b))),
     }
 }
 fn simpl_decl(decl: &Decls) -> Decls {
