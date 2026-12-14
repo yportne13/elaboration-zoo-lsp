@@ -127,7 +127,33 @@ impl Synth {
     /// 这些参数的绑定器类型仍是未解 meta（`x : ?T` ⇒ `x.f` 报 cannot project）。
     /// 这里对每个候选实例把 `recv` 与断言第 1 实参做一阶匹配，成功则用替换把其余
     /// 实参**具体化**（未绑定位退回通配）；返回值与实例断言实参同长（含第 1 位 = recv）。
+    /// 按**接收者**匹配的实例数（只看第 1 实参）。
+    ///
+    /// `instantiate_for` 用它守住一条语义：**接收者不能唯一确定实例时不得具体化**。
+    /// 反例见 `CaseEq[B]`：`UInt[width]` 同时有 `CaseEq[UInt[width]]` / `CaseEq[Nat]` /
+    /// `CaseEq[CaseDefault]` 三个实例，B 由**调用处实参**决定而不是接收者；
+    /// 若按接收者硬选第一个实例，B 会被定成 `UInt[2]`，随后 `default`（`CaseDefault`）
+    /// 检查报 `can not unify UInt[2] == CaseDefault`（24-verilog-practice 的 vAlu）。
+    pub fn receiver_match_count(&self, trait_name: &str, recv: &Val) -> usize {
+        let Some(instances) = self.class_instances.get(trait_name) else { return 0 };
+        instances
+            .iter()
+            .filter(|inst| {
+                let mut subst = FxHashMap::default();
+                inst.assertion
+                    .arguments
+                    .first()
+                    .map(|first| Self::val_match(recv, first, &mut subst))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
     pub fn instantiate_for(&self, trait_name: &str, recv: &Val, wildcard: &Val) -> Option<Vec<Val>> {
+        // 接收者能匹配多个实例 ⇒ 无法据它具体化 trait 其余参数（见上面的反例）。
+        if self.receiver_match_count(trait_name, recv) > 1 {
+            return None;
+        }
         let instances = self.class_instances.get(trait_name)?;
         for inst in instances {
             let args = &inst.assertion.arguments;
