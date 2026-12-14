@@ -333,6 +333,21 @@ impl Cxt {
             str_pi(&["x", "y"], Tm::Decl(SmolStr::new("Boolean"))),
         )
     }
+    /// `vconnT`（Verilog-compat 命名端口连接）的注册：签名提到 `ModuleTree`/`Expr`，
+    /// 只能在 HDL prelude 之后注册（L13 `register_vconn_builtin` 同位）。
+    pub fn register_vconn_builtin(infer: &Infer, cxt: Self) -> Self {
+        let mt = Tm::Decl(SmolStr::new("ModuleTree"));
+        let ex = Tm::Decl(SmolStr::new("Expr"));
+        cxt.add_builtin(
+            infer,
+            "vconnT",
+            tm_pi(
+                "childTree",
+                mt,
+                tm_pi("port", ex.clone(), tm_pi("sig", ex, Tm::U(0))),
+            ),
+        )
+    }
     pub fn register_nat_builtins(infer: &Infer, cxt: Self) -> Self {
         let nat = Tm::Decl(SmolStr::new("Nat"));
         cxt.add_builtin(infer, "nat_to_dec", tm_pi("n", nat.clone(), Tm::LiteralType))

@@ -2023,7 +2023,13 @@ fn p_top<'a: 'b, 'b>(
             let after = input.get(1..).unwrap_or(&[]);
             // 匹配器消耗的位置 = 一次「宏调用」的结束点；返回它而不是 `after`，
             // 否则调用体（`basicDecls[w: Nat] { … }`）会被当成 leftover 再解析一遍。
-            let (matcher_rest, caps) = match rule.matcher.to_parser().parse(after, state) {
+            let mr = rule.matcher.to_parser().parse(after, state);
+            if let Err(e) = &mr {
+                if std::env::var_os("L13A_DECL_MACRO_DBG").is_some() {
+                    eprintln!("[decl-macro] {} rule err {:?}", input[0].data.0, e.msg);
+                }
+            }
+            let (matcher_rest, caps) = match mr {
                 Ok((r, c)) => {
                     // 回退一个 token 以保留分隔符（L13 `p_decl` 的同款处理）：
                     // 宏调用常常正好吃掉尾随换行，导致声明列表的 `EndLine.many1()`

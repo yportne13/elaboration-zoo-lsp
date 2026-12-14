@@ -1453,6 +1453,63 @@ impl Infer {
     /// `args` 自然序（最先应用在前）；元数 / 字面量检查与 L06 的
     /// `PrimFunc` 逐条对应，不满足即 None 保持卡住。文件族 IO 失败同样
     /// 保持卡住（None，与实参非字面量同口径）——源码可达路径不 panic。
+
+/// Verilog-compat 命名端口连接（`child u1 (.a(x))`）：从子模块自己的树里判定端口方向，
+/// 再经 prelude 的 `vconnEmit` 发出赋值。移植自 L13 `cxt::vconn_builtin`（`SumCase` 用
+/// `case_name` 而不是 `index`）。
+fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
+    let noop = || Some(Val::U(0));
+    if args.len() < 3 { return None; }
+    let child_tree = args[0].clone();
+    let port = args[1].clone();
+    let sig = args[2].clone();
+    let ctor_name = |v: &Val| -> Option<String> {
+        match v {
+            Val::SumCase { case_name, .. } => Some(case_name.data.to_string()),
+            _ => None,
+        }
+    };
+    if ctor_name(&port).as_deref() != Some("subSignal") { return noop(); }
+    let pdata = match &port { Val::SumCase { datas, .. } => datas, _ => return noop() };
+    let lit_str = |v: &Val| -> Option<String> {
+        match v { Val::LiteralIntro(s) => Some(s.data.clone()), _ => None }
+    };
+    let pname = match pdata.get(1).and_then(|d| lit_str(&d.1)) { Some(x) => x, None => return noop() };
+    let field = |v: &Val, name: &str| -> Option<Val> {
+        match v {
+            Val::SumCase { datas, .. } => datas.iter().find(|d| d.0.data == name).map(|d| (*d.1).clone()),
+            _ => None,
+        }
+    };
+    let field_str = |v: &Val, name: &str| -> Option<String> {
+        field(v, name).and_then(|x| lit_str(&x))
+    };
+    let forced = infer.force(decl, child_tree);
+    let data = match field(&forced, "data") { Some(v) => infer.force(decl, v), None => return noop() };
+    let head_def = match field(&data, "x") { Some(v) => infer.force(decl, v), None => return noop() };
+    let mut is_input = false;
+    let mut cur = match field(&head_def, "expr") { Some(v) => infer.force(decl, v), None => return noop() };
+    while let Some("cons") = ctor_name(&cur).as_deref() {
+        let (x, xs) = match (field(&cur, "x"), field(&cur, "xs")) { (Some(x), Some(xs)) => (x, xs), _ => break };
+        let xf = infer.force(decl, x);
+        let cn = ctor_name(&xf).unwrap_or_default();
+        if matches!(cn.as_str(), "createIn" | "createInWidth" | "createSIntInWidth")
+            && field_str(&xf, "name").as_deref() == Some(pname.as_str())
+        {
+            is_input = true;
+            break;
+        }
+        cur = infer.force(decl, xs);
+    }
+    let bool_name = if is_input { "Boolean.true" } else { "Boolean.false" };
+    let b = match decl.get(&SmolStr::new(bool_name)).map(|e| e.val.clone()) { Some(v) => v, None => return noop() };
+    if let Some(emit) = decl.get(&SmolStr::new("vconnEmit")).map(|e| e.val.clone()) {
+        let e = infer.v_app(decl, emit, b, Icit::Expl);
+        let e = infer.v_app(decl, e, port, Icit::Expl);
+        let _ = infer.v_app(decl, e, sig, Icit::Expl);
+    }
+    noop()
+}
     /// 把 succ 链数出 u64（本层没有原生 `Val::Nat`）。
     /// 非 ground（尾上挂着 Rigid/Flex/其它形态）返回 0——与 L13 `count_nat_forced` 同口径。
     fn count_nat_forced(&self, decl: &Decls, val: &Val) -> u64 {
@@ -1625,6 +1682,8 @@ impl Infer {
                 }
                 Some(Val::U(0))
             }
+            // Verilog-compat 命名端口连接（L13 `register_vconn_builtin` 的 Rust prim）
+            "vconnT" => Self::vconn_builtin(self, decl, args),
             "nat_to_dec" => {
                 let n = self.count_nat_forced(decl, args.first()?);
                 Some(Val::LiteralIntro(empty_span(n.to_string())))

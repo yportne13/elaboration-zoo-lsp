@@ -72,6 +72,10 @@ pub fn load_list(
             cxt = super::cxt::Cxt::register_str_eq_bool(infer, cxt);
         }
     }
+    // HDL prelude 之后注册 `vconnT`（签名提到 ModuleTree/Expr——L13 同位置）。
+    if cxt.decl_get("ModuleTree").is_some() && cxt.decl_get("Expr").is_some() {
+        cxt = super::cxt::Cxt::register_vconn_builtin(infer, cxt);
+    }
     Ok((cxt, macros))
 }
 

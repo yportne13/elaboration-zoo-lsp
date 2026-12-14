@@ -135,7 +135,17 @@ impl MacroMatcher {
                 MacroMatcher::Sequence(macro_matchers) => {
                     let mut input = input;
                     let mut ret = vec![];
-                    for x in  macro_matchers {
+                    for (idx, x) in macro_matchers.iter().enumerate() {
+                        // **除首元素外，匹配前跳过前导 EndLine**：重复体（`$($body: Expr)*`）
+                        // 结束后只吃掉一个换行，而注释行经 preprocess 会留下**两个**
+                        // EndLine——紧跟的 `}` 于是匹配不上（`module` 体内带注释行时
+                        // 整条规则失败，真实示例 07-registers 的 regNextDemo 即此）。
+                        // 显式匹配 EndLine 的元素不跳（保住「按换行分隔」的语义）。
+                        if idx > 0 && !matches!(x, MacroMatcher::Token(_, k) if k.data.as_str() == "\n") {
+                            if let Ok((i2, _)) = kw(TokenKind::EndLine).many0().parse(input, state) {
+                                input = i2;
+                            }
+                        }
                         match x.to_parser().parse(input, state) {
                             Ok((i, t)) => {
                                 input = i;
