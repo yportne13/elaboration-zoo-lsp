@@ -406,10 +406,20 @@ impl Infer {
     /// 顶层 def 上是 O(D²)；改为所有权传递后降至 O(D)（见
     /// `docs/optimal-design/L07-upgrade-bench-2026-11-09.md`）。
     /// 把「已检查的项 + 它的类型」登记进预检查表，返回可嵌进 `Raw` 的索引。
+    /// 登记一个**项**（同一上下文里立即使用的实参）。
     pub(crate) fn intern_quoted(&self, tm: Tm, ty: Val) -> u32 {
         let mut q = self.quoted.borrow_mut();
-        q.push((tm, ty));
-        (q.len() - 1) as u32
+        q.push(super::QEntry::Term(tm, ty));
+        let idx = (q.len() - 1) as u32;
+        idx
+    }
+
+    /// 登记一个**类型值**（可被任意层级的后续声明复用；使用处按当前层级 quote）。
+    pub(crate) fn intern_quoted_type(&self, v: Val) -> u32 {
+        let mut q = self.quoted.borrow_mut();
+        q.push(super::QEntry::Type(v));
+        let idx = (q.len() - 1) as u32;
+        idx
     }
 
     /// **声明精化的上下文不变量**：`infer_owned` 返回的上下文与入口**同层级**，
@@ -598,7 +608,8 @@ impl Infer {
                                 a_cxt = a_cxt.bind(n.clone(), Rc::new(qa), solved.clone());
                                 // 存的是**类型项**：它自己的类型是宇宙（`Quoted` 只作类型用，
                                 // 例如生成 enum 的字段类型），不是字段值的类型值。
-                                let idx = self.intern_quoted(ty_tm2, Val::U(0));
+                                let _ = ty_tm2;
+                                let idx = self.intern_quoted_type(solved.clone());
                                 fields.push((n.clone(), Raw::Quoted(idx)));
                             }
                             }
@@ -882,6 +893,14 @@ impl Infer {
                 }
                 for case in cases.iter() {
                     for c in case.1.iter() {
+                        // **跳过 `Raw::Quoted`**：它是 class Phase A 存下的**类型值**
+                        // （按当前层级 on-demand quote），此刻 params 还没绑，
+                        // 在这里 check 会拿 0 层级去 quote 引用 params 的值 ⇒ `lvl2ix`。
+                        // 宇宙层级扫描只是估值：Quoted 的类别恒为 `Type 0`，跳过即可；
+                        // 真正的字段类型检查在构造子快速检查（params 已绑）里做。
+                        if matches!(c.1, Raw::Quoted(_)) {
+                            continue;
+                        }
                         if let Ok((_, lvl)) = self.check_universe(&cxt, c.1.clone()) {
                             universe_lvl = std::cmp::max(lvl, universe_lvl);
                         }
@@ -1988,7 +2007,12 @@ impl Infer {
         if let Raw::Quoted(idx) = &t {
             let entry = self.quoted.borrow().get(*idx as usize).cloned();
             return match entry {
-                Some((tm, ty)) => Ok((tm, ty)),
+                Some(super::QEntry::Term(tm, ty)) => Ok((tm, ty)),
+                // 类型值：按**当前层级** quote ⇒ 与复用处的上下文一致（与层级无关）。
+                Some(super::QEntry::Type(v)) => {
+                    let tm = self.quote(decl, cxt.lvl, v);
+                    Ok((tm, Val::U(0)))
+                }
                 None => Err(Error::new(format!("预检查项索引越界：{idx}"))),
             };
         }

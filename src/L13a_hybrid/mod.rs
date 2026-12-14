@@ -888,7 +888,14 @@ pub struct Infer {
     pub(crate) inherent_seq: usize,
     /// 预检查项表（缺口特性 #5 的 Phase A 载体）：`Raw::Quoted(idx)` 指进来。
     /// 条目 = (项, 类型值)，两都在 intern 时的上下文层级下。只增不减。
-    pub(crate) quoted: std::cell::RefCell<Vec<(Tm, Val)>>,
+    /// 预检查项表（`Raw::Quoted(idx)` 指进来）。
+    ///
+    /// - `Term(tm, kind)`：命名空间派发的**实参项**（只在同一上下文里立即使用）；
+    /// - `Type(v)`：class Phase A 推断出的**字段类型值**——存 **Val** 而不是 Tm：
+    ///   Tm 的 de Bruijn 索引是层级相对的，而字段类型会被**任意层级**的后续声明复用
+    ///   （27-blackbox 的 `unbound de Bruijn index Ix(11)` 即此），Val 与层级无关，
+    ///   使用处按当前层级 quote 即可。
+    pub(crate) quoted: std::cell::RefCell<Vec<QEntry>>, 
     /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
     /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
     pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
@@ -968,6 +975,13 @@ pub(crate) const MATCH_CMP_BUDGET: u32 = 64;
 pub(crate) struct MetaSnapshot {
     undo_len: usize,
     meta_len: usize,
+}
+
+/// `Raw::Quoted` 的两种载荷（见 `Infer::quoted` 的注释）。
+#[derive(Clone)]
+pub(crate) enum QEntry {
+    Term(Tm, Val),
+    Type(Val),
 }
 
 impl Infer {
@@ -3005,6 +3019,7 @@ mod tests;
 ///
 /// 用途：未注解 class 字段的类型在 `a_cxt` 层级（params → bn → 字段…）求出，
 /// 但结构体字段类型要在**只绑 params** 的层级使用；层级差 = 多出的 binder 数。
+
 fn shift_down_tm(t: Tm, amount: u32, depth: u32) -> Option<Tm> {
     match t {
         Tm::Var(Ix(i)) => {
