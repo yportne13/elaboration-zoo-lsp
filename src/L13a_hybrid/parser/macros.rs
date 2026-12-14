@@ -46,7 +46,11 @@ impl MacroMatcher {
                 MacroMatcher::Token(kind, span) => {
                     match input.first() {
                         Some(token) => {
-                            if token.data.1 == *kind && token.data.0 == span.data {
+                            // **按文本匹配**（不比较 token kind）：宏定义里的裸词 `case`
+                            // 被记成 `Ident`，而用点的 `case` 是 `CaseKeyword`——要求 kind
+                            // 相等会让 `VExpr` 的 case 规则永远匹配不上（24-verilog-practice）。
+                            // 定义侧的 token 文本就是用点要匹配的东西；kind 只是词法分类。
+                            if token.data.0 == span.data {
                                 kw(TokenKind::EndLine).option()
                                     .map(|_| vec![])
                                     .parse(input.get(1..).unwrap(), state)
