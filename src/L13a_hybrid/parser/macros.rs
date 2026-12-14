@@ -131,6 +131,11 @@ impl MacroMatcher {
                                         }
                                         Ok((i, vec![(name.data.to_string(), t)]))
                                     })
+                            }).map(|r| {
+                                if std::env::var_os("L13A_FRAG_OK").is_some() {
+                                    eprintln!("[frag-ok] {} first={:?} consumed={}", mname.data, input.first().map(|t| t.data.0), input.len().saturating_sub(r.0.len()));
+                                }
+                                r
                             }).next()).ok_or(IError {
                                 msg: name.to_span().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::RParen))),//TODO: err msg
                             })

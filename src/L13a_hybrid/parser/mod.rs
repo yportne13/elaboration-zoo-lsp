@@ -790,7 +790,22 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
                 .collect::<Vec<_>>()
         });
 
-    let explicit_arg = p_atom.map(|t| vec![(Either::Icit(Icit::Expl), t)]);
+    // **并置实参拒收 `{`**（与 L13 的 `p_explicit_arg` 同口径）：花括号块属于外层结构，
+    // 不是实参。不拒收的话 `$sel: raw` / `$val: raw` 会把 `switch sel { … }` 的块当成
+    // Verilog 聚合实参吃下去（`p_raw` 在 `{ is 0 {…} default {…} }` 上失败但已「试过」，
+    // 且更常见的情形 `{ r := a }` 是**单元素**聚合 ⇒ 直接吃成功）⇒ switch 规则永远匹配不上，
+    // 落到 `$x: raw` 兜底只吃 `switch sel` 两个 token ⇒ `module` 规则跟着失败。
+    let explicit_arg = |input: &'b [TokenNode<'a>], state: &mut MacroState| {
+        if matches!(input.first().map(|t| t.data.1), Some(LCurly)) {
+            return Err(IError {
+                msg: input
+                    .first()
+                    .map(|t| t.map(|_| ErrMsg::Base(BaseMsg::ExpectAtom)))
+                    .unwrap_or_else(|| empty_span(ErrMsg::Base(BaseMsg::ExpectAtom))),
+            });
+        }
+        p_atom(input, state).map(|(rest, t)| (rest, vec![(Either::Icit(Icit::Expl), t)]))
+    };
 
     let arg_parser = named_impl_arg.or(call_args).or(explicit_arg);
 
