@@ -86,7 +86,11 @@ impl MacroMatcher {
                                 end_offset: t.end_offset,
                                 path_id: t.path_id,
                             }).collect())])),
-                        MacroFragment::Name(mname) => state.1.get(mname.data.as_str()).cloned().and_then(|x| x.iter()
+                        MacroFragment::Name(mname) => {
+                            if std::env::var_os("L13A_FRAG_DBG").is_some() {
+                                eprintln!("[frag] {} at first={:?}", mname.data, input.first().map(|t| t.data.0));
+                            }
+                            state.1.get(mname.data.as_str()).cloned().and_then(|x| x.iter()
                             .flat_map(|m| {
                                 m.matcher.to_parser().parse(input, state)
                                     .and_then(|(i, t)| {
@@ -130,6 +134,7 @@ impl MacroMatcher {
                             }).next()).ok_or(IError {
                                 msg: name.to_span().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::RParen))),//TODO: err msg
                             })
+                        }
                     }
                 },
                 MacroMatcher::Sequence(macro_matchers) => {
@@ -165,6 +170,13 @@ impl MacroMatcher {
                     let mut rest = input;
                     let mut acc = vec![];
                     loop {
+                        // **每次迭代都要跳过前导 EndLine**（注释行会留下连续两个：
+                        // 循环末尾只吃一个，剩下的必须在下一轮开头跳过——否则落在
+                        // 重复体首个片段上，`$body: Expr` 在 `\n` 处直接失败，
+                        // 整个 module 规则匹配失败）。
+                        if let Ok((i2, _)) = kw(TokenKind::EndLine).many0().parse(rest, state) {
+                            rest = i2;
+                        }
                         match m.to_parser().parse(rest, state) {
                             Ok((i, t)) if i.len() < rest.len() => {
                                 acc.extend(t);
@@ -192,6 +204,10 @@ impl MacroMatcher {
                         Ok((i, mut t)) => {
                             let mut rest = i;
                             loop {
+                                // 同 Many0：每轮开头跳过连续 EndLine（注释行带来的两个换行）。
+                                if let Ok((i4, _)) = kw(TokenKind::EndLine).many0().parse(rest, state) {
+                                    rest = i4;
+                                }
                                 match m.to_parser().parse(rest, state) {
                                     Ok((i2, t2)) if i2.len() < rest.len() => {
                                         t.extend(t2);
