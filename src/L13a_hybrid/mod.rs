@@ -2389,6 +2389,11 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 } else {
                     ""
                 };
+                // **渲染前先充值**：错误文案要 quote 两侧，而 quote→force 也吃同一 fuel
+                // 池。池空时渲染出来的两侧会是「一处已 δ 展开、一处停在 Decl 应用」的
+                // 假差异（adder_proof 的 `double (pow2 _l)` vs 展开体就是这么来的），
+                // 会把人引去查不存在的归约缺口。充值后两侧按同样预算归约，文案可信。
+                self.unify_fuel.set(unify_fuel_budget());
                 Error::new(format!(
                     "can't unify{} {} == {}",
                     fuel_note,
