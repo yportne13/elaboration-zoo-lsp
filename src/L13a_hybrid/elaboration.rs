@@ -572,7 +572,27 @@ impl Infer {
                                 let v_tm = v_tm?;
                                 let _ = v_tm;
                                 let solved = self.force(&a_cxt.decl, ty_val.clone());
-                                let ty_tm2 = self.quote(&cxt.decl, cxt.lvl, solved.clone());
+                                // **在 a_cxt 层级 quote**（不是外层）：未注解字段的类型可能
+                                // 引用 `bn`/先前字段（它们的层级在 a_cxt 里才在范围内）。
+                                // 外层 quote 会在 `lvl2ix` 越界 panic（27-blackbox 的 ramWrap）——
+                                // 改成 a_cxt 层级后，索引按同一 binder 前缀（params → bn → 字段…）
+                                // 计数，与 `create` 体的 binder 顺序一致，故后续使用安全。
+                                // 在 a_cxt 层级 quote（未注解字段的类型可能引用 params/bn/先前字段），
+                                // 再**下移**到「struct case 求值时的层级」（只绑 params）——
+                                // 引用 bn/先前字段的类型会被 `shift_down_tm` 判为无法表示，
+                                // 这里**诚实地报错**（而不是 panic 或静默错位）。
+                                let deep = self.quote(&a_cxt.decl, a_cxt.lvl, solved.clone());
+                                let target_lvl = cxt.lvl.0 + params.len() as u32;
+                                let amount = a_cxt.lvl.0.saturating_sub(target_lvl);
+                                let ty_tm2 = match super::shift_down_tm(deep, amount, 0) {
+                                    Some(t) => t,
+                                    None => {
+                                        return Err(Error::new(format!(
+                                            "class 字段 `{}` 的类型依赖 `bn` 或先前字段，无法作为结构体字段类型（请显式注解）",
+                                            n.data
+                                        )))
+                                    }
+                                };
                                 // 让**后续**字段看得到本字段（L13 Phase A 的 define 同款）
                                 let qa = self.quote(&a_cxt.decl, a_cxt.lvl, solved.clone());
                                 a_cxt = a_cxt.bind(n.clone(), Rc::new(qa), solved.clone());

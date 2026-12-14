@@ -1924,7 +1924,7 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
         match tm {
             Tm::Var(x) => match env.iter().nth(x.0 as usize) {
                 Some(v) => v.clone(),
-                None => panic!("unbound de Bruijn index {x:?}"),
+                None => panic!("unbound de Bruijn index {x:?} (env len {})", env.iter().count()),
             },
             Tm::Decl(name) => match decl.get(name) {
                 Some(e) if e.prim.is_some() => Val::Decl(name.clone(), List::new()),
@@ -2999,6 +2999,41 @@ use parser::syntax::Icit;
 #[cfg(test)]
 mod tests;
 
+
+/// **向下 shift**（`amount` 个 binder 被去掉）：任何引用了被去掉 binder 的变元
+/// 都返回 `None`——调用方据此**诚实报错**，而不是 panic 或静默错位。
+///
+/// 用途：未注解 class 字段的类型在 `a_cxt` 层级（params → bn → 字段…）求出，
+/// 但结构体字段类型要在**只绑 params** 的层级使用；层级差 = 多出的 binder 数。
+fn shift_down_tm(t: Tm, amount: u32, depth: u32) -> Option<Tm> {
+    match t {
+        Tm::Var(Ix(i)) => {
+            if i < depth {
+                Some(Tm::Var(Ix(i)))
+            } else if i >= depth + amount {
+                Some(Tm::Var(Ix(i - amount)))
+            } else {
+                None
+            }
+        }
+        Tm::Decl(n) => Some(Tm::Decl(n)),
+        Tm::U(x) => Some(Tm::U(x)),
+        Tm::Meta(m) => Some(Tm::Meta(m)),
+        Tm::LiteralType => Some(Tm::LiteralType),
+        Tm::LiteralIntro(x) => Some(Tm::LiteralIntro(x)),
+        Tm::Prim(name) => Some(Tm::Prim(name)),
+        Tm::Obj(h, n) => shift_down_tm(*h, amount, depth).map(|h| Tm::Obj(Box::new(h), n)),
+        Tm::App(f, a, i) => shift_down_tm(*f, amount, depth)
+            .and_then(|f| shift_down_tm(*a, amount, depth).map(|a| Tm::App(Box::new(f), Box::new(a), i))),
+        Tm::AppPruning(h, pr) => shift_down_tm(*h, amount, depth)
+            .map(|h| Tm::AppPruning(Box::new(h), pr)),
+        Tm::Lam(x, i, b) => shift_down_tm((*b).clone(), amount, depth + 1).map(|b| Tm::Lam(x, i, Rc::new(b))),
+        Tm::Pi(x, i, a, b) => shift_down_tm((*a).clone(), amount, depth)
+            .and_then(|a| shift_down_tm((*b).clone(), amount, depth + 1)
+                .map(|b| Tm::Pi(x, i, Rc::new(a), Rc::new(b)))),
+        _ => Some(t),
+    }
+}
 
 fn shift_tm(t: Tm, amount: u32, depth: u32) -> Tm {
     match t {
