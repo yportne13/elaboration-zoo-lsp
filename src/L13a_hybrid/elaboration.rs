@@ -2171,6 +2171,9 @@ impl Infer {
 
             // 应用
             Raw::App(t, u, i) => {
+                // 位选兜底需要原始语法（`a[7]` 的 `a`/`7`）：克隆一份。
+                let t_raw = (*t).clone();
+                let u_raw = (*u).clone();
                 let (i, t, tty) = match i {
                     Either::Name(name) => {
                         let infered = self.infer_expr(cxt, *t);
@@ -2196,6 +2199,21 @@ impl Infer {
                         }
                     }
                     tty => {
+                        // **位选 / 隐式应用兜底**（L13 `infer_expr` 的 `apply` 分支）：
+                        // `a[7]` 在语法层是 `App(a, 7, Impl)`，但 `a` 不是函数——
+                        // 先试 `a.apply 7`（方法调用），成功即返回；失败回滚 meta 计数，
+                        // 再走原来的「把非函数当 Pi（fresh meta）并合一」路径。
+                        let meta_before = self.meta.len();
+                        let apply_obj = Raw::Obj(
+                            Box::new(t_raw.clone()),
+                            empty_span(SmolStr::new("apply")),
+                        );
+                        let apply_call =
+                            Raw::App(Box::new(apply_obj), Box::new(u_raw.clone()), Either::Icit(i));
+                        if let Ok(result) = self.infer_expr(cxt, apply_call) {
+                            return Ok(result);
+                        }
+                        self.meta.truncate(meta_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);
                         let b_closure = Closure(
