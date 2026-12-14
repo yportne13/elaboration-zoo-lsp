@@ -537,7 +537,16 @@ impl Infer {
                             None => {
                                 let ty_tm = self.check_ty(&a_cxt, Raw::Hole)?;
                                 let ty_val = self.eval(&a_cxt.decl, &a_cxt.env, &ty_tm);
-                                let v_tm = self.check(&a_cxt, v.clone(), ty_val.clone())?;
+                                // **未注解字段也要有 binding_name**（L13「字段检查前设
+                                // cxt.binding_name」同款）：字段值里的隐式 `BindingName`
+                                // （`newUIntInput`/`timeout` 这类工厂）必须合成成**字段名**。
+                                // 否则 Phase A 用空串推断类型、Phase B（在 `Raw::Let` 里，
+                                // binding_name 已设）用真名字求值 ⇒ 同形不同值
+                                // （`TimeoutHandle[[], [3]] == TimeoutHandle[[], [3]]`，18-utils）。
+                                let saved_bn = self.binding_name.replace(n.data.clone());
+                                let v_tm = self.check(&a_cxt, v.clone(), ty_val.clone());
+                                self.binding_name = saved_bn;
+                                let v_tm = v_tm?;
                                 let _ = v_tm;
                                 let solved = self.force(&a_cxt.decl, ty_val.clone());
                                 let ty_tm2 = self.quote(&cxt.decl, cxt.lvl, solved.clone());
