@@ -12,7 +12,7 @@ use macros::*;
 pub use macros::MacroRule;
 
 mod derive;
-mod lex;
+pub(crate) mod lex;
 pub mod syntax;
 mod macros;
 mod ops;
@@ -960,8 +960,35 @@ fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
     arg_parser.parse(input, state)
 }
 
+/// **位选后缀** `a[hi:lo]`（`:` 分隔）→ `a.slice[hi, lo]`（L13 postfix `[` 的
+/// part-select 分支同款）。方括号里没有 `:` 时不是位选，留给隐式实参路径。
+pub(super) fn p_part_select<'a: 'b, 'b>(
+    input: &'b [TokenNode<'a>],
+    state: &mut MacroState,
+) -> IResult<'a, 'b, (Raw, Raw)> {
+    kw(LSquare).parse(input, state)?;
+    let (input, hi) = p_raw(input, state)?;
+    kw(Colon).parse(input, state)?;
+    let (input, lo) = p_raw(input, state)?;
+    let (input, _) = kw(RSquare).parse(input, state)?;
+    Ok((input, (hi, lo)))
+}
+
 fn p_spine<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Raw> {
     let (input, head) = p_atom(input, state)?;
+    // 位选后缀优先（`a[3:0]`）：必须在隐式实参之前，否则方括号里的 `:` 会让
+    // `[3:0]` 解析失败、`p_raw` 停在 `a` 上（24-verilog-practice / vc9）。
+    let (mut input, mut head) = (input, head);
+    while let Ok((rest, (hi, lo))) = p_part_select(input, state) {
+        head = Raw::app_impl(
+            Raw::app_impl(
+                Raw::Obj(Box::new(head), empty_span(SmolStr::new("slice"))),
+                hi,
+            ),
+            lo,
+        );
+        input = rest;
+    }
     let (input, args) = p_arg.many0().map(|x| x.concat()).parse(input, state)?;
 
     let result = args.into_iter().fold(head, |acc, (icit, arg)| {

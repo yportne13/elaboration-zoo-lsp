@@ -190,6 +190,22 @@ fn expr_bp<'a: 'b, 'b>(
         // 基线里没有分支——投影后 `(` 无处可去，清化时留下 leftover `(`
         // （真实示例 `typeclass_complex` 即此）。
         if kind == LParen || kind == LSquare {
+            // **位选后缀** `a[hi:lo]` → `a.slice[hi, lo]`（L13 postfix `[` 的
+            // part-select 分支）：必须先于隐式实参尝试——方括号里带 `:` 时
+            // `p_arg` 会失败，`p_raw` 停在 `a` 上（24-verilog-practice / vc9）。
+            if kind == LSquare {
+                if let Ok((rest, (hi, lo))) = super::p_part_select(input, state) {
+                    lhs = Raw::app_impl(
+                        Raw::app_impl(
+                            Raw::Obj(Box::new(lhs), empty_span(SmolStr::new("slice"))),
+                            hi,
+                        ),
+                        lo,
+                    );
+                    input = rest;
+                    continue;
+                }
+            }
             match super::p_arg(input, state) {
                 Ok((rest, args)) => {
                     let mut acc = lhs;
