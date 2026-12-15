@@ -131,15 +131,24 @@ pub fn run_with_list(
     for tm in decls {
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
+        // 先把 println 的参数归一化：moduleTreeVL(...) 等调用在 nf 期才会跑
+        // create/tree，进而触发 HDL042/HDL004 等自检告警。L13 reference 在
+        // infer 阶段已归一化 println，所以它的告警出现在该 println 输出**之前**；
+        // 若此处先排水再 nf，告警会落到下一 decl（08d 的 HDL042 错位一行）。
+        let rendered = match x {
+            super::DeclTm::Println(x) => {
+                Some(super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x)))
+            }
+            _ => None,
+        };
         // HDL/typort 自检告警：与 L13 reference run_with_prelude 同点位、
-        // 同 [hdl][warning] 格式追加到返回文本（println 在前还是在后：本 decl
-        // 先产告警再产 println，与 L13 逐条对齐）。
+        // 同 [hdl][warning] 格式追加到返回文本。
         for line in fresh_issue_lines(&infer, &mut issue_cursor) {
             out += &super::surface::format_check_warning(&line);
             out += "\n";
         }
-        if let super::DeclTm::Println(x) = x {
-            out += &super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
+        if let Some(rendered) = rendered {
+            out += &rendered;
             out += "\n";
         }
     }
@@ -318,12 +327,17 @@ pub fn run_with_list_surface(
         };
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
+        let rendered = match x {
+            super::DeclTm::Println(x) => {
+                Some(super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x)))
+            }
+            _ => None,
+        };
         for line in fresh_issue_lines(&infer, &mut issue_cursor) {
             out += &super::surface::format_check_warning(&line);
             out += "\n";
         }
-        if let super::DeclTm::Println(x) = x {
-            let rendered = super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
+        if let Some(rendered) = rendered {
             out += &rendered;
             out += "\n";
             if let Some(span) = println_span {
@@ -433,6 +447,7 @@ mod prelude_load_tests {
         )
         .expect("adder_proof 应在全量 prelude 上通过");
         assert_eq!(out.lines().count(), 3, "adder_proof 输出行数不对: {out}");
+        assert!(out.contains("Eq[Nat]::refl(1)"), "参数化构造子应带类型实参: {out}");
         assert!(out.contains("adder_proof.typort loaded"), "输出缺少声明标记: {out}");
     }
 
@@ -482,6 +497,21 @@ mod prelude_load_tests {
             out.contains("SyncRam #(.WIDTH(8), .DEPTH(64)) ram"),
             "黑盒实例缺参数注入: {out}"
         );
+    }
+
+    /// 回归：08 的 forUnroll/forNested 重复模块签名告警必须出现在对应
+    /// module 输出之前（nf 期触发的 check issue 也要先于 println 文本排水）。
+    #[test]
+    fn control_flow_for_unroll_warnings() {
+        let out = crate::L13a_hybrid::prelude::run_with_full_prelude(
+            include_str!("../../examples/hdl/08-control-flow.typort"),
+            0,
+        )
+        .expect("08-control-flow 应在全量 prelude 上通过");
+        let w = out.find("HDL042 [forUnroll]").expect("缺少 forUnroll HDL042 告警");
+        let m = out.find("module forUnroll (").expect("缺少 forUnroll 模块输出");
+        assert!(w < m, "HDL042 告警应在模块输出前: {out}");
+        assert!(out.contains("HDL042 [forNested]"), "缺少 forNested HDL042 告警");
     }
 
     /// 全量 examples 判定矩阵（`#[ignore]`，A 组 = 32 个示例）：

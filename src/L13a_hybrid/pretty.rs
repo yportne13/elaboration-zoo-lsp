@@ -253,20 +253,32 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
                 out.push_str(&n.to_string());
                 return;
             }
-            // L08：struct 脱糖产生的构造子名自带 `{类型名}.mk` 前缀——已含
-            // 头名时不再叠 `::`，显示与源码写法 `Point.mk(...)` 对齐。
-            let head = sum_head_name(typ);
-            let ctor = if case_name.data.starts_with(&format!("{head}.")) {
-                case_name.data.to_string()
-            } else {
-                format!("{head}::{}", case_name.data)
+            // 与 L13 reference 的 SumCase 显示对齐：头类型附带隐式类型参数
+            // （`Option[Nat]::Some`、`Eq[Nat]::refl`、`Product[Nat, Nat]::Product.mk`），
+            // 构造子名统一 `head::case`；字段用 ", " 分隔（`Point.mk(2, 4)`）。
+            // 旧实现沿用 L12 的裸头名 / struct 特判 / 空格分隔，会让对照 L13 输出
+            // 少掉类型实参且在带索引构造子族里分辨不出实例化。
+            let head = match typ.as_ref() {
+                Tm::Sum(name, params, _) => {
+                    let impls: Vec<String> = params
+                        .iter()
+                        .filter(|(_, _, _, i)| *i == Icit::Impl)
+                        .map(|(_, v, _, _)| pretty_tm(ATP, ns.clone(), v))
+                        .collect();
+                    if impls.is_empty() {
+                        name.data.to_string()
+                    } else {
+                        format!("{}[{}]", name.data, impls.join(", "))
+                    }
+                }
+                _ => sum_head_name(typ),
             };
-            out.push_str(&ctor);
+            out.push_str(&format!("{head}::{}", case_name.data));
             if !datas.is_empty() {
                 out.push('(');
                 for (idx, (_, v, i)) in datas.iter().enumerate() {
                     if idx > 0 {
-                        out.push(' ');
+                        out.push_str(", ");
                     }
                     match i {
                         Icit::Expl => go(ATP, ns.clone(), v, out),

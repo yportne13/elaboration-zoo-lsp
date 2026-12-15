@@ -572,7 +572,7 @@ println (mul two four)
             "Bool::true",
             "Bool::false",
             "Option(false) is",
-            "Option::Some(Bool::false)",
+            "Option[Bool]::Some(Bool::false)",
             "8",
         ]
     );
@@ -2500,9 +2500,9 @@ println u
         out,
         "2\n\
          4\n\
-         Point.mk(2 4)\n\
-         Point.mk(2 4)\n\
-         Unit.mk\n"
+         Point::Point.mk(2, 4)\n\
+         Point::Point.mk(2, 4)\n\
+         Unit::Unit.mk\n"
     );
 }
 
@@ -2549,7 +2549,7 @@ println sy
     assert_eq!(
         out,
         "0\n\
-         Point.mk(4 6)\n\
+         Point[Nat]::Point.mk(4, 6)\n\
          2\n"
     );
 }
@@ -2599,7 +2599,7 @@ println w
     assert_eq!(lines.first(), Some(&"A"), "{out}");
     assert!(
         out.contains(
-            "Bits.mk(A 2)"
+            "Bits::Bits.mk(A, 2)"
         ),
         "{out}"
     );
