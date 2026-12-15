@@ -116,6 +116,24 @@ impl Synth {
             .push(instance);
     }
 
+    /// 接收者类型是否能匹配某个实例的第一实参（补全候选的轻量过滤）。
+    pub fn receiver_match_count(&self, trait_name: &str, recv: &Val) -> usize {
+        let Some(instances) = self.class_instances.get(trait_name) else {
+            return 0;
+        };
+        instances
+            .iter()
+            .filter(|inst| {
+                let mut subst = FxHashMap::default();
+                inst.assertion
+                    .arguments
+                    .first()
+                    .map(|pat| Self::val_match(recv, pat, &mut subst))
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
     pub fn clean(&mut self) {
         self.generator_stack.clear();
         self.resume_stack.clear();

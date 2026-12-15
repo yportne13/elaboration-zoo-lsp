@@ -162,7 +162,7 @@ pub(crate) fn inlay_label(rendered: &str) -> String {
 
 /// 失败 decl 携带的名字集：def 本名；enum 本名 + 各构造子限定键（E.c，与
 /// decl 表键一致）；println 无名。
-pub(crate) fn failed_decl_names(t: &Decl) -> Vec<String> {
+pub fn failed_decl_names(t: &Decl) -> Vec<String> {
     match t {
         Decl::Def { name, .. } => vec![name.data.to_string()],
         Decl::Enum { name, cases, .. } => {

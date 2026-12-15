@@ -30,7 +30,7 @@
 //! 通配臂（`case x`）之后的所有臂不可达（**报「分支不可达」**）。
 
 use smol_str::SmolStr;
-use crate::parser_lib::Span;
+use crate::parser_lib::{Span, ToSpan};
 use std::rc::Rc;
 
 use super::{
@@ -563,6 +563,9 @@ impl Compiler {
                     )));
                 }
                 let lvl = cxt.lvl;
+                if infer.lsp_collect {
+                    infer.push_hover(cxt, name.to_span(), name.to_span(), head_ty.clone());
+                }
                 let cxt = cxt.bind(
                     name.clone(),
                     Rc::new(infer.quote(cxt.decl(), cxt.lvl, head_ty.clone())),
@@ -587,6 +590,9 @@ impl Compiler {
                 )));
             }
             let lvl = cxt.lvl;
+            if infer.lsp_collect {
+                infer.push_hover(cxt, name.to_span(), name.to_span(), head_ty.clone());
+            }
             let cxt = cxt.bind(
                 name.clone(),
                 Rc::new(infer.quote(cxt.decl(), cxt.lvl, head_ty.clone())),
@@ -596,9 +602,19 @@ impl Compiler {
             return Ok(Walk::Matched(PatternDetail::Bind(name), cxt));
         }
         let _g_decl = super::phases::enter(&super::phases::WC_DECL_NS);
+        let ctor_key = format!("{}.{}", sum_name.data, name.data);
         let entry = cxt
-            .decl_get(&format!("{}.{}", sum_name.data, name.data))
+            .decl_get(&ctor_key)
             .ok_or_else(|| Error::new(format!("找不到构造子 {}.{}", sum_name.data, name.data)))?;
+        // 观察面：模式里的构造子 token → 构造子声明（无参构造子给构造子值、
+        // 参数化构造子给 Π 签名；def_span 指向 enum 声明里的 case 名）。
+        if infer.lsp_collect {
+            let hover_val = match &entry.val {
+                Val::Lam(..) => entry.ty.clone(),
+                _ => entry.val.clone(),
+            };
+            infer.push_ctor_hover(cxt, name.to_span(), &ctor_key, hover_val);
+        }
         drop(_g_decl);
         // head 槽：Con 模式自身占一槽。运行时 eval_aux 的 Con 路径把被匹配值
         // prepend 进 env，三方（编译期绑定 / 运行时 prepend / bind_count）
@@ -767,11 +783,19 @@ impl Compiler {
                                 }
                                 let lvl = cxt.lvl;
                                 let dom_v = wrap_sub(&self.sub, dom.clone());
+                                let hover = if infer.lsp_collect {
+                                    Some((cn.to_span(), dom_v.clone()))
+                                } else {
+                                    None
+                                };
                                 let c = cxt.bind(
                                     cn.clone(),
                                     Rc::new(infer.quote(cxt.decl(), cxt.lvl, dom_v.clone())),
                                     dom_v,
                                 );
+                                if let Some((sp, ty)) = hover {
+                                    infer.push_hover(&c, sp, sp, ty);
+                                }
                                 self.solvable.push(lvl);
                                 (PatternDetail::Bind(cn), c)
                             }

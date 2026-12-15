@@ -1,3 +1,4 @@
+#![cfg(feature = "l13b")]
 //! L13b 组合重写回归钉（2026-12-08）。
 //!
 //! 背景：`src/L13b_hybrid/mod.rs` 的 force 侧「分支刚选中→臂体又是卡住 match →

@@ -2767,7 +2767,7 @@ pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface:
         }
         infer.drain_check_issues(idx);
     }
-    (first_err, infer.surface())
+    (first_err, infer.lsp_surface())
 }
 
 /// 观察面驱动的公共实现（Ok 输出与 run 同管线）。
@@ -2785,8 +2785,7 @@ fn run_surface_impl(
     })?;
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
-    infer.hover_query = q.hover;
-    infer.inlay_query = q.inlay;
+    infer.set_surface_query(q);
     let mut cxt = Cxt::new(&infer);
     let mut ret = String::new();
     for (idx, d) in ast.into_iter().enumerate() {
@@ -2809,7 +2808,7 @@ fn run_surface_impl(
         }
         infer.drain_check_issues(idx);
     }
-    Ok((ret, infer.surface()))
+    Ok((ret, infer.lsp_surface()))
 }
 
 
@@ -2986,8 +2985,7 @@ fn bench_check_nf_impl(
 ) -> u64 {
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
-    infer.hover_query = q.hover;
-    infer.inlay_query = q.inlay;
+    infer.set_surface_query(q);
     let mut cxt = Cxt::new(&infer);
     let mut last: Option<String> = None;
     for d in decls {

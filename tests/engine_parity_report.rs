@@ -257,6 +257,7 @@ fn engine_name(e: Engine) -> &'static str {
     match e {
         Engine::Reference => "reference",
         Engine::Twin => "twin",
+        Engine::L13a => "l13a",
     }
 }
 

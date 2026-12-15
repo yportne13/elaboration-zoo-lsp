@@ -26,6 +26,7 @@ function engineTag(): string {
 	switch (activeEngine) {
 		case 'reference': return 'Ref';
 		case 'twin': return 'Twin';
+		case 'l13a': return 'L13a';
 		default: return '';
 	}
 }

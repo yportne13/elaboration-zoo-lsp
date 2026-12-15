@@ -155,13 +155,219 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
 /// `show.typort` 恒排在**最后**（依赖 `nat_to_dec` prim，`nat` 装载后才注册）。
 pub const PRELUDE_SHOW: (&str, &str) = ("show", include_str!("../prelude/show.typort"));
 
-/// 全量 prelude（core → hdl → show；顺序与 L13 的 `PRELUDE_CORE/HDL/SHOW` 逐一对齐）。
-pub fn run_with_full_prelude(src: &str, path_id: u32) -> Result<String, Error> {
+/// prelude 文件清单（与 L13 的文件序对齐；`include_hdl=false` 时跳过 HDL 段）。
+/// 文件下标即装载器分配的 path_id，LSP 注册 builtin 文档必须用同一序列。
+pub fn prelude_files(include_hdl: bool) -> Vec<(&'static str, &'static str)> {
     let mut files: Vec<(&'static str, &'static str)> = Vec::new();
     files.extend(PRELUDE_CORE.iter().copied());
-    files.extend(PRELUDE_HDL.iter().copied());
+    if include_hdl {
+        files.extend(PRELUDE_HDL.iter().copied());
+    }
     files.push(PRELUDE_SHOW);
-    run_with_list(&files, src, path_id)
+    files
+}
+
+/// 全量 prelude 文件清单（core → hdl → show；顺序与 L13 的
+/// `PRELUDE_CORE/HDL/SHOW` 逐一对齐）。
+fn full_prelude_files() -> Vec<(&'static str, &'static str)> {
+    prelude_files(true)
+}
+
+/// 常驻 prelude 状态（LSP 引擎每文件克隆用）。
+#[derive(Clone)]
+pub struct L13aPreludeState {
+    pub infer: Infer,
+    pub cxt: Cxt,
+    pub macros: HashMap<String, Rc<Vec<MacroRule>>>,
+}
+
+thread_local! {
+    /// 两档缓存（skip_hdl=false/true）；`load_prelude_state` 返回克隆，每文件
+    /// 的建模在克隆上跑，缓存本身不被用户轮污染。
+    static LSP_PRELUDE_CACHE: std::cell::RefCell<Vec<(bool, L13aPreludeState)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 装载（或取缓存的）L13a prelude 状态：lsp_collect 打开但 hover/inlay 查询
+/// 设为永不命中（只收集 decl_spans/decl_pretty/shapes），收尾清空观察表并
+/// 消费掉 prelude 段 println/check_issues，用户轮从干净观察面开始。
+pub fn load_prelude_state(include_hdl: bool) -> Result<L13aPreludeState, Error> {
+    let cached = LSP_PRELUDE_CACHE.with(|c| {
+        c.borrow()
+            .iter()
+            .find(|(k, _)| *k == include_hdl)
+            .map(|(_, s)| s.clone())
+    });
+    if let Some(s) = cached {
+        return Ok(s);
+    }
+    let files = prelude_files(include_hdl);
+    let mut infer = Infer::new();
+    infer.lsp_collect = true;
+    infer.set_surface_query(super::surface::SurfaceQuery {
+        hover: Some(usize::MAX),
+        inlay: Some((u32::MAX, 0)),
+    });
+    let (cxt, macros) = load_list(&mut infer, &files)?;
+    // prelude 段只留定位/类型旁表，不带观察表与 println/check_issues 快照。
+    infer.hover_table.clear();
+    infer.completion_table.clear();
+    infer.inlay_hint_table.clear();
+    infer.ctor_pretty.clear();
+    infer.println_spans.clear();
+    infer.check_issue_lines.clear();
+    infer.failed_decls.clear();
+    infer.set_surface_query(Default::default());
+    let issue_len = match infer.mutable_map.borrow().get("CheckIssues") {
+        Some(super::Val::LiteralIntro(s)) => s.data.len(),
+        _ => 0,
+    };
+    infer.issue_drained = issue_len;
+    let state = L13aPreludeState { infer, cxt, macros };
+    LSP_PRELUDE_CACHE.with(|c| c.borrow_mut().push((include_hdl, state.clone())));
+    Ok(state)
+}
+
+/// 全量 prelude（core → hdl → show；顺序与 L13 的 `PRELUDE_CORE/HDL/SHOW` 逐一对齐）。
+pub fn run_with_full_prelude(src: &str, path_id: u32) -> Result<String, Error> {
+    run_with_list(&full_prelude_files(), src, path_id)
+}
+
+/// 观察面装载：prelude 段只收集定位旁表（decl_spans 等），不付 hover/inlay 渲染
+/// 成本；装载收尾清空观察表（与 L13 loader 同口径），用户轮只看用户段条目。
+fn load_for_surface(
+    infer: &mut Infer,
+    files: &[(&'static str, &'static str)],
+) -> Result<(Cxt, HashMap<String, Rc<Vec<MacroRule>>>), Error> {
+    infer.lsp_collect = true;
+    infer.set_surface_query(super::surface::SurfaceQuery {
+        hover: Some(usize::MAX),
+        inlay: Some((u32::MAX, 0)),
+    });
+    let res = load_list(infer, files);
+    infer.clear_observation_tables();
+    infer.println_spans.clear();
+    infer.check_issue_lines.clear();
+    res
+}
+
+/// 带观察面的 prelude-run：Ok 输出与 `run_with_list` 逐字节一致，另返回 owned
+/// 快照（prelude 条目不进快照；用户使用 prelude 定义仍可 hover，def_span 来自
+/// prelude 装载期的 decl_spans）。
+pub fn run_with_list_surface(
+    files: &[(&'static str, &'static str)],
+    src: &str,
+    path_id: u32,
+    q: super::surface::SurfaceQuery,
+) -> Result<(String, super::surface::LspSurface), Error> {
+    let mut infer = Infer::new();
+    let (mut cxt, macros) = load_for_surface(&mut infer, files)?;
+    infer.set_surface_query(q);
+    let src = &super::preprocess(src);
+    let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
+        .map_err(|(m, _)| Error::new(m))?;
+    let mut out = String::new();
+    for (idx, tm) in decls.into_iter().enumerate() {
+        let println_span = match &tm {
+            super::parser::syntax::Decl::Println(r) => Some(super::surface::raw_span(r)),
+            _ => None,
+        };
+        let (x, _, nc) = infer.infer_owned(cxt, tm)?;
+        cxt = nc;
+        if let super::DeclTm::Println(x) = x {
+            let rendered = super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
+            out += &rendered;
+            out += "\n";
+            if let Some(span) = println_span {
+                infer.push_println_span(span, &rendered);
+            }
+        }
+        infer.drain_check_issues(idx);
+    }
+    Ok((out, infer.lsp_surface()))
+}
+
+/// 带观察面的继续型 prelude 检查驱动（遇错记失败 decl 名后继续；错误文案与
+/// `run_with_list` 一致）。
+pub fn check_with_list_surface(
+    files: &[(&'static str, &'static str)],
+    src: &str,
+    path_id: u32,
+    q: super::surface::SurfaceQuery,
+) -> (Option<Error>, super::surface::LspSurface) {
+    let mut infer = Infer::new();
+    let (mut cxt, macros) = match load_for_surface(&mut infer, files) {
+        Ok(x) => x,
+        Err(e) => return (Some(e), super::surface::LspSurface::default()),
+    };
+    infer.set_surface_query(q);
+    let src = &super::preprocess(src);
+    let decls = match super::parser::parser_with_macros(src, path_id, &macros) {
+        Ok((d, _)) => d,
+        Err((m, _)) => return (Some(Error::new(m)), super::surface::LspSurface::default()),
+    };
+    let mut first_err: Option<Error> = None;
+    for (idx, d) in decls.into_iter().enumerate() {
+        match infer.infer_owned(cxt.clone(), d.clone()) {
+            Ok((x, _, nc)) => {
+                cxt = nc;
+                if let super::DeclTm::Println(x) = x {
+                    let rendered =
+                        super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
+                    let span = match &d {
+                        super::parser::syntax::Decl::Println(r) => super::surface::raw_span(r),
+                        _ => super::empty_span(()),
+                    };
+                    infer.push_println_span(span, &rendered);
+                }
+            }
+            Err(e) => {
+                infer.note_failed_decl(&d);
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        infer.drain_check_issues(idx);
+    }
+    (first_err, infer.lsp_surface())
+}
+
+/// 带观察面的 core prelude run。
+pub fn run_with_core_prelude_surface(
+    src: &str,
+    path_id: u32,
+) -> Result<(String, super::surface::LspSurface), Error> {
+    run_with_list_surface(PRELUDE_CORE, src, path_id, super::surface::SurfaceQuery::default())
+}
+
+/// 带观察面的 full prelude run（core + hdl + show）。
+pub fn run_with_full_prelude_surface(
+    src: &str,
+    path_id: u32,
+) -> Result<(String, super::surface::LspSurface), Error> {
+    run_with_list_surface(&full_prelude_files(), src, path_id, super::surface::SurfaceQuery::default())
+}
+
+/// 带观察面的 core prelude 继续型检查驱动。
+pub fn check_with_core_prelude_surface(
+    src: &str,
+    path_id: u32,
+) -> (Option<Error>, super::surface::LspSurface) {
+    check_with_list_surface(PRELUDE_CORE, src, path_id, super::surface::SurfaceQuery::default())
+}
+
+/// 带观察面的 full prelude 继续型检查驱动。
+pub fn check_with_full_prelude_surface(
+    src: &str,
+    path_id: u32,
+) -> (Option<Error>, super::surface::LspSurface) {
+    check_with_list_surface(
+        &full_prelude_files(),
+        src,
+        path_id,
+        super::surface::SurfaceQuery::default(),
+    )
 }
 
 #[cfg(test)]

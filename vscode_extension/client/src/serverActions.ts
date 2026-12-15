@@ -3,18 +3,16 @@
  *
  * Shared by the WASM entry (`extension.ts`, used on web and on the desktop
  * WASM backend) and the desktop entry (`extension.desktop.ts`, CLI backend).
- * The picker switches the language server backend (WASM vs CLI); the
- * elaboration engine is no longer a user-facing choice — the desktop backends
- * run the L13 performance twin, while the WASM backend defaults to the
- * reference elaborator (see `UNSET_ENGINE`).  `readEngine` honors an explicit
- * `typort-hdl.cli-server.engine` setting as the escape hatch in both
- * directions, on the web host too.
+ * The picker switches both the language server backend (WASM vs CLI) and the
+ * elaboration engine (reference / L13 twin / L13a).  Host defaults live in
+ * `UNSET_ENGINE`; an explicit `typort-hdl.cli-server.engine` setting
+ * overrides them in both directions, on the web host too.
  * ------------------------------------------------------------------------------------------ */
 
 import { commands, ConfigurationTarget, QuickPickItem, QuickPickItemKind, window, workspace } from 'vscode';
 
 /** Elaboration engine passed to the server as `TYPORT_LSP_ENGINE`. */
-export type Engine = 'reference' | 'twin';
+export type Engine = 'reference' | 'twin' | 'l13a';
 /** Language server backend the extension is running. */
 export type Backend = 'wasm' | 'cli';
 
@@ -47,11 +45,14 @@ function explicitEngine(): string | undefined {
 	return inspect?.workspaceFolderValue ?? inspect?.workspaceValue ?? inspect?.globalValue;
 }
 
-/** `twin` (the L13 performance elaborator) is the only value that opts in. */
+/** Explicit values opt in; anything else falls back to the reference engine. */
 export function readEngine(backend: Backend): Engine {
 	const explicit = explicitEngine();
 	if (explicit !== undefined) {
-		return explicit.toLowerCase() === 'twin' ? 'twin' : 'reference';
+		const value = explicit.toLowerCase();
+		if (value === 'twin') return 'twin';
+		if (value === 'l13a') return 'l13a';
+		return 'reference';
 	}
 	return UNSET_ENGINE[backend];
 }
@@ -108,6 +109,11 @@ export function serverActionItems(host: ServerActionHost): ActionItem[] {
 			label: radio(host.engine === 'twin', 'Twin (performance)'),
 			description: 'faster per edit, ~2x memory (~1.2 GB in the web host)',
 			engine: 'twin',
+		},
+		{
+			label: radio(host.engine === 'l13a', 'L13a'),
+			description: 'L13a elaborator (L12 lineage + L13 surface/prelude); full LSP switch',
+			engine: 'l13a',
 		},
 	);
 

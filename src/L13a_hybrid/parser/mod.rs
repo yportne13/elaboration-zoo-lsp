@@ -466,21 +466,43 @@ pub fn parser_with_span(input: &str, id: u32) -> Result<Vec<Decl>, ParseError> {
 
 
 /// 带**外部宏表**的解析入口（跨文件装载用）：返回 (声明, 导出宏表)。
-///
-/// 与 [`parser_with_span`] 的唯一区别是宏表进出：`global` 里的规则对本文件可见，
-/// 本文件里 `#[macro_export]` 的宏进入返回的导出表（与 L13 的装载器同口径）。
-/// 这不是"新增语法"，而是 prelude 逐文件装载的必要条件——没有它，前一个文件定义的
-/// 宏对后一个文件不可见，`calc` 之类就永远是 `name not in scope`。
 pub fn parser_with_macros(
     input: &str,
     id: u32,
     global: &HashMap<String, Rc<Vec<MacroRule>>>,
 ) -> Result<(Vec<Decl>, HashMap<String, Rc<Vec<MacroRule>>>), ParseError> {
+    let (res, exports, _expansions) = parser_with_macros_full(input, id, global);
+    res.map(|decls| (decls, exports))
+}
+
+/// 带外部宏表的完整解析输出：语法错误/派生错误不丢导出宏表与宏展开记录，
+/// 供 LSP（诊断 + expandMacro / goto-macro）复用与 `parser_with_macros` 同源。
+pub fn parser_with_macros_full(
+    input: &str,
+    id: u32,
+    global: &HashMap<String, Rc<Vec<MacroRule>>>,
+) -> (
+    Result<Vec<Decl>, ParseError>,
+    HashMap<String, Rc<Vec<MacroRule>>>,
+    Vec<MacroExpansionInfo>,
+) {
     let clean: HashMap<String, Rc<Vec<MacroRule>>> = global
         .iter()
         .filter(|(k, _)| !k.starts_with("__exported__"))
         .map(|(k, v)| (k.clone(), Rc::clone(v)))
         .collect();
+    fn exports_of(
+        table: &HashMap<String, Rc<Vec<MacroRule>>>,
+    ) -> HashMap<String, Rc<Vec<MacroRule>>> {
+        table
+            .iter()
+            .filter(|(k, _)| {
+                !k.starts_with("__exported__")
+                    && table.contains_key(&format!("__exported__{}", k))
+            })
+            .map(|(k, v)| (k.clone(), Rc::clone(v)))
+            .collect()
+    }
     match lex::lex(Span {
         data: input,
         start_offset: 0,
@@ -510,41 +532,43 @@ pub fn parser_with_macros(
                     // 宏展开完成后、精化之前把 `#[derive(Bundle/HdlEnum/Show)]` 与
                     // `impl IMasterSlave` 展开成普通 decl。
                     let (decls, derive_errors) = expand_derives(decls);
+                    let exports = exports_of(&err_collect.1);
+                    let expansions = std::mem::take(&mut err_collect.2);
                     if rest.is_empty() {
                         if let Some(e) = derive_errors.into_iter().next() {
                             let span = span_of(&e.msg);
-                            return Err((format!("derive error: {}", e.msg.data), span));
+                            return (
+                                Err((format!("derive error: {}", e.msg.data), span)),
+                                exports,
+                                expansions,
+                            );
                         }
-                        // 导出表：只有带 `#[macro_export]` 哨兵的条目
-                        let table = err_collect.1;
-                        let exports: HashMap<String, Rc<Vec<MacroRule>>> = table
-                            .iter()
-                            .filter(|(k, _)| {
-                                !k.starts_with("__exported__")
-                                    && table.contains_key(&format!("__exported__{}", k))
-                            })
-                            .map(|(k, v)| (k.clone(), Rc::clone(v)))
-                            .collect();
-                        Ok((decls, exports))
+                        (Ok(decls), exports, expansions)
                     } else {
                         let t = &rest[0];
-                        Err((
-                            format!(
-                                "parse error: leftover token `{}` @ {},{}",
-                                t.data.0, t.start_offset, t.end_offset
-                            ),
-                            Some(t.to_span()),
-                        ))
+                        (
+                            Err((
+                                format!(
+                                    "parse error: leftover token `{}` @ {},{}",
+                                    t.data.0, t.start_offset, t.end_offset
+                                ),
+                                Some(t.to_span()),
+                            )),
+                            exports,
+                            expansions,
+                        )
                     }
                 }
                 Err(e) => {
                     let span = span_of(&e.msg)
                         .or_else(|| err_collect.0.first().and_then(|c| span_of(&c.msg)));
-                    Err(("parse error".to_owned(), span))
+                    let exports = exports_of(&err_collect.1);
+                    let expansions = std::mem::take(&mut err_collect.2);
+                    (Err(("parse error".to_owned(), span)), exports, expansions)
                 }
             }
         }
-        None => Err(("parse error".to_owned(), None)),
+        None => (Err(("parse error".to_owned(), None)), HashMap::default(), Vec::new()),
     }
 }
 

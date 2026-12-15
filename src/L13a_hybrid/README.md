@@ -86,3 +86,33 @@ Val 级重写**（去掉 L10/L11 的 `Typ` 桥接）与 **`Tm::Call`/`Val::Call`
 （`to_typ`/`match_typ`/`apply_subst_to_*`/`Typ`/`Subst`/`Val`），按 D1 记为 Replaced。
 门禁：lib 88、l12_blackbox 67+1 ignored、l12_lsp_surface 91，全绿。
 对账见 `docs/inheritance/L12-triage.md`。
+
+
+## 增补（2026-12-15）：LSP 观察面对齐 L13
+
+引擎侧 LSP 观察面已补齐到 L13 口径（并新增 prelude 观察入口）：
+
+- hover：模式构造子/模式变量、限定构造子、成员字段（Sum 参数 / struct/class
+  单构造子字段 / SumCase 字段）、trait 方法、impl 方法名、let 绑定名、元组元素；
+- completion：struct/class 字段、trait/inherent 方法、限定构造子成员名去前缀；
+- inlay：无注解 let 的类型（def 返回类型 / 洞沿用）；
+- 公开 API：`lsp_hover` / `lsp_completion` / `lsp_inlay` / `lsp_surface` /
+  `set_surface_query` / `println_spans` / `clear_observation_tables` /
+  `hover_entry_at`；
+- prelude 观察入口：`prelude::run_with_core_prelude_surface` /
+  `run_with_full_prelude_surface` / `check_with_core_prelude_surface` /
+  `check_with_full_prelude_surface`。
+
+门禁：`cargo test --features l13a --lib` 全绿；新增
+`L13a_hybrid::lsp_tests` 14 条。完整审计、边界与未接线项见
+[`docs/l13a-lsp-surface-2026-12-15.md`](../../docs/l13a-lsp-surface-2026-12-15.md)。
+
+
+## 增补（2026-12-15）：L13a 作为可选 LSP 引擎
+
+`L13a_hybrid` 已随 lib 默认编译并接入 `src/lib.rs`：`Engine::L13a` 由
+`TYPORT_LSP_ENGINE=l13a` / 扩展设置 `typort-hdl.cli-server.engine = "l13a"`
+选择（默认仍为 twin/reference）。常驻 prelude 状态 + 每文件克隆，诊断 / hover /
+completion / inlay / goto / references / rename / expandMacro 均走 L13a；详细
+接线与已知边界见 [`docs/l13a-lsp-surface-2026-12-15.md`](../../docs/l13a-lsp-surface-2026-12-15.md)。
+L07–L12 的观察面回灌见 [`docs/l07-l12-lsp-surface-upgrade-2026-12-15.md`](../../docs/l07-l12-lsp-surface-upgrade-2026-12-15.md)。

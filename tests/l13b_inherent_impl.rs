@@ -1,3 +1,4 @@
+#![cfg(feature = "l13b")]
 //! L13b inherent impl 回归钉（2026-12-09）。
 //!
 //! 背景：`impl[T] L[T] { ... }` 在 L13b（L12 精化器）里脱糖成合成 trait

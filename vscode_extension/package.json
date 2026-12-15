@@ -104,13 +104,15 @@
 						"scope": "window",
 						"enum": [
 							"reference",
-							"twin"
+							"twin",
+							"l13a"
 						],
 						"enumDescriptions": [
 							"Reference elaborator (default on the web/wasm backend; lower memory). Available as a debug escape hatch on all hosts.",
-							"L13 twin elaborator (default on the desktop CLI backend): ~3.8x faster per edit and faster startup, at ~2x memory. Files with project imports or twin-unsupported constructs fall back automatically."
+							"L13 twin elaborator (default on the desktop CLI backend): ~3.8x faster per edit and faster startup, at ~2x memory. Files with project imports or twin-unsupported constructs fall back automatically.",
+							"L13a elaborator (L12 lineage + L13 surface/prelude): independent single-stack compiler used as the LSP engine. Files with package/import constructs are not supported by L13a yet."
 						],
-						"markdownDescription": "Elaboration engine (sets `TYPORT_LSP_ENGINE`). The default depends on the host: `twin` on the desktop CLI backend, `reference` on the web/wasm backend (the twin's resident state can exceed the wasm 2 GiB linear-memory ceiling and silently kill the server). An explicit setting here overrides the host default in both directions."
+						"markdownDescription": "Elaboration engine (sets `TYPORT_LSP_ENGINE`). The default depends on the host: `twin` on the desktop CLI backend, `reference` on the web/wasm backend (the twin's resident state can exceed the wasm 2 GiB linear-memory ceiling and silently kill the server). An explicit setting here overrides the host default in both directions; `l13a` switches the whole LSP server to the L13a compiler."
 					}
 				}
 			}

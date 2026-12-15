@@ -167,7 +167,8 @@ pub mod phases {
     }
 }
 
-use cxt::{Cxt, DeclEntry, Decls};
+pub(crate) use cxt::Cxt;
+use cxt::{DeclEntry, Decls};
 use parser::syntax::Raw;
 use typeclass::{Assertion, Synth};
 use pretty::pretty_tm;
@@ -1208,7 +1209,51 @@ impl Infer {
             ctor_pretty: FxHashMap::default(),
         }
     }
+}
 
+impl Clone for Infer {
+    /// 浅层状态克隆（LSP 每文件一轮 / prelude 缓存快照用）：保留 prelude
+    /// 的 decl 旁表与形状登记，清空观察表、临时 solver 字段与渲染缓存——
+    /// 新的一轮从干净的观察面开始，Prelude 定义仍可 hover/goto。
+    fn clone(&self) -> Self {
+        Infer {
+            meta: self.meta.clone(),
+            meta_undo: self.meta_undo.clone(),
+            mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
+            simpl_cache: RefCell::new(FxHashMap::default()),
+            unify_fuel: std::cell::Cell::new(self.unify_fuel.get()),
+            match_cmp_budget: std::cell::Cell::new(self.match_cmp_budget.get()),
+            unify_kind: std::cell::Cell::new(self.unify_kind.get()),
+            meta_expanding: RefCell::new(Vec::new()),
+            trait_solver: self.trait_solver.clone(),
+            trait_definition: self.trait_definition.clone(),
+            trait_out_param: self.trait_out_param.clone(),
+            trait_supertraits: self.trait_supertraits.clone(),
+            inherent_seq: self.inherent_seq,
+            quoted: RefCell::new(self.quoted.borrow().clone()),
+            trait_assoc: self.trait_assoc.clone(),
+            out_hint: None,
+            binding_name: None,
+            trait_error: RefCell::new(None),
+            lsp_collect: self.lsp_collect,
+            hover_table: Vec::new(),
+            completion_table: Vec::new(),
+            inlay_hint_table: Vec::new(),
+            println_spans: Vec::new(),
+            check_issue_lines: Vec::new(),
+            issue_drained: self.issue_drained,
+            failed_decls: Vec::new(),
+            hover_query: self.hover_query,
+            inlay_query: self.inlay_query,
+            decl_spans: self.decl_spans.clone(),
+            decl_pretty: self.decl_pretty.clone(),
+            decl_shapes: RefCell::new(self.decl_shapes.borrow().clone()),
+            ctor_pretty: FxHashMap::default(),
+        }
+    }
+}
+
+impl Infer {
     fn new_meta(&mut self, a: VTy) -> MetaVar {
         self.meta.push(MetaEntry::Unsolved(a));
         MetaVar(self.meta.len() as u32 - 1)
@@ -3092,7 +3137,7 @@ pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface:
         }
         infer.drain_check_issues(idx);
     }
-    (first_err, infer.surface())
+    (first_err, infer.lsp_surface())
 }
 
 /// 观察面驱动的公共实现（Ok 输出与 run 同管线）。
@@ -3110,8 +3155,7 @@ fn run_surface_impl(
     })?;
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
-    infer.hover_query = q.hover;
-    infer.inlay_query = q.inlay;
+    infer.set_surface_query(q);
     let mut cxt = Cxt::new(&infer);
     let mut ret = String::new();
     for (idx, d) in ast.into_iter().enumerate() {
@@ -3134,7 +3178,7 @@ fn run_surface_impl(
         }
         infer.drain_check_issues(idx);
     }
-    Ok((ret, infer.surface()))
+    Ok((ret, infer.lsp_surface()))
 }
 
 
@@ -3311,8 +3355,7 @@ fn bench_check_nf_impl(
 ) -> u64 {
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
-    infer.hover_query = q.hover;
-    infer.inlay_query = q.inlay;
+    infer.set_surface_query(q);
     let mut cxt = Cxt::new(&infer);
     let mut last: Option<String> = None;
     for d in decls {
@@ -3402,6 +3445,8 @@ use pattern_match::Compiler;
 use parser::syntax::Icit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod lsp_tests;
 
 
 /// **向下 shift**（`amount` 个 binder 被去掉）：任何引用了被去掉 binder 的变元

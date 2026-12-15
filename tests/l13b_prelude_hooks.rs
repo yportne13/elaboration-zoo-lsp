@@ -1,3 +1,4 @@
+#![cfg(feature = "l13b")]
 //! L13b prelude 钩子 / 语义回归钉（2026-12-09）。
 //!
 //! 本轮修掉的三类「装载器没复刻 L13」缺陷（详见 docs/wip/l13a-msd-team/FINAL.md §9.3）：

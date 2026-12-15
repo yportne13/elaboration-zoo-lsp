@@ -105,6 +105,7 @@ impl Infer {
             }
             // let
             (Raw::Let(x, a, t, u), a_prime) => {
+                let a_is_hole = matches!(a.as_ref(), Raw::Hole);
                 let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole) {
                     // 无类型注解的 let：直接推导 t 的类型，避免为 binder 造一个
                     // 闭合 meta。fresh_meta 的 close_ty 在 n 层嵌套 let 的 hole
@@ -125,6 +126,13 @@ impl Infer {
                     let vt = self.eval(decl, &cxt.env, &t_checked);
                     (a_checked, va, t_checked, vt)
                 };
+                // 观察面：let 绑定名定义处 hover；无注解 let 补推断类型 inlay。
+                if self.lsp_collect {
+                    if a_is_hole {
+                        self.push_inlay_hint(cxt, x.to_span().end_offset, va.clone());
+                    }
+                    self.push_hover(cxt, x.to_span(), x.to_span(), va.clone());
+                }
                 let u_checked = self.check(
                     &cxt.define(x.clone(), Rc::new(t_checked.clone()), vt, Rc::new(a_checked.clone()), va),
                     *u,
@@ -586,6 +594,105 @@ impl Infer {
         Ok(())
     }
 
+    /// 投影/成员访问的字段候选（name span、名字、字段类型值）：Sum 索引参数、
+    /// 单构造子 struct（`.mk`）构造子的 Π 链绑定器、构造子值（SumCase）字段。
+    fn member_candidates(
+        &self,
+        cxt: &Cxt,
+        recv_tm: &Tm,
+        ty: &Val,
+    ) -> Vec<(Span<()>, SmolStr, Val)> {
+        let decl = cxt.decl();
+        let mut out: Vec<(Span<()>, SmolStr, Val)> = Vec::new();
+        match ty {
+            Val::Sum(_, params, cases) => {
+                for (pn, _, pty, _) in params.iter() {
+                    out.push((pn.to_span(), pn.data.clone(), (**pty).clone()));
+                }
+                if cases.len() == 1 && cases[0].data.contains(".mk") {
+                    if let Some(e) = cxt.decl_get(&cases[0].data) {
+                        let impl_vals: Vec<Val> = params
+                            .iter()
+                            .filter(|(_, _, _, i)| *i == Icit::Impl)
+                            .map(|(_, v, _, _)| (**v).clone())
+                            .collect();
+                        let mut impl_idx = 0usize;
+                        let mut cty = e.ty.clone();
+                        loop {
+                            match self.force(decl, cty) {
+                                Val::Pi(bname, _icit, bdom, closure) => {
+                                    out.push((bname.to_span(), bname.data.clone(), (*bdom).clone()));
+                                    let u = if impl_idx < impl_vals.len() {
+                                        let v = impl_vals[impl_idx].clone();
+                                        impl_idx += 1;
+                                        v
+                                    } else {
+                                        let proj = Tm::Obj(
+                                            Box::new(recv_tm.clone()),
+                                            super::tmspan(&bname),
+                                        );
+                                        self.eval(decl, &cxt.env, &proj)
+                                    };
+                                    cty = self.closure_apply(decl, &closure, u);
+                                }
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+            }
+            Val::SumCase {
+                typ,
+                case_name,
+                datas,
+            } => {
+                let (sname, params) = match self.force(decl, (**typ).clone()) {
+                    Val::Sum(sname, params, _) => (sname, params),
+                    _ => return out,
+                };
+                for (pn, _, pty, _) in params.iter() {
+                    out.push((pn.to_span(), pn.data.clone(), (**pty).clone()));
+                }
+                let ctor_key = format!("{}.{}", sname.data, case_name.data);
+                if let Some(e) = cxt.decl_get(&ctor_key) {
+                    let impl_vals: Vec<Val> = params
+                        .iter()
+                        .filter(|(_, _, _, i)| *i == Icit::Impl)
+                        .map(|(_, v, _, _)| (**v).clone())
+                        .collect();
+                    let mut impl_idx = 0usize;
+                    let mut cty = e.ty.clone();
+                    loop {
+                        match self.force(decl, cty) {
+                            Val::Pi(bname, _icit, bdom, closure) => {
+                                out.push((bname.to_span(), bname.data.clone(), (*bdom).clone()));
+                                let u = if impl_idx < impl_vals.len() {
+                                    let v = impl_vals[impl_idx].clone();
+                                    impl_idx += 1;
+                                    v
+                                } else if let Some((_, v, _)) =
+                                    datas.iter().find(|(n, _, _)| n.data == bname.data)
+                                {
+                                    (**v).clone()
+                                } else {
+                                    let proj = Tm::Obj(
+                                        Box::new(recv_tm.clone()),
+                                        super::tmspan(&bname),
+                                    );
+                                    self.eval(decl, &cxt.env, &proj)
+                                };
+                                cty = self.closure_apply(decl, &closure, u);
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
         match t {
@@ -620,47 +727,60 @@ impl Infer {
                 if let Raw::Var(n) = &*x {
                     if !cxt.has_src(&n.data) {
                         // 观察面：限定投影 `E.c` 的补全候选 = 该枚举的构造子名
-                        // （receiver span = 枚举名 token）。
+                        // （receiver span = 枚举名 token）；结构体脱糖的 `Point.mk`
+                        // 候选只露出成员名 `mk`。
                         if self.lsp_collect {
                             let enum_val = cxt.decl_get(&n.data).map(|e| e.val.clone());
                             if let Some(v) = enum_val {
                                 if let Val::Sum(_, _, cases) = self.force(decl, v) {
                                     for c in cases.iter() {
-                                        self.completion_table.push((n.to_span(), c.data.to_string()));
+                                        let name = c
+                                            .data
+                                            .rsplit('.')
+                                            .next()
+                                            .unwrap_or(c.data.as_str())
+                                            .to_string();
+                                        self.completion_table.push((n.to_span(), name));
                                     }
                                 }
                             }
                         }
                         let key = format!("{}.{}", n.data, f.data);
                         if let Some(e) = cxt.decl_get(&key) {
-                            return Ok((Tm::Decl(SmolStr::new(key)), e.ty.clone()));
+                            let ety = e.ty.clone();
+                            let eval = e.val.clone();
+                            if self.lsp_collect {
+                                let hover_val = match &eval {
+                                    Val::Lam(..) => ety.clone(),
+                                    _ => eval.clone(),
+                                };
+                                let whole_span = surface::span_union(n.to_span(), f.to_span());
+                                self.push_ctor_hover(cxt, f.to_span(), &key, hover_val.clone());
+                                self.push_ctor_hover(cxt, whole_span, &key, hover_val);
+                            }
+                            return Ok((Tm::Decl(SmolStr::new(key)), ety));
                         }
                     }
                 }
                 let recv_span = surface::raw_span(&x);
                 let (tm, ty) = self.infer_expr(cxt, *x)?;
                 let ty_forced = self.force(decl, ty);
-                // 观察面：投影的补全候选 = 接收者类型上的字段名（Sum 的索引参数 /
-                // 构造子值的字段）；receiver span 取表达式折叠出的源码区间。
+                // 观察面：投影的补全候选 = 接收者类型上的字段名（Sum 索引参数 /
+                // struct/class 单构造子字段 / 构造子值字段）；键指向接收者 span。
                 if self.lsp_collect {
-                    match &ty_forced {
-                        Val::Sum(_, params, _) => {
-                            for (n, ..) in params.iter() {
-                                self.completion_table.push((recv_span, n.data.to_string()));
-                            }
-                        }
-                        Val::SumCase { datas, .. } => {
-                            for (n, _, _) in datas.iter() {
-                                self.completion_table.push((recv_span, n.data.to_string()));
-                            }
-                        }
-                        _ => {}
+                    let member_cands = self.member_candidates(cxt, &tm, &ty_forced);
+                    for (_, name, _) in member_cands.iter() {
+                        self.completion_table
+                            .push((recv_span, name.to_string()));
                     }
                 }
                 match ty_forced {
                     // 接收者类型是 Sum：字段=索引参数，类型取参数的**类型槽**
                     Val::Sum(sname, params, cases) => {
-                        if let Some((_, _, fty, _)) = params.iter().find(|(n, ..)| n == &f) {
+                        if let Some((pname, _, fty, _)) = params.iter().find(|(n, ..)| n == &f) {
+                            if self.lsp_collect {
+                                self.push_hover(cxt, f.to_span(), pname.to_span(), fty.as_ref().clone());
+                            }
                             return Ok((
                                 Tm::Obj(Box::new(tm), f.clone()),
                                 fty.as_ref().clone(),
@@ -679,6 +799,9 @@ impl Infer {
                                     self.force(decl, ty)
                                 {
                                     if bname.data == f.data {
+                                        if self.lsp_collect {
+                                            self.push_hover(cxt, f.to_span(), bname.to_span(), (*bdom).clone());
+                                        }
                                         return Ok((
                                             Tm::Obj(Box::new(tm), f.clone()),
                                             (*bdom).clone(),
@@ -709,9 +832,12 @@ impl Infer {
                             Val::Sum(sname, params, _) => (sname, params),
                             _ => return Err(Error::new("ill-scoped SumCase".to_owned())),
                         };
-                        if let Some((_, _, fty, _)) =
+                        if let Some((pname, _, fty, _)) =
                             params.iter().find(|(n, ..)| n == &f)
                         {
+                            if self.lsp_collect {
+                                self.push_hover(cxt, f.to_span(), pname.to_span(), fty.as_ref().clone());
+                            }
                             return Ok((
                                 Tm::Obj(Box::new(tm), f.clone()),
                                 fty.as_ref().clone(),
@@ -733,6 +859,9 @@ impl Infer {
                             match self.force(decl, ty) {
                                 Val::Pi(bname, _, bdom, closure) => {
                                     if bname.data == f.data {
+                                        if self.lsp_collect {
+                                            self.push_hover(cxt, f.to_span(), bname.to_span(), (*bdom).clone());
+                                        }
                                         return Ok((
                                             Tm::Obj(Box::new(tm), f.clone()),
                                             (*bdom).clone(),
@@ -863,10 +992,17 @@ impl Infer {
             }
 
             Raw::Let(x, a, t, u) => {
+                let a_is_hole = matches!(a.as_ref(), Raw::Hole);
                 let a_checked = self.check_ty(cxt, *a)?;
                 let va = self.eval(decl, &cxt.env, &a_checked);
                 let t_checked = self.check(cxt, *t, va.clone())?;
                 let vt = self.eval(decl, &cxt.env, &t_checked);
+                if self.lsp_collect {
+                    if a_is_hole {
+                        self.push_inlay_hint(cxt, x.to_span().end_offset, va.clone());
+                    }
+                    self.push_hover(cxt, x.to_span(), x.to_span(), va.clone());
+                }
                 let (u_inferred, b) = self.infer_expr(
                     &cxt.define(
                         x.clone(),

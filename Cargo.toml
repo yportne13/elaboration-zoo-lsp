@@ -237,8 +237,9 @@ l11-twin = []
 l12-twin = []
 # L13 孪生封印（2026-11-23，与 L07-L12 一致）：ref↔孪生逐字节 parity 不再作默认门禁。
 l13-twin = []
-# L13a 混合层（L13 parser + L12 编译器）的实验开关：默认不编译；
-# `cargo build --features l13a --bin l13a` 产出判定矩阵用的入口。
+# L13a 层（L12 血统 + L13 表面/prelude 回移植）已随 lib 默认编译并接入
+# LSP（Engine::L13a / TYPORT_LSP_ENGINE=l13a）；本 feature 只保留为
+# `cargo build --features l13a --bin l13a` 判定矩阵实验入口的开关。
 l13a = []
 # L13b = 旧 L13a（bridge 混成）的备份开关。默认不编译。
 l13b = []

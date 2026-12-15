@@ -68,12 +68,14 @@ pub mod L12_canonical;
 #[allow(non_snake_case)]
 pub mod L13_namespace;
 
-/// L13a：由「当前 L12 实现」整体搬入的编译器（parser + elaborator + core prelude 装载器），
-/// 不再走 bridge；旧的 L13 parser + L12 编译器混成版备份在 `L13b_hybrid`。
-/// feature 门控，默认构建不编译（见 Cargo.toml `l13a`）。
+/// L13a：由「当前 L12 实现」整体搬入的编译器（parser + elaborator + core/full
+/// prelude 装载器），不再走 bridge；旧的 L13 parser + L12 编译器混成版备份在
+/// `L13b_hybrid`。
+///
+/// L13a 现在是 LSP 的可选引擎（`Engine::L13a` / `TYPORT_LSP_ENGINE=l13a`），
+/// 因此默认构建也会编译本模块；Cargo feature `l13a` 仍保留为实验 bin 的开关。
 #[allow(non_snake_case)]
 #[cfg_attr(not(test), allow(dead_code))]
-#[cfg(feature = "l13a")]
 pub mod L13a_hybrid;
 /// L13b：**L13a 的旧备份**（L13 parser + L12 编译器 + bridge 混成）。
 /// 2026-12-13 把「当前 L12 实现」整体搬成 L13a 之后，旧混成版原样留在这里，
@@ -118,6 +120,9 @@ use L13_namespace::parser::syntax::Decl;
 use L13_namespace::{DeclTm, Infer, preprocess};
 use L13_namespace::cxt::Cxt;
 use crate::parser_lib::{Span, ToSpan};
+use L13a_hybrid::parser::syntax::Decl as L13aDecl;
+use L13a_hybrid::parser::MacroExpansionInfo as L13aMacroExpansionInfo;
+use L13a_hybrid::parser::MacroRule as L13aMacroRule;
 
 use std::sync::{Arc, Mutex, Condvar, mpsc};
 use std::io::{self, BufRead, Write, stdin, stdout};
@@ -301,10 +306,15 @@ struct AnalysisJob {
 pub enum Engine {
     Reference,
     Twin,
+    /// L13a（L12 血统 + L13 表面/prelude 回移植）参考实现，逐文件克隆 prelude
+    /// 状态在 user 源上跑；观察面 / 诊断 / 宏展开由 `lib.rs` 的 L13a 路径发布。
+    L13a,
 }
 
 impl Engine {
-    /// The engine the LSP server starts on.  Unset — or any value other than
+    /// The engine the LSP server starts on.  `reference` / `l13a` explicitly
+    /// select those engines; unset or any other value keeps the twin default.
+    /// Unset — or any value other than
     /// the exact string `reference` — selects the performance twin, so a typo
     /// can never silently drop back to the baseline.  `TYPORT_LSP_ENGINE`
     /// exists for the LSP only; the CLI / emit / tutorial paths go through
@@ -312,6 +322,7 @@ impl Engine {
     pub fn lsp_default() -> Engine {
         match std::env::var("TYPORT_LSP_ENGINE") {
             Ok(v) if v.eq_ignore_ascii_case("reference") => Engine::Reference,
+            Ok(v) if v.eq_ignore_ascii_case("l13a") => Engine::L13a,
             _ => Engine::Twin,
         }
     }
@@ -337,6 +348,7 @@ impl Engine {
     pub fn from_env() -> Engine {
         match std::env::var("TYPORT_LSP_ENGINE") {
             Ok(v) if v.eq_ignore_ascii_case("twin") => Engine::Twin,
+            Ok(v) if v.eq_ignore_ascii_case("l13a") => Engine::L13a,
             _ => Engine::Reference,
         }
     }
@@ -364,6 +376,24 @@ pub struct ObserveSnapshot {
     pub hover: Vec<(Span<()>, Span<()>, String)>,
     pub completion: Vec<(Span<()>, SmolStr)>,
     pub inlay: Vec<(u32, String)>,
+}
+
+/// L13a 引擎每文件的 owned 观察面 + 定义名字旁表（结果不依赖 live Infer）。
+#[derive(Clone, Default)]
+pub struct L13aFileSnapshot {
+    pub observe: ObserveSnapshot,
+    /// 定义 span 三元组 → 最短展示名（hover 定义面板用；locals 不在表里）。
+    pub defs: HashMap<(u32, u32, u32), String>,
+}
+
+impl L13aFileSnapshot {
+    pub fn hover_entry_at(
+        &self,
+        path_id: u32,
+        offset: usize,
+    ) -> Option<&(Span<()>, Span<()>, String)> {
+        self.observe.hover_entry_at(path_id, offset)
+    }
 }
 
 /// Resident twin prelude checkpoint for the LSP observation path (stage 3b).
@@ -469,6 +499,12 @@ pub struct Backend<C: ClientLike + Send + Sync + 'static> {
     /// publishes — correctness is unaffected, only speed is).  Cleared when the
     /// file is closed, so re-opening re-probes.
     pub twin_gate_distrusted: DashMap<String, ()>,
+    /// L13a 引擎的每文件观察快照 + 定义名旁表。
+    pub l13a_tables: DashMap<String, L13aFileSnapshot>,
+    /// L13a 常驻 prelude 状态（首次 load_prelude 时装载，之后每文件克隆）。
+    l13a_prelude: Mutex<Option<L13a_hybrid::prelude::L13aPreludeState>>,
+    /// L13a 引擎的全局宏表（prelude 导出 + 打开文件导出；LSP 解析用同一张）。
+    l13a_macros: Mutex<rustc_hash::FxHashMap<String, Rc<Vec<L13aMacroRule>>>>,
     /// Which elaborator backs the analysis path (see [`Engine`]).
     pub engine: Engine,
     /// Parsed prelude decls for the twin engine (shared, parse-once per
@@ -554,6 +590,9 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             twin_tables: DashMap::new(),
             twin_fallback: DashMap::new(),
             twin_gate_distrusted: DashMap::new(),
+            l13a_tables: DashMap::new(),
+            l13a_prelude: Mutex::new(None),
+            l13a_macros: Mutex::new(Default::default()),
             engine,
             twin_prelude: Mutex::new(None),
             quickfix_map: DashMap::new(),
@@ -593,22 +632,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     /// definition signature first, then the hovered expression's own type.
     pub fn hover_at(&self, uri: &Url, position: Position) -> Option<Hover> {
         let uri = normalize_builtin_uri(uri);
-        let semantic = self.type_map.get(uri.as_str())?;
         let rope = self.document_map.get(uri.as_str())?;
-        let id = self.document_id.get(uri.as_str())?;
+        let id = self.document_id.get(uri.as_str()).map(|x| *x)?;
         let offset = position_to_offset(position, &rope)?;
         // rust-analyzer-style panels: definition signature first, then the
-        // hovered expression's own type.  When the hover resolves to a
-        // declaration the definition panel already carries the type (and for
-        // enum/struct the full member list), so a separate type panel would
-        // just repeat it (and can even re-render binder names with the
-        // use-site context) — only bare expressions/locals get the type-only
-        // panel.
+        // hovered expression's own type.
         let make_hover = |range_span: Span<()>, def_block: Option<String>, type_str: String| {
-            // A declaration hover carries its own panel (signature, and for
-            // enum/struct/trait the full member list); an expression/local
-            // hover has no def panel and gets a bare type panel instead —
-            // the two never stack, so no blank-line separator is needed.
             let mut value = if let Some(d) = def_block {
                 d
             } else {
@@ -625,6 +654,19 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 )),
             })
         };
+        if self.engine == Engine::L13a {
+            let (span, def_span, type_str) = self.hover_entry_owned(uri.as_str(), id, offset)?;
+            let def_block = self.l13a_def_name(&def_span).map(|name| {
+                let mut out = Self::hover_code_block(&format!("{name} : {type_str}"));
+                if let Some(docs) = self.hover_doc_text(&def_span) {
+                    out.push_str("\n\n");
+                    out.push_str(&Self::render_doc_text(&docs));
+                }
+                out
+            });
+            return make_hover(span, def_block, type_str);
+        }
+        let semantic = self.type_map.get(uri.as_str())?;
         semantic.iter()
             .flat_map(|x| match x {
                 DeclTm::Def { name, typ_pretty, .. } => Some((name, typ_pretty)),
@@ -636,11 +678,19 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 make_hover(def_span, self.hover_def_block(&def_span), x.1.clone())
             })
             .or_else(|| {
-                self.hover_entry_owned(uri.as_str(), *id, offset)
+                self.hover_entry_owned(uri.as_str(), id, offset)
                     .and_then(|(span, def_span, type_str)| {
                         make_hover(span, self.hover_def_block(&def_span), type_str)
                     })
             })
+    }
+
+    /// L13a 引擎的定义名旁表查询（跨 snapshot 找；locals 不在 decl_spans 里）。
+    fn l13a_def_name(&self, def_span: &Span<()>) -> Option<String> {
+        let key = (def_span.path_id, def_span.start_offset, def_span.end_offset);
+        self.l13a_tables
+            .iter()
+            .find_map(|e| e.value().defs.get(&key).cloned())
     }
 
     /// Engine-appropriate per-file hover entry at `offset`: the twin
@@ -653,6 +703,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         path_id: u32,
         offset: usize,
     ) -> Option<(Span<()>, Span<()>, String)> {
+        if self.engine == Engine::L13a {
+            let s = self.l13a_tables.get(uri)?;
+            return s
+                .hover_entry_at(path_id, offset)
+                .map(|(a, b, c)| (*a, *b, c.clone()));
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 if let Some((a, b, c)) = s.hover_entry_at(path_id, offset) {
@@ -691,6 +747,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         uri: &str,
         f: impl FnOnce(&[(Span<()>, Span<()>, String)]) -> R,
     ) -> Option<R> {
+        if self.engine == Engine::L13a {
+            return self
+                .l13a_tables
+                .get(uri)
+                .map(|s| f(&s.observe.hover));
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 return Some(f(&s.hover));
@@ -701,6 +763,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
 
     /// 借用式 inlay 表（同 [`Self::with_hover_entries`]）。
     fn with_inlay_entries<R>(&self, uri: &str, f: impl FnOnce(&[(u32, String)]) -> R) -> Option<R> {
+        if self.engine == Engine::L13a {
+            return self
+                .l13a_tables
+                .get(uri)
+                .map(|s| f(&s.observe.inlay));
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 return Some(f(&s.inlay));
@@ -715,6 +783,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         uri: &str,
         f: impl FnOnce(&[(Span<()>, SmolStr)]) -> R,
     ) -> Option<R> {
+        if self.engine == Engine::L13a {
+            return self
+                .l13a_tables
+                .get(uri)
+                .map(|s| f(&s.observe.completion));
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 return Some(f(&s.completion));
@@ -727,6 +801,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     /// successful analysis exists (parse error), matching the reference
     /// `hover_table` guard.
     fn completion_entries_owned(&self, uri: &str) -> Option<Vec<(Span<()>, SmolStr)>> {
+        if self.engine == Engine::L13a {
+            return self
+                .l13a_tables
+                .get(uri)
+                .map(|s| s.observe.completion.clone());
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 return Some(s.completion.clone());
@@ -737,6 +817,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
 
     /// Engine-appropriate inlay table for `uri` (owned).
     fn inlay_entries_owned(&self, uri: &str) -> Option<Vec<(u32, String)>> {
+        if self.engine == Engine::L13a {
+            return self
+                .l13a_tables
+                .get(uri)
+                .map(|s| s.observe.inlay.clone());
+        }
         if self.engine == Engine::Twin {
             if let Some(s) = self.twin_tables.get(uri) {
                 return Some(s.inlay.clone());
@@ -771,6 +857,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     fn all_hover_tables_owned(&self) -> Vec<(String, Vec<(Span<()>, Span<()>, String)>)> {
         let mut out: Vec<(String, Vec<(Span<()>, Span<()>, String)>)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        if self.engine == Engine::L13a {
+            for e in self.l13a_tables.iter() {
+                out.push((e.key().clone(), e.value().observe.hover.clone()));
+            }
+            return out;
+        }
         if self.engine == Engine::Twin {
             for e in self.twin_tables.iter() {
                 out.push((e.key().clone(), e.value().hover.clone()));
@@ -1278,6 +1370,20 @@ fn decl_span(tm: &Decl) -> parser_lib::Span<()> {
     }
 }
 
+/// L13a 声明的名字 span（诊断锚定 / check-issue 定位用）。
+fn l13a_decl_span(tm: &L13aDecl) -> parser_lib::Span<()> {
+    use crate::parser_lib::ToSpan;
+    match tm {
+        L13aDecl::Def { name, .. }
+        | L13aDecl::Enum { name, .. }
+        | L13aDecl::TraitDecl { name, .. }
+        | L13aDecl::Class { name, .. } => name.to_span(),
+        L13aDecl::Println(raw) => L13a_hybrid::surface::raw_span(raw),
+        L13aDecl::ImplDecl { name, .. } => L13a_hybrid::surface::raw_span(name),
+        L13aDecl::Derive { decl, .. } => l13a_decl_span(decl),
+    }
+}
+
 impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     pub fn get_infer(&self) -> Arc<Mutex<Infer>> {
         self.infer.clone()
@@ -1358,6 +1464,10 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     }
 
     fn load_prelude_impl(self: &Arc<Self>, skip_hdl: bool) {
+        if self.engine == Engine::L13a {
+            self.load_l13a_prelude(!skip_hdl);
+            return;
+        }
         // Elaborate the builtin prelude once per process and clone the cached
         // infer/cxt/macro state into this Backend, instead of re-elaborating
         // ~24 files on every startup (LSP server, CLI check, tests).
@@ -1482,6 +1592,231 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
             *self.twin_prelude.lock().unwrap() = Some(parsed);
         }
+    }
+
+    /// L13a 引擎的 prelude 装载：L13a 自己的 core(+hdl)+show 序列，builtin 文档
+    /// 与 prelude 文件 path_id 同序注册（0..n 与 load_list 的 file_id 对齐）。
+    fn load_l13a_prelude(&self, include_hdl: bool) {
+        if self.l13a_prelude.lock().unwrap().is_some() {
+            return;
+        }
+        let state = match L13a_hybrid::prelude::load_prelude_state(include_hdl) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("typort: l13a prelude elaboration failed: {e:?}");
+                return;
+            }
+        };
+        for (name, text) in L13a_hybrid::prelude::prelude_files(include_hdl) {
+            let key = format!("builtin:///{name}.typort");
+            self.document_map.insert(key.clone(), Rope::from_str(text));
+            if !self.document_id.contains_key(&key) {
+                let id = self.next_path_id();
+                self.document_id.insert(key, id);
+            }
+        }
+        {
+            let mut macros = self.l13a_macros.lock().unwrap();
+            for (k, v) in &state.macros {
+                macros.insert(k.clone(), v.clone());
+            }
+        }
+        *self.l13a_prelude.lock().unwrap() = Some(state);
+    }
+
+    /// L13a 引擎的单文件分析：克隆常驻 prelude（或空环境）→ 解析（带宏表）
+    /// → 逐 decl infer（失败继续并记 failed_decl）→ 发布诊断 + 存 owned 观察面。
+    fn elaborate_l13a(
+        &self,
+        uri: &Url,
+        uri_str: &str,
+        text: &str,
+        version: Option<i32>,
+        path_id: u32,
+    ) {
+        let (mut infer, mut cxt) = {
+            let guard = self.l13a_prelude.lock().unwrap();
+            match guard.as_ref() {
+                Some(st) => (st.infer.clone(), st.cxt.clone()),
+                None => {
+                    let infer = L13a_hybrid::Infer::new();
+                    let cxt = L13a_hybrid::Cxt::new(&infer);
+                    (infer, cxt)
+                }
+            }
+        };
+        infer.lsp_collect = true;
+        infer.set_surface_query(L13a_hybrid::surface::SurfaceQuery::default());
+        let global_macros = self.l13a_macros.lock().unwrap().clone();
+        let pre = L13a_hybrid::preprocess(text);
+        let (parsed, exports, expansions) =
+            L13a_hybrid::parser::parser_with_macros_full(&pre, path_id, &global_macros);
+        if !exports.is_empty() {
+            let mut gm = self.l13a_macros.lock().unwrap();
+            for (k, v) in exports {
+                gm.insert(k, v);
+            }
+        }
+        let expansions: Vec<MacroExpansionInfo> = expansions
+            .iter()
+            .map(|e| MacroExpansionInfo {
+                name: e.name.clone(),
+                start_offset: e.start_offset,
+                end_offset: e.end_offset,
+                expanded_text: e.expanded_text.clone(),
+                name_token_is_macro: e.name_token_is_macro,
+                def_start_offset: e.def_start_offset,
+                def_end_offset: e.def_end_offset,
+                def_path_id: e.def_path_id,
+            })
+            .collect();
+        self.macro_expansion_map
+            .insert(uri_str.to_string(), expansions);
+        let rope = Rope::from_str(text);
+        let to_range = |span: Span<()>| -> Range {
+            if span.end_offset as usize > rope.len_bytes() {
+                return Range::new(Position::new(0, 0), Position::new(0, 0));
+            }
+            Range::new(
+                offset_to_position(span.start_offset as usize, &rope).unwrap_or_default(),
+                offset_to_position(span.end_offset as usize, &rope).unwrap_or_default(),
+            )
+        };
+        let decls = match parsed {
+            Ok(d) => d,
+            Err((msg, span)) => {
+                self.l13a_tables.remove(uri_str);
+                self.type_map.remove(uri_str);
+                self.quickfix_map.insert(uri_str.to_string(), HashMap::new());
+                let mut diag = Diagnostic::new_simple(
+                    to_range(span.unwrap_or(Span {
+                        data: (),
+                        start_offset: 0,
+                        end_offset: 0,
+                        path_id,
+                    })),
+                    msg,
+                );
+                diag.severity = Some(DiagnosticSeverity::ERROR);
+                self.client.publish_diagnostics(uri.clone(), vec![diag], version);
+                return;
+            }
+        };
+        let decl_spans_vec: Vec<Span<()>> = decls.iter().map(l13a_decl_span).collect();
+        let mut err_items: Vec<(String, Option<Span<()>>, DiagnosticSeverity)> = Vec::new();
+        for (idx, d) in decls.iter().enumerate() {
+            let fallback = decl_spans_vec.get(idx).copied();
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                infer.infer(&cxt, d.clone())
+            }));
+            match res {
+                Ok(Ok((x, _, nc))) => {
+                    cxt = nc;
+                    if let L13a_hybrid::DeclTm::Println(t) = x {
+                        let rendered = L13a_hybrid::pretty::pretty_tm(
+                            0,
+                            cxt.names(),
+                            &infer.nf(cxt.decl(), &cxt.env, t),
+                        );
+                        let span = match d {
+                            L13aDecl::Println(raw) => L13a_hybrid::surface::raw_span(raw),
+                            _ => Span {
+                                data: (),
+                                start_offset: 0,
+                                end_offset: 0,
+                                path_id,
+                            },
+                        };
+                        infer.push_println_span(span, &rendered);
+                    }
+                }
+                Ok(Err(e)) => {
+                    infer.note_failed_decl(d);
+                    err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR));
+                }
+                Err(payload) => {
+                    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                        (*s).to_string()
+                    } else if let Some(s) = payload.downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        "unknown panic".to_string()
+                    };
+                    err_items.push((
+                        format!(
+                            "internal error: L13a elaboration panicked: {msg} (remaining declarations skipped)"
+                        ),
+                        fallback,
+                        DiagnosticSeverity::ERROR,
+                    ));
+                    break;
+                }
+            }
+            infer.drain_check_issues(idx);
+        }
+        let surf = infer.lsp_surface();
+        let mut defs: HashMap<(u32, u32, u32), String> = HashMap::new();
+        for (key, sp) in infer.decl_spans.iter() {
+            let k = (sp.path_id, sp.start_offset, sp.end_offset);
+            let name = key.to_string();
+            let slot = defs.entry(k).or_insert_with(|| name.clone());
+            if name.len() < slot.len() {
+                *slot = name;
+            }
+        }
+        let observe = ObserveSnapshot {
+            hover: surf.hover.clone(),
+            completion: surf
+                .completion
+                .iter()
+                .map(|(sp, n)| (*sp, SmolStr::new(n)))
+                .collect(),
+            inlay: surf.inlay_hint.clone(),
+        };
+        self.l13a_tables
+            .insert(uri_str.to_string(), L13aFileSnapshot { observe, defs });
+        let mut diags: Vec<Diagnostic> = Vec::new();
+        for (msg, span, severity) in err_items {
+            let mut d = Diagnostic::new_simple(
+                to_range(span.unwrap_or(Span {
+                    data: (),
+                    start_offset: 0,
+                    end_offset: 0,
+                    path_id,
+                })),
+                msg,
+            );
+            d.severity = Some(severity);
+            diags.push(d);
+        }
+        for (idx, line) in surf.check_issues.iter() {
+            let anchor = decl_spans_vec
+                .get(*idx)
+                .copied()
+                .unwrap_or(Span {
+                    data: (),
+                    start_offset: 0,
+                    end_offset: 0,
+                    path_id,
+                });
+            let span = check_issue_span(text, line, anchor);
+            let mut d = Diagnostic::new_simple(
+                to_range(span),
+                L13a_hybrid::surface::format_check_warning(line),
+            );
+            d.severity = Some(DiagnosticSeverity::WARNING);
+            diags.push(d);
+        }
+        for (span, rendered) in surf.println_spans.iter() {
+            let mut d = Diagnostic::new_simple(to_range(*span), rendered.clone());
+            d.severity = Some(DiagnosticSeverity::INFORMATION);
+            diags.push(d);
+        }
+        self.client
+            .publish_diagnostics(uri.clone(), diags, version);
+        self.quickfix_map
+            .insert(uri_str.to_string(), HashMap::new());
+        self.type_map.remove(uri_str);
     }
 
     /// Record + log that the twin declined to own `uri` on this kick.
@@ -2948,6 +3283,14 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             .map(|x| *x)
             .unwrap_or_else(|| self.next_path_id());
         self.document_id.insert(uri_str.clone(), now_id);
+        if self.engine == Engine::L13a {
+            self.elaborate_l13a(&uri, &uri_str, text, version, now_id);
+            self.client.log_message(
+                MessageType::LOG,
+                format!("change {:?}", start_all.elapsed().as_secs_f32()),
+            );
+            return;
+        }
         let global_macros: std::collections::HashMap<String, Vec<MacroRule>> = self.exported_macros.iter()
             .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
@@ -2976,6 +3319,13 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
     /// Remove a closed file's symbols from the global cxt and rebuild its dependents.
     pub fn remove_file(&self, uri: &Url) {
         let uri_str = uri.to_string();
+        if self.engine == Engine::L13a {
+            self.l13a_tables.remove(&uri_str);
+            self.macro_expansion_map.remove(&uri_str);
+            self.quickfix_map.remove(&uri_str);
+            self.type_map.remove(&uri_str);
+            return;
+        }
         let dependents: Vec<String> = {
             let mut deps = HashSet::new();
             if let Some(nss) = self.file_namespaces.get(&uri_str) {
@@ -4253,7 +4603,7 @@ pub fn run_lsp_server() -> std::result::Result<(), Box<dyn Error + Sync + Send>>
     let connection = create_monitored_connection(connection);
 
     // Run the server and wait for the two threads to end.  The server starts
-    // on the performance twin unless `TYPORT_LSP_ENGINE=reference`.
+    // on the performance twin unless `TYPORT_LSP_ENGINE=reference` or `=l13a`.
     let backend = Backend::new_with_engine(Client { connection }, Engine::lsp_default());
     eprintln!("typort: lsp engine = {:?}", backend.engine);
     let _initialization_params = match backend.init() {
@@ -4363,6 +4713,9 @@ fn create_monitored_connection(connection: lsp_server::Connection) -> lsp_server
         receiver: stdin_rx,
     }
 }
+
+#[cfg(test)]
+mod l13a_engine_tests;
 
 #[cfg(test)]
 mod namespace_l2_tests {

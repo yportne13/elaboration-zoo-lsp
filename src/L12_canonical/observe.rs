@@ -27,7 +27,7 @@ fn span_from_name(name: &str) -> Span<SmolStr> {
 
 use super::parser::syntax::Decl;
 use super::syntax::Locals;
-use super::surface::{inlay_label, split_issue_lines, HoverEntry, LspSurface};
+use super::surface::{inlay_label, split_issue_lines, HoverEntry, LspSurface, SurfaceQuery};
 use super::*;
 
 impl Infer {
@@ -282,7 +282,7 @@ impl Infer {
     }
 
     /// 失败 decl 的名字集记入通道。
-    pub(crate) fn note_failed_decl(&mut self, d: &Decl) {
+    pub fn note_failed_decl(&mut self, d: &Decl) {
         for n in super::surface::failed_decl_names(d) {
             if !self.failed_decls.contains(&n) {
                 self.failed_decls.push(n);
@@ -290,8 +290,47 @@ impl Infer {
         }
     }
 
+    /// 单通道克隆（LSP 单请求用）：只付一张表的代价（与 L13/L13a 同名接口对齐）。
+    #[inline]
+    pub fn lsp_hover(&self) -> Vec<HoverEntry> {
+        self.hover_table.clone()
+    }
+
+    /// 见 [`Self::lsp_hover`]。
+    #[inline]
+    pub fn lsp_completion(&self) -> Vec<(Span<()>, String)> {
+        self.completion_table.clone()
+    }
+
+    /// 见 [`Self::lsp_hover`]。
+    #[inline]
+    pub fn lsp_inlay(&self) -> Vec<(u32, String)> {
+        self.inlay_hint_table.clone()
+    }
+
+    /// 应用一次查询口径（`SurfaceQuery`：光标 + inlay 可见区）。
+    pub fn set_surface_query(&mut self, q: SurfaceQuery) {
+        self.hover_query = q.hover;
+        self.inlay_query = q.inlay;
+    }
+
+    /// println 通道（每个 println 体的 span + 渲染串）。
+    pub fn println_spans(&self) -> Vec<(Span<()>, String)> {
+        self.println_spans.clone()
+    }
+
+    /// 清空显示类观察表（hover / completion / inlay / 形状登记 / 构造子 hover 缓存）。
+    pub fn clear_observation_tables(&mut self) {
+        self.hover_table.clear();
+        self.hover_table.shrink_to_fit();
+        self.completion_table.clear();
+        self.inlay_hint_table.clear();
+        self.decl_shapes.borrow_mut().clear();
+        self.ctor_pretty.clear();
+    }
+
     /// 本轮 owned 快照。
-    pub(crate) fn surface(&self) -> LspSurface {
+    pub fn lsp_surface(&self) -> LspSurface {
         LspSurface {
             hover: self.hover_table.clone(),
             completion: self.completion_table.clone(),
@@ -303,7 +342,7 @@ impl Infer {
     }
 
     /// 同 path 内包含 offset 的最窄条目。
-    pub(crate) fn hover_entry_at(&self, path_id: u32, offset: usize) -> Option<&HoverEntry> {
+    pub fn hover_entry_at(&self, path_id: u32, offset: usize) -> Option<&HoverEntry> {
         self.hover_table
             .iter()
             .filter(|x| x.0.path_id == path_id)

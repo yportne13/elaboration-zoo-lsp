@@ -15,6 +15,7 @@ The extension ships two backends, selected by the `typort-hdl.lsp-mode` setting:
 
 - **reference** — the reference elaborator; default on the web/wasm backend (lower memory, fits the wasm 2 GiB linear-memory ceiling).
 - **twin** — the L13 twin elaborator; default on the desktop CLI backend (~3.8x faster per edit and faster startup, at ~2x memory). Files with project imports or twin-unsupported constructs fall back to the reference engine automatically.
+- **l13a** — the L13a elaborator (L12 lineage + L13 surface/prelude), running the whole LSP server on L13a. `package`/`import` constructs are not supported by this engine yet; use `reference` or `twin` for cross-file projects.
 
 An explicit setting overrides the host default on both backends.
 

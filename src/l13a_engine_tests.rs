@@ -1,0 +1,168 @@
+//! L13a 作为 LSP 引擎（Engine::L13a）的端到端测试：诊断 / hover / goto /
+//! inlay / completion 都走 Backend 的真实请求路径。
+
+use std::sync::{Arc, Mutex};
+
+use lsp_types::*;
+use crate::client::ClientLike;
+use crate::{Backend, Engine, offset_to_position};
+
+#[derive(Default)]
+struct CapturingClient {
+    diagnostics: Mutex<Vec<(Url, Vec<Diagnostic>, Option<i32>)>>,
+}
+
+impl ClientLike for CapturingClient {
+    fn publish_diagnostics(&self, uri: Url, diagnostics: Vec<Diagnostic>, version: Option<i32>) {
+        self.diagnostics.lock().unwrap().push((uri, diagnostics, version));
+    }
+    fn show_message(&self, _typ: MessageType, _message: String) {}
+    fn log_message(&self, _typ: MessageType, _message: String) {}
+}
+
+fn new_l13a_backend() -> Arc<Backend<CapturingClient>> {
+    let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);
+    b.load_prelude_skip_hdl();
+    b
+}
+
+fn latest_diags(b: &Arc<Backend<CapturingClient>>, uri: &Url) -> Vec<Diagnostic> {
+    b.client
+        .diagnostics
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(u, _, _)| u == uri)
+        .map(|(_, d, _)| d.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn l13a_engine_hover_goto_inlay_completion() {
+    let b = new_l13a_backend();
+    let uri = Url::parse("file:///l13a_ok.typort").unwrap();
+    let src = concat!(
+        "enum MyNat {\n",
+        "    zero\n",
+        "    succ(x: MyNat)\n",
+        "}\n",
+        "def foo : String = \"x\"\n",
+        "def bar : String = foo\n",
+        "def p : MyNat = MyNat.zero\n",
+        "def f = let x = \"a\"; x\n",
+        "println bar\n",
+    );
+    b.process_file(&uri, src, Some(1));
+    let diags = latest_diags(&b, &uri);
+    assert!(
+        !diags.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "unexpected errors: {:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    assert!(
+        diags.iter().any(|d| d.severity == Some(DiagnosticSeverity::INFORMATION)),
+        "println 应发布 INFORMATION 诊断: {:?}",
+        diags.iter().map(|d| (&d.message, d.severity)).collect::<Vec<_>>()
+    );
+
+    let foo_def = src.find("foo").unwrap();
+    let foo_use = src.rfind("foo").unwrap();
+    assert_eq!(b.hover_type_at(uri.as_str(), foo_use).as_deref(), Some("String"));
+    let entry = b.resolved_hover_entry(uri.as_str(), foo_use).expect("hover entry");
+    assert_eq!(entry.1.start_offset as usize, foo_def);
+    let hover = b
+        .hover_at(&uri, offset_to_position(foo_use, &b.document_map.get(uri.as_str()).unwrap()).unwrap())
+        .expect("hover response");
+    match hover.contents {
+        HoverContents::Markup(m) => assert!(m.value.starts_with("```typort\nfoo : "), "hover markdown: {}", m.value),
+        _ => panic!("expected markdown hover"),
+    }
+
+    let gd = b.goto_definition_at(&uri, foo_use).expect("goto");
+    match gd {
+        GotoDefinitionResponse::Scalar(loc) => {
+            assert_eq!(loc.uri, uri);
+            assert_eq!(loc.range.start.line as usize, src[..foo_def].matches('\n').count());
+        }
+        other => panic!("unexpected goto response: {other:?}"),
+    }
+
+    let rope = b.document_map.get(uri.as_str()).unwrap().clone();
+    let hints = b.inlay_hint_at(&uri).expect("inlay");
+    let binder_end = src.find("let x").unwrap() + "let x".len();
+    let pos = offset_to_position(binder_end, &rope).unwrap();
+    assert!(
+        hints.iter().any(|h| h.position == pos && matches!(&h.label, InlayHintLabel::String(s) if s == ": String")),
+        "unannotated let 应推 : String inlay: {:?}",
+        hints.iter().map(|h| (h.position, &h.label)).collect::<Vec<_>>()
+    );
+
+    let zero_use = src.find("MyNat.zero").unwrap() + "MyNat.".len();
+    let pos = offset_to_position(zero_use, &rope).unwrap();
+    let params = CompletionParams {
+        text_document_position: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: pos,
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+        context: None,
+    };
+    let comp = b.completion_at(params).expect("completion").expect("response");
+    let labels: Vec<String> = match comp {
+        CompletionResponse::Array(items) => items.into_iter().map(|i| i.label).collect(),
+        CompletionResponse::List(list) => list.items.into_iter().map(|i| i.label).collect(),
+    };
+    assert!(labels.iter().any(|l| l == "zero"), "completion: {labels:?}");
+    assert!(labels.iter().any(|l| l == "succ"), "completion: {labels:?}");
+}
+
+#[test]
+fn l13a_engine_error_diagnostics_continue_after_failure() {
+    let b = new_l13a_backend();
+    let uri = Url::parse("file:///l13a_err.typort").unwrap();
+    let src = concat!(
+        "enum MyNat {\n",
+        "    zero\n",
+        "}\n",
+        "def bad : MyNat = \"oops\"\n",
+        "def good : MyNat = MyNat.zero\n",
+        "println good\n",
+    );
+    b.process_file(&uri, src, Some(1));
+    let diags = latest_diags(&b, &uri);
+    assert!(
+        diags.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR) && !d.message.is_empty()),
+        "应发布类型错误: {:?}",
+        diags.iter().map(|d| (&d.message, d.severity)).collect::<Vec<_>>()
+    );
+    assert!(
+        diags.iter().any(|d| d.severity == Some(DiagnosticSeverity::INFORMATION)),
+        "失败后仍应继续处理 println: {:?}",
+        diags.iter().map(|d| (&d.message, d.severity)).collect::<Vec<_>>()
+    );
+    let good_use = src.find("println good").unwrap() + "println ".len();
+    assert!(b.hover_type_at(uri.as_str(), good_use).is_some());
+}
+
+
+#[test]
+fn l13a_engine_full_prelude_supports_hdl_types() {
+    let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);
+    b.load_prelude();
+    let uri = Url::parse("file:///l13a_full.typort").unwrap();
+    let src = "def id8(x: UInt[8]): UInt[8] = x\n";
+    b.process_file(&uri, src, Some(1));
+    let diags = latest_diags(&b, &uri);
+    assert!(
+        !diags.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "unexpected errors: {:?}",
+        diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+    );
+    let u_use = src.find("UInt").unwrap();
+    let entry = b.resolved_hover_entry(uri.as_str(), u_use).expect("prelude type hover");
+    assert!(entry.1.path_id != 0 && entry.1.end_offset > entry.1.start_offset);
+    let def_uri = b.document_id.iter().find(|e| *e.value() == entry.1.path_id).map(|e| e.key().clone());
+    assert!(def_uri.map_or(false, |u| u.starts_with("builtin:///")), "def should point into builtin prelude");
+}
