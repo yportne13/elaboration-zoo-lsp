@@ -616,7 +616,8 @@ fn v2_stuck_match_rendering() {
     // 卡住 match 是头等中性值：λ 头 + 分支体各自 nf 后按 `; ` 串起。
     assert_lines(
         &format!("{NAT}\ndef f(x: Nat): Nat =\nmatch x {{\ncase zero => succ zero\ncase succ(n) => n\n}}\nprintln f\n"),
-        &["x => match x { case zero => succ zero; case succ(n) => n }"],
+        // simpl_decl 保留构造子后，分支体里的构造子应用归一成 SumCase。
+        &["x => match x { case zero => Nat::succ(Nat::zero); case succ(n) => n }"],
     );
 }
 
@@ -655,7 +656,8 @@ fn v2_hole_numbering_and_paren_mask() {
     let out3 = check(&format!("{NAT}{ADD}\nprintln (add _ zero)\n"));
     let l3 = out3.lines().next().unwrap();
     assert!(
-        l3.starts_with("match ?") && l3.contains("case succ(n) => succ (add n Nat::zero)"),
+        l3.starts_with("match ?")
+            && l3.contains("case succ(n) => Nat::succ((add n Nat::zero))"),
         "stuck meta scrutinee: {l3}"
     );
 }

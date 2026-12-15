@@ -340,7 +340,7 @@ pub(super) fn quote_iter<'a>(
                             // 体里的递归调用被重展开——eval 产生的中性
                             // Decl(f, spine) 若用真实表 quote，入口 force
                             // 会再展开一层，递归函数的卡住 match 直接发散。
-                            let declb = simpl_decl(bump, decls);
+                            let declb = simpl_decl(bump, spine, decls);
                             let mut qc: Vec<(PatternDetail, &'a Tm<'a>)> =
                                 Vec::with_capacity(cases.len());
                             for (p, b) in cases.iter() {

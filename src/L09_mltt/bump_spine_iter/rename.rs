@@ -502,7 +502,7 @@ pub(super) fn rename_iter<'a>(
                                 bump, spine, work, vals, icits, defs, ren, metas, decls, mmap,
                                 fuel, occ, dom, cod, *scrutinee,
                             )?;
-                            let declb = simpl_decl(bump, decls);
+                            let declb = simpl_decl(bump, spine, decls);
                             let mut nc: Vec<(PatternDetail, &'a Tm<'a>)> =
                                 Vec::with_capacity(cases.len());
                             for (pat, tm) in cases.iter() {

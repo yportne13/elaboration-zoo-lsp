@@ -3096,6 +3096,9 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             // Decision 1-a: on type error, keep the previous successful symbols.
             let has_error = err_collect.iter().any(|(_, sev)| *sev == DiagnosticSeverity::ERROR);
             if !has_error {
+                // 提交的 decl 值可能引用本文件 local_infer 的 meta 槽；把新增槽
+                // 并入全局 Infer 模板，后续文件的 shallow clone 才能解析它们。
+                infer.absorb_meta_tail(&local_infer);
                 // Publish the elaborated decl map by Arc hand-off: the map is
                 // immutable from here on (all writes go through make_mut
                 // copy-on-write), so a full-table deep clone is unnecessary.

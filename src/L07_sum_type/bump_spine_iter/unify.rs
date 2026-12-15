@@ -963,7 +963,7 @@ pub(super) fn unify_iter<'a>(
                 // fuel 消耗序，序必须一致。结构检查作为屏障任务**交错**在
                 // 序中弹出而非前置——Err 路径上 scrutinee / 前序分支的
                 // meta 副作用与参考版保持一致。
-                let declb = simpl_decl(bump, decls);
+                let declb = simpl_decl(bump, spine, decls);
                 // pending 逐对压栈：沿链走（头 = 最新）即应用序的**逆序**，
                 // LIFO 弹出恢复应用序——与切片版 `.rev()` 同栈序。长度不
                 // 等时 zip 截断，由 MatchPendingLen 屏障拦截（参考版在分支

@@ -14,7 +14,7 @@ use super::parser::syntax::Icit;
 use super::env::Env;
 use super::prim::DeclEntryF;
 use super::spine::Spine;
-use super::syntax::{V, v_clo_of, v_lvl_of, v_pi_of, v_spine_of, v_tag, v_xcell, v_xcell_of, XCell};
+use super::syntax::{V, v_clo_of, v_lvl_of, v_pi_of, v_spine_of, v_tag, v_xcell, v_xcell_of, XCell, Tm};
 
 /// 模式特化的解：层级 → 值 的**持久化单链**（参考版 `Subst` 同构；链头 =
 /// 最新的解）。仅由模式编译器经 [`SubstV::extend`] / 特化合一的
@@ -406,11 +406,162 @@ pub(crate) struct SpecSolve<'a> {
 // （`Sum`）保持原样——构造子值的 `typ` 槽需要真实的 Sum 值。（参考版
 // `simpl_decl` 同款；快版直接克隆表替换 val——与参考版逐条目换值同构，
 // 无需给内核加"中性全局"开关。）
-pub(super) fn simpl_decl(bump: &Bump, decls: &FxHashMap<String, DeclEntryF>) -> FxHashMap<String, DeclEntryF> {
+
+/// 该值是构造子函数（λ(隐式参数, 字段) → SumCase{…})；与参考版
+/// `is_ctor_like` 同口径。存根表必须保留它，否则以构造子为 scrutinee 的
+/// ι-redex 在 simpl_decl 下无法归约（quote 同余）。
+fn is_ctor_like_v(v: V) -> bool {
+    if v_tag(v) != 1 {
+        return false;
+    }
+    let mut tm = v_clo_of(v).body;
+    loop {
+        match tm {
+            Tm::Lam(_, _, body) => tm = body,
+            Tm::SumCase { .. } => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Tm 里是否引用全局名（Decl / 投影头）。参考版 tm_refs_decl 的孪生版。
+fn tm_refs_decl_twin(t: &Tm<'_>, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match t {
+        Tm::Decl(n) => *n == name,
+        Tm::Obj(h, _) => tm_refs_decl_twin(h, name, depth + 1),
+        Tm::App(f, a, _) => {
+            tm_refs_decl_twin(f, name, depth + 1) || tm_refs_decl_twin(a, name, depth + 1)
+        }
+        Tm::AppPruning(h, _) => tm_refs_decl_twin(h, name, depth + 1),
+        Tm::Lam(_, _, b) => tm_refs_decl_twin(b, name, depth + 1),
+        Tm::Pi(_, _, a, b) => {
+            tm_refs_decl_twin(a, name, depth + 1) || tm_refs_decl_twin(b, name, depth + 1)
+        }
+        Tm::Let(_, a, v, b) => {
+            tm_refs_decl_twin(a, name, depth + 1)
+                || tm_refs_decl_twin(v, name, depth + 1)
+                || tm_refs_decl_twin(b, name, depth + 1)
+        }
+        Tm::Sum(_, ps, _) => ps.iter().any(|p| {
+            tm_refs_decl_twin(p.val, name, depth + 1)
+                || tm_refs_decl_twin(p.ty, name, depth + 1)
+        }),
+        Tm::SumCase { typ, datas, .. } => {
+            tm_refs_decl_twin(typ, name, depth + 1)
+                || datas.iter().any(|d| tm_refs_decl_twin(d.val, name, depth + 1))
+        }
+        Tm::Match(s2, cases) => {
+            tm_refs_decl_twin(s2, name, depth + 1)
+                || cases.iter().any(|(_, b)| tm_refs_decl_twin(b, name, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn env_binds_ref(spine: &Spine, env: Env<'_>, name: &str, depth: u32) -> bool {
+    let mut nb = env.binds;
+    while let Some(e) = nb {
+        if self_ref_decl_v(spine, e.val, name, depth + 1) {
+            return true;
+        }
+        nb = e.next;
+    }
+    false
+}
+
+/// 值里是否出现 Decl(本名)（直接自引用）；闭包/Π 的 Tm 体、env binder 链、
+/// Match 分支体、pending、VSub 的解链都扫。参考版 self_ref_decl 的孪生版。
+fn self_ref_decl_v(spine: &Spine, v: V, name: &str, depth: u32) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match v_tag(v) {
+        1 => {
+            let c = v_clo_of(v);
+            env_binds_ref(spine, c.env, name, depth) || tm_refs_decl_twin(c.body, name, 0)
+        }
+        2 => {
+            let h = v_spine_of(v);
+            let head = spine.spine_head(h);
+            if v_tag(head) == 7 && matches!(v_xcell_of(head), XCell::Decl(n) if *n == name) {
+                return true;
+            }
+            if self_ref_decl_v(spine, head, name, depth + 1) {
+                return true;
+            }
+            let mut args = Vec::new();
+            spine.collect_args(h, &mut args);
+            args.iter()
+                .any(|(a, _)| self_ref_decl_v(spine, *a, name, depth + 1))
+        }
+        4 => {
+            let p = v_pi_of(v);
+            self_ref_decl_v(spine, p.dom, name, depth + 1)
+                || env_binds_ref(spine, p.env, name, depth)
+                || tm_refs_decl_twin(p.body, name, 0)
+        }
+        7 => match v_xcell_of(v) {
+            XCell::Decl(n) => *n == name,
+            XCell::Lit(_) | XCell::Prim(_) => false,
+            XCell::Obj { val, .. } => self_ref_decl_v(spine, *val, name, depth + 1),
+            XCell::Sum { params, .. } => params.iter().any(|p| {
+                self_ref_decl_v(spine, p.val, name, depth + 1)
+                    || self_ref_decl_v(spine, p.ty, name, depth + 1)
+            }),
+            XCell::SumCase { typ, datas, .. } => {
+                self_ref_decl_v(spine, *typ, name, depth + 1)
+                    || datas
+                        .iter()
+                        .any(|d| self_ref_decl_v(spine, d.val, name, depth + 1))
+            }
+            XCell::Match {
+                scrutinee,
+                env,
+                cases,
+                pending,
+            } => {
+                self_ref_decl_v(spine, *scrutinee, name, depth + 1)
+                    || env_binds_ref(spine, *env, name, depth)
+                    || cases
+                        .iter()
+                        .any(|(_, b)| tm_refs_decl_twin(b, name, 0))
+                    || pending
+                        .iter()
+                        .any(|(v, _)| self_ref_decl_v(spine, *v, name, depth + 1))
+            }
+            XCell::VSub { val, sub } => {
+                if self_ref_decl_v(spine, *val, name, depth + 1) {
+                    return true;
+                }
+                let mut cur = sub.head.as_ref();
+                while let Some(e) = cur {
+                    if self_ref_decl_v(spine, e.val, name, depth + 1) {
+                        return true;
+                    }
+                    cur = e.next.as_ref();
+                }
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
+pub(super) fn simpl_decl(bump: &Bump, spine: &Spine, decls: &FxHashMap<String, DeclEntryF>) -> FxHashMap<String, DeclEntryF> {
     decls
         .iter()
         .map(|(k, e)| {
-            let val = if v_tag(e.val) == 7 && matches!(v_xcell_of(e.val), XCell::Sum { .. }) {
+            let preserve = v_tag(e.val) == 6
+                || (v_tag(e.val) == 7
+                    && matches!(
+                        v_xcell_of(e.val),
+                        XCell::Sum { .. } | XCell::SumCase { .. } | XCell::Lit(_)
+                    ))
+                || is_ctor_like_v(e.val);
+            let val = if preserve || !self_ref_decl_v(spine, e.val, k, 0) {
                 e.val
             } else {
                 v_xcell(bump.alloc(XCell::Decl(bump.alloc_str(k))))

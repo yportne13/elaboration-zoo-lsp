@@ -404,7 +404,7 @@ pub(super) fn unify_iter<'a>(
                 if c1.len() != c2.len() {
                     return false;
                 }
-                let declb = Rc::new(simpl_decl(bump, decls));
+                let declb = Rc::new(simpl_decl(bump, spine, decls));
                 // 展开序 = 参考版执行序：逐分支 pattern 检查 → 分支体 →
                 // pending 长度检查 → 逐 pending icit 检查 → 对。LIFO 按执行
                 // 序的逆序压：pending（对 → icit，反序）→ pending 长度 →

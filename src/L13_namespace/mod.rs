@@ -3294,6 +3294,17 @@ impl Infer {
         closure.0.iter().find_map(|e| self.val_no_metas(decl, l, e, seen))
             .or_else(|| Tm::no_metas_rc(&closure.1, self, decl, l, seen))
     }
+    /// 把另一个 `Infer` 的 meta 表尾部并入本表（跨文件：文件成功提交后，
+    /// 其 decl 值/闭包可能引用本文件 local_infer 创建的 meta 下标；后续文件的
+    /// shallow clone 以全局 Infer 为模板，必须保留这些槽，否则 force/quote/
+    /// shape 会以越界 meta 索引 panic）。下标只追加不重排。
+    pub(crate) fn absorb_meta_tail(&mut self, other: &Infer) {
+        if other.meta.len() > self.meta.len() {
+            let start = self.meta.len();
+            self.meta.extend_from_slice(&other.meta[start..]);
+        }
+    }
+
     fn force(&self, decl: &Decl, t: &Rc<Val>) -> Rc<Val> {
         prof_count(&FUNC_PROF.force.1);
         match t.as_ref() {

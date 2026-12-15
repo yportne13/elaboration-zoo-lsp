@@ -352,7 +352,9 @@ println (f zero)
 println ((f zero) zero)
 "#,
         &[
-            "n => match n { case zero => succ; case succ(k) => succ }",
+            // 构造子函数由 simpl_decl 保留后，卡住 match 分支体也归一成
+            // η 展开的构造子函数 / SumCase（quote 同余修复后的表征）。
+            "n => match n { case zero => x => Nat::succ(x); case succ(k) => x => Nat::succ(x) }",
             "x => Nat::succ(x)",
             "Nat::succ(Nat::zero)",
         ],
