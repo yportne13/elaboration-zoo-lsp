@@ -224,23 +224,32 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
         Tm::LiteralIntro(span) => out.push_str(&span.data),
         Tm::Prim(name) => out.push_str(name),
         Tm::Sum(span, params, _) => {
+            // 与 L13 reference 同口径：隐式类型实参用 `[..]`，显式索引用
+            // `(..)`；旧实现把所有参数套在一层 `[..]` 里并把隐参再包一层
+            // （`Vec[[Nat]]`），与 L13 的 `Vec[Nat]` / `Vec[Nat](3)` 不一致。
+            let impls: Vec<String> = params
+                .iter()
+                .filter(|(_, _, _, i)| *i == Icit::Impl)
+                .map(|(_, v, _, _)| pretty_tm(ATP, ns.clone(), v))
+                .collect();
+            let expls: Vec<String> = params
+                .iter()
+                .filter(|(_, _, _, i)| *i == Icit::Expl)
+                .map(|(_, v, _, _)| pretty_tm(ATP, ns.clone(), v))
+                .collect();
             out.push_str(&span.data);
-            if !params.is_empty() {
+            if !impls.is_empty() {
                 out.push('[');
-                for (idx, (_, v, _, i)) in params.iter().enumerate() {
-                    if idx > 0 {
-                        out.push_str(", ");
-                    }
-                    match i {
-                        Icit::Expl => go(ATP, ns.clone(), v, out),
-                        Icit::Impl => {
-                            out.push('[');
-                            go(ATP, ns.clone(), v, out);
-                            out.push(']');
-                        }
-                    }
-                }
+                out.push_str(&impls.join(", "));
                 out.push(']');
+            }
+            if !expls.is_empty() {
+                if !impls.is_empty() {
+                    out.push('\u{200b}');
+                }
+                out.push('(');
+                out.push_str(&expls.join(", "));
+                out.push(')');
             }
         }
         Tm::SumCase {
