@@ -769,6 +769,7 @@ impl Infer {
         decl: &Decls,
         cxt: &Cxt,
         start: MetaVar,
+        allow_flex_defaulting: bool,
     ) -> Result<(), UnifyError> {
         let pending: Vec<(usize, VTy)> = self
             .meta
@@ -781,7 +782,7 @@ impl Infer {
             })
             .collect();
         for (idx, ty) in pending {
-            if let Some((_, val)) = self.solve_trait(decl, cxt, ty.clone())? {
+            if let Some((_, val)) = self.solve_trait(decl, cxt, ty.clone(), allow_flex_defaulting)? {
                 self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
             }
         }
@@ -798,28 +799,90 @@ impl Infer {
         decl: &Decls,
         cxt: &Cxt,
         x: VTy,
+        allow_flex_defaulting: bool,
     ) -> Result<Option<(Tm, VTy)>, UnifyError> {
         let x = self.force(decl, x);
         if let Val::Sum(name, params, _) = &x {
             let Some(out_param) = self.trait_out_param.get(name.data.as_str()).cloned() else {
                 return Ok(None);
             };
-            // L12：Val 级求解——直接收集非 out 位的**值**（不转 Typ）；
-            // 任一实参仍未解（Flex）则推迟（fresh_meta 挂的 meta 等后续 unify）。
-            let args: Vec<Val> = params
+            // 收集全部实参（含 out 位）与断言用的非 out 实参；非 out 有 Flex
+            // 先推迟（实例选择不完整）。out 位具体值交给 goal_filter 一阶匹配，
+            // 从而正确区分同 Self 多实例（Add[Nat,UInt] vs Add[UInt,UInt]）。
+            let mut full_args: Vec<Val> = params
+                .iter()
+                .map(|(_, tm, _, _)| self.force_deep(decl, (**tm).clone()))
+                .collect();
+            let mut args: Vec<Val> = full_args
                 .iter()
                 .zip(out_param.iter())
                 .filter(|(_, is_out)| !**is_out)
-                .map(|((_, tm, _, _), _)| self.force_deep(decl, (**tm).clone()))
+                .map(|(v, _)| v.clone())
                 .collect();
             if args.iter().any(|v| matches!(v, Val::Flex(..))) {
+                if !allow_flex_defaulting {
+                    return Ok(None);
+                }
+                // 唯一的具体非 out 实参作证据时，把其余未解非 out 参数
+                // 默认成它（参考版 Def 臂 solve_multi_trait(..., true) 同款：
+                // Add[Self=UInt[8], T=?, O=UInt[8]] 先把 T 钉成 UInt[8]，
+                // 否则 this + that.into 的 T 与 .into 的 out 互相卡死）。
+                let known: Vec<Val> = args
+                    .iter()
+                    .filter(|v| !matches!(v, Val::Flex(..)))
+                    .cloned()
+                    .collect();
+                if known.len() != 1 || args.len() <= 1 {
+                    return Ok(None);
+                }
+                let known = known[0].clone();
+                for v in args.iter() {
+                    if matches!(v, Val::Flex(..))
+                        && self
+                            .unify(decl, cxt.lvl, cxt, v.clone(), known.clone(), None)
+                            .is_err()
+                    {
+                        return Ok(None);
+                    }
+                }
+                full_args = params
+                    .iter()
+                    .map(|(_, tm, _, _)| self.force_deep(decl, (**tm).clone()))
+                    .collect();
+                args = full_args
+                    .iter()
+                    .zip(out_param.iter())
+                    .filter(|(_, is_out)| !**is_out)
+                    .map(|(v, _)| v.clone())
+                    .collect();
+                if args.iter().any(|v| matches!(v, Val::Flex(..))) {
+                    return Ok(None);
+                }
+            }
+            // out 位仍 Flex 且候选不唯一 ⇒ 推迟（与 L13 Phase1 同口径，避免
+            // 在 out 未定时盲选第一个匹配实例）。
+            let has_flex_out = full_args
+                .iter()
+                .zip(out_param.iter())
+                .any(|(v, is_out)| *is_out && matches!(v, Val::Flex(..)));
+            if has_flex_out
+                && self
+                    .trait_solver
+                    .goal_candidate_count(name.data.as_str(), &full_args, &out_param)
+                    > 1
+            {
                 return Ok(None);
             }
             self.trait_solver.clean();
-            if let Some(instance_name) = self.trait_solver.synth(Assertion {
-                name: name.data.to_string(),
-                arguments: args.clone(),
-            }) {
+            let hinted = self.trait_solver.synth_goal(
+                Assertion {
+                    name: name.data.to_string(),
+                    arguments: args.clone(),
+                },
+                full_args.clone(),
+                &out_param,
+            );
+            if let Some(instance_name) = hinted {
                 let ret = self.infer_expr(cxt, Raw::Var(instance_name));
                 let (tm, _) = match self.insert(cxt, ret) {
                     Ok(x) => x,
@@ -829,8 +892,17 @@ impl Infer {
                     }
                 };
                 let val = self.eval(decl, &cxt.env, &tm);
+                let mut val = val;
                 if let Val::SumCase { typ, .. } = &val {
-                    let _ = self.unify(decl, cxt.lvl, cxt, (**typ).clone(), x.clone(), None);
+                    // 实例的隐式参数（width 等）在本轮 unify 中才被目标钉住：
+                    // unify 失败说明选出的实例与目标的 out 位不符，必须报错，
+                    // 不能忽略后返回一个类型不对的字典；成功后**重新求值**
+                    // 实例项，让方法闭包捕获刚解出的宽度等实参（否则闭包
+                    // 环境里留下旧的未解 meta/错误形状，打印时出现游离 Rigid
+                    // level）。对齐 L13 reference solve_trait 的二次求值。
+                    let typ = (**typ).clone();
+                    let _ = self.unify(decl, cxt.lvl, cxt, typ, x.clone(), None);
+                    val = self.eval(decl, &cxt.env, &tm);
                 }
                 Ok(Some((tm, val)))
             } else {
@@ -894,7 +966,7 @@ impl Infer {
                 Err(UnifyError) => {
                     this.solve(decl, gamma, m_prime, sp_prime.clone(), Val::Flex(m, sp))?;
                     // L10：解出 flex 后其类型若已变成 trait Sum，立即补求解
-                    this.solve_multi_trait(decl, cxt, m_prime)
+                    this.solve_multi_trait(decl, cxt, m_prime, false)
                 }
                 Ok((pren, p1)) => this.solve_with_pren(decl, m, pren, p1, Val::Flex(m_prime, sp_prime)),
             }
@@ -1256,7 +1328,7 @@ impl Infer {
                 }
                 self.solve(decl, l, *m, sp.clone(), u.clone())?;
                 // L10：flex 解开后类型可能成为 trait Sum——立刻补求解
-                self.solve_multi_trait(decl, cxt, *m)
+                self.solve_multi_trait(decl, cxt, *m, false)
             }
             (_, Val::Flex(m_prime, sp_prime)) => {
                 let f = self.force(decl, Val::Flex(*m_prime, sp_prime.clone()));
@@ -1264,7 +1336,7 @@ impl Infer {
                     return self.unify(decl, l, cxt, t.clone(), f, spec.as_deref_mut());
                 }
                 self.solve(decl, l, *m_prime, sp_prime.clone(), t.clone())?;
-                self.solve_multi_trait(decl, cxt, *m_prime)
+                self.solve_multi_trait(decl, cxt, *m_prime, false)
             }
             // **窄 δ 臂**：一侧是同名的**中性全局引用** `Decl(n, [])`、另一侧是它的
             // **构造子形**（`Sum`/`SumCase`，头名相同）。中性引用是 quote/rename/meta

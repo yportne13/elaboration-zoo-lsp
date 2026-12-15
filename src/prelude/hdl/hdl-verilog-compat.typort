@@ -431,7 +431,7 @@ def vconnEmit(isIn: Boolean, port: Expr, sig: Expr): Unit =
 ///          clock domain makes `q <= d` a clocked regAssign and the reset edge
 ///          lands in the sensitivity list
 ///   `always @(*) begin ... end` / `always @ * ...`
-///       -> `combBegin()` / `combEnd()` (a reg assigned here is driven
+///       -> `combBegin(unit)` / `combEnd(unit)` (a reg assigned here is driven
 ///          combinationally; HDV002 lint)
 ///   `if (c) ... [else ...]` (begin-forms tried before single-statement forms)
 ///       -> `whenBegin` / `whenOtherwiseBegin` / `whenEnd`
@@ -517,14 +517,14 @@ macro_rules VExpr {
     // combBegin/combEnd mark the context: a reg assigned here is driven
     // combinationally (pickAssign in hdl-core + HDV002 lint).
     (always @ ( * ) begin $( $s: VExpr )* end) => {
-        let _ = combBegin();
+        let _ = combBegin(unit);
         $($s)*
-        let _ = combEnd();
+        let _ = combEnd(unit);
     };
     (always @ * begin $( $s: VExpr )* end) => {
-        let _ = combBegin();
+        let _ = combBegin(unit);
         $($s)*
-        let _ = combEnd();
+        let _ = combEnd(unit);
     };
 
     // ---- if / else (begin-forms before single-statement forms; the else

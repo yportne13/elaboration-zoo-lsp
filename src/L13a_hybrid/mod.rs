@@ -1277,7 +1277,7 @@ impl Infer {
         let a = self.force(decl, a);
         if let Val::Sum(name, ..) = &a {
             if self.trait_out_param.contains_key(name.data.as_str()) {
-                if let Ok(Some((tm, _))) = self.solve_trait(decl, cxt, a.clone()) {
+                if let Ok(Some((tm, _))) = self.solve_trait(decl, cxt, a.clone(), false) {
                     return tm;
                 }
                 let m = self.new_meta(a);
@@ -1565,6 +1565,72 @@ impl Infer {
                     }
                     _ => Val::Obj(Rc::new(v), name, sp),
                 }
+            }
+            // 构造子值不是"已经算完的叶子"：它的字段里可能有待归约的 prim
+            // （HDL class create 的每个 `let _ = change_mutable` 最终都以构造子
+            // 字段的形式躺在这里）。参考版 force 会强制每个 data（"side effects
+            // must run regardless"）；L13a 旧实现直接返回 SumCase，导致类体的
+            // 全局登记/变更在 create 求值期永不执行，get_global 卡住、Verilog
+            // 输出退化成未归约的 case 树。这里按字段顺序强制并写回已归约字段，
+            // 保证副作用只随值的建立执行一次，后续 force 读回稳定形态。
+            Val::SumCase { typ, case_name, datas } => {
+                // Nat 构造子链是 WHNF：参考版有原生 `Val::Nat(k)`，force
+                // 不遍历其内部数字链；本层无 Val::Nat，字面量/算术以
+                // Nat::succ 链表示。若这里像普通记录那样逐字段 force，
+                // 深 Nat 链（10k 层）在 rename_deep 每层 force 一次会变成
+                // O(N²) 且爆栈。Nat 构造子只携带 Nat 自身，无副作用字段，
+                // 直接视作已求值原子（与原生 Nat 同口径）。
+                let is_nat_typ = match typ.as_ref() {
+                    Val::Sum(n, ..) => n.data == "Nat",
+                    Val::Decl(n, _) => n.as_str() == "Nat",
+                    _ => false,
+                };
+                if is_nat_typ {
+                    return Val::SumCase { typ, case_name, datas };
+                }
+                // 构造子值强制字段里的 prim 副作用（参考版 force_inner 的
+                // "side effects must run regardless"）。对**单构造子链**做
+                // 迭代遍历：深值可以有一万层，逐层递归 force 会在默认
+                // 2MB 测试线程栈上溢出（deep_rename_collector 回归钉）。
+                // 强制顺序仍保持：外层 typ → 各 data 从左到右（链上即
+                // 外层 typ、内层 typ …，叶层 typ/datas）。
+                let mut nodes: Vec<(Rc<Val>, VSpan, VSpan, Icit)> = Vec::new();
+                let mut cur = Rc::new(Val::SumCase { typ, case_name, datas });
+                loop {
+                    let Val::SumCase { typ: tp, case_name: cn, datas: ds } = cur.as_ref() else {
+                        break;
+                    };
+                    if ds.len() != 1 {
+                        break;
+                    }
+                    let ftp = Rc::new(self.force(decl, (**tp).clone()));
+                    let (n, v, i) = &ds[0];
+                    nodes.push((ftp, cn.clone(), n.clone(), *i));
+                    cur = Rc::clone(v);
+                }
+                let mut out = match cur.as_ref() {
+                    Val::SumCase { typ: tp, case_name: cn, datas: ds } => {
+                        let ftp = Rc::new(self.force(decl, (**tp).clone()));
+                        let fdatas: Vec<(VSpan, Rc<Val>, Icit)> = ds
+                            .iter()
+                            .map(|(n, v, i)| (n.clone(), Rc::new(self.force(decl, (**v).clone())), *i))
+                            .collect();
+                        Val::SumCase {
+                            typ: ftp,
+                            case_name: cn.clone(),
+                            datas: Rc::new(fdatas),
+                        }
+                    }
+                    _ => self.force(decl, (*cur).clone()),
+                };
+                for (ftp, cn, n, i) in nodes.into_iter().rev() {
+                    out = Val::SumCase {
+                        typ: ftp,
+                        case_name: cn,
+                        datas: Rc::new(vec![(n, Rc::new(out), i)]),
+                    };
+                }
+                out
             }
             t => t,
         }
@@ -1921,6 +1987,9 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             // 因为本层无原生 `Val::Nat`，换基元会改变卡住 match 的形状、破坏既有证明。
             // 组合环检测（hdl-check-graph）：把报告逐条追加进 CheckIssues 通道。
             "check_comb_cycles" => {
+                if args.len() < 2 {
+                    return None;
+                }
                 let get = |i: usize| args.get(i).and_then(|v| lit(v)).unwrap_or_default();
                 let (module, blob) = (get(0), get(1));
                 if module.is_empty() || blob.is_empty() {
@@ -2132,9 +2201,33 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             Val::Lam(_, _, closure) => self.closure_apply(decl, &closure, u),
             Val::Flex(m, sp) => Val::Flex(m, sp.prepend((u, i))),
             Val::Rigid(x, sp) => Val::Rigid(x, sp.prepend((u, i))),
-            Val::Decl(name, sp) => Val::Decl(name, sp.prepend((u, i))),
+            Val::Decl(name, sp) => {
+                let sp = sp.prepend((u, i));
+                // 参考版 v_app 在应用点就执行已满足元数的 prim；L13a 旧实现
+                // 要等 force。副作用 prim（change_mutable / create_global /
+                // 文件 IO）因此会悬在 lazy let 里：HDL class create 的
+                // `let _ = change_mutable(...)` 永不执行，get_global 卡住，
+                // 打印出未归约定义体。这里对齐参考版：每次应用后直接尝试
+                // prim_reduce；参数不足时 prim_reduce 返回 None，仍保持卡住。
+                if decl.get(&name).and_then(|e| e.prim.as_ref()).is_some() {
+                    let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
+                    args.reverse();
+                    if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
+                        return v;
+                    }
+                }
+                Val::Decl(name, sp)
+            }
             Val::Obj(v, name, sp) => Val::Obj(v, name, sp.prepend((u, i))),
-            Val::Prim(name, sp) => Val::Prim(name, sp.prepend((u, i))),
+            Val::Prim(name, sp) => {
+                let sp = sp.prepend((u, i));
+                let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
+                args.reverse();
+                if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
+                    return v;
+                }
+                Val::Prim(name, sp)
+            }
             Val::Match(val, env, cases, mut pending) => {
                 pending.push((u, i));
                 Val::Match(val, env, cases, pending)
@@ -2197,8 +2290,14 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 }
             }
             Tm::App(t, u, i) => {
+                // 求值序：先函数、后实参（与 L13 reference eval App 的
+                // Frame::EvalArg 顺序一致）。旧实现先 eval 实参再 eval 函数，
+                // 嵌套应用 `f a b` 会从右到左触发副作用/prim（端口、wire、
+                // 全局变更的登记顺序与 L13 相反，Verilog 输出虽合法但顺序
+                // 漂移；副作用出现在无用/错误顺序时更难推理）。
+                let f_val = self.eval(decl, env, t);
                 let u_val = self.eval(decl, env, u);
-                self.v_app(decl, self.eval(decl, env, t), u_val, *i)
+                self.v_app(decl, f_val, u_val, *i)
             }
             Tm::Lam(x, i, t) => {
                 // body 已是 Rc：closure 直接共享，不再深拷剩余 λ 链（O(n²)）。

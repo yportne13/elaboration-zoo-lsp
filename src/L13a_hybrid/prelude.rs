@@ -83,6 +83,29 @@ pub fn load_list(
     Ok((cxt, macros))
 }
 
+/// 读取 CheckIssues 全局中上次 cursor 之后的新行（只读，不清空全局；
+/// 与 L13 reference 的 take_fresh_check_issues 同口径：按已排水字节游标推进）。
+fn fresh_issue_lines(infer: &Infer, cursor: &mut usize) -> Vec<String> {
+    let text = {
+        let map = infer.mutable_map.borrow();
+        match map.get("CheckIssues") {
+            Some(super::Val::LiteralIntro(s)) => s.data.clone(),
+            _ => String::new(),
+        }
+    };
+    if text.len() < *cursor {
+        *cursor = 0;
+    }
+    if text.len() == *cursor {
+        return Vec::new();
+    }
+    let fresh: Vec<String> = super::surface::split_issue_lines(&text[*cursor..])
+        .map(|l| l.to_owned())
+        .collect();
+    *cursor = text.len();
+    fresh
+}
+
 /// 用**指定** prelude 子集装载后的上下文跑用户源；返回 println 输出（与 `run` 同口径）。
 ///
 /// 与 [`run_with_core_prelude`] 的差别只有 prelude 文件集：测试用它把「已能装载的范围」
@@ -97,10 +120,24 @@ pub fn run_with_list(
     let src = &super::preprocess(src);
     let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
         .map_err(|(m, _)| Error::new(m))?;
+    let mut issue_cursor = {
+        let map = infer.mutable_map.borrow();
+        match map.get("CheckIssues") {
+            Some(super::Val::LiteralIntro(s)) => s.data.len(),
+            _ => 0,
+        }
+    };
     let mut out = String::new();
     for tm in decls {
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
+        // HDL/typort 自检告警：与 L13 reference run_with_prelude 同点位、
+        // 同 [hdl][warning] 格式追加到返回文本（println 在前还是在后：本 decl
+        // 先产告警再产 println，与 L13 逐条对齐）。
+        for line in fresh_issue_lines(&infer, &mut issue_cursor) {
+            out += &super::surface::format_check_warning(&line);
+            out += "\n";
+        }
         if let super::DeclTm::Println(x) = x {
             out += &super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
             out += "\n";
@@ -266,6 +303,13 @@ pub fn run_with_list_surface(
     let src = &super::preprocess(src);
     let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
         .map_err(|(m, _)| Error::new(m))?;
+    let mut issue_cursor = {
+        let map = infer.mutable_map.borrow();
+        match map.get("CheckIssues") {
+            Some(super::Val::LiteralIntro(s)) => s.data.len(),
+            _ => 0,
+        }
+    };
     let mut out = String::new();
     for (idx, tm) in decls.into_iter().enumerate() {
         let println_span = match &tm {
@@ -274,6 +318,10 @@ pub fn run_with_list_surface(
         };
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
+        for line in fresh_issue_lines(&infer, &mut issue_cursor) {
+            out += &super::surface::format_check_warning(&line);
+            out += "\n";
+        }
         if let super::DeclTm::Println(x) = x {
             let rendered = super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x));
             out += &rendered;
@@ -399,8 +447,41 @@ mod prelude_load_tests {
             0,
         )
         .expect("07-registers 应在全量 prelude 上通过");
-        assert_eq!(out.lines().count(), 1470, "07-registers 输出行数不对");
+        assert_eq!(out.lines().count(), 127, "07-registers 输出行数不对");
         assert!(out.contains("=== 07g: regInitExpr"), "缺少 07g 输出");
+    }
+
+    /// 回归：24-verilog-practice 的 `always @(*)` 组合块必须进入
+    /// CombCtx（阻塞赋值 + `always @(*)` + HDV002），不能被当作时序块。
+    #[test]
+    fn verilog_practice_comb_example() {
+        let out = crate::L13a_hybrid::prelude::run_with_full_prelude(
+            include_str!("../../examples/hdl/24-verilog-practice.typort"),
+            0,
+        )
+        .expect("24-verilog-practice 应在全量 prelude 上通过");
+        assert!(out.contains("always @(*) begin"), "组合块应生成 always @(*): {out}");
+        assert!(out.contains("      y = (a + b);"), "组合块内应为阻塞赋值: {out}");
+        assert!(out.contains("HDV002 [vAlu]"), "组合 reg 应报 HDV002: {out}");
+    }
+
+    /// 回归：27-blackbox 的参数化黑盒必须把 generic 渲染进 stub 头与
+    /// 实例 `#(.K(v))` 后缀（bbCtxTakeGround 显式 Unit 参数后被调用）。
+    #[test]
+    fn blackbox_generics_param_example() {
+        let out = crate::L13a_hybrid::prelude::run_with_full_prelude(
+            include_str!("../../examples/hdl/27-blackbox.typort"),
+            0,
+        )
+        .expect("27-blackbox 应在全量 prelude 上通过");
+        assert!(
+            out.contains("module SyncRam #(parameter WIDTH = 8, parameter DEPTH = 64) ("),
+            "黑盒 stub 头缺参数: {out}"
+        );
+        assert!(
+            out.contains("SyncRam #(.WIDTH(8), .DEPTH(64)) ram"),
+            "黑盒实例缺参数注入: {out}"
+        );
     }
 
     /// 全量 examples 判定矩阵（`#[ignore]`，A 组 = 32 个示例）：
@@ -739,7 +820,7 @@ println(nat_to_bool zero)
         assert_eq!(
             lines,
             vec![
-                "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+                "4",
                 "Boolean::true",
                 "Boolean::false",
             ],
@@ -795,7 +876,7 @@ println(two * two)
         .expect("真实证明文件应在完整 core prelude 上通过");
         assert_eq!(
             out.trim(),
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+            "4",
             "2 * 2 应为 4，实际: {out}"
         );
     }
@@ -803,7 +884,7 @@ println(two * two)
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(
             out.trim(),
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+            "4",
             "2 + 2 应为 4，实际: {out}"
         );
     }

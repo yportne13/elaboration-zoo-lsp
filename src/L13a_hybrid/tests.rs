@@ -568,12 +568,12 @@ println (mul two four)
         out.lines().collect::<Vec<_>>(),
         vec![
             "Bool::false",
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+            "4",
             "Bool::true",
             "Bool::false",
             "Option(false) is",
             "Option::Some(Bool::false)",
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))))))",
+            "8",
         ]
     );
 }
@@ -624,8 +624,8 @@ def length[T, l: Nat](x: (Vec[T] l)): Nat =
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
         vec![
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
-            "Nat::zero",
+            "4",
+            "0",
         ]
     );
 }
@@ -778,7 +778,7 @@ println four
 "#,
     );
     assert!(out.contains("hello world!"));
-    assert!(out.contains("Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))"));
+    assert!(out.contains("4"));
 }
 
 /// 回归：泛型类型的 match —— 字段类型来自构造子类型按头部实参实例化，
@@ -828,8 +828,8 @@ println (sum (cons (succ zero) (cons (succ (succ zero)) nil)))
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
         vec![
-            "Nat::succ(Nat::succ(Nat::zero))",
-            "Nat::succ(Nat::succ(Nat::succ(Nat::zero)))"
+            "2",
+            "3"
         ]
     );
 }
@@ -1215,9 +1215,9 @@ println (second_or_zero nil)
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
         vec![
-            "Nat::succ(Nat::succ(Nat::zero))",
-            "Nat::zero",
-            "Nat::zero",
+            "2",
+            "0",
+            "0",
         ]
     );
 }
@@ -1441,9 +1441,9 @@ println (second_or (cons zero (cons (succ (succ (succ zero))) nil)) (succ zero))
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
         vec![
-            "Nat::succ(Nat::zero)",
-            "Nat::succ(Nat::succ(Nat::succ(Nat::zero)))",
-            "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+            "1",
+            "3",
+            "4",
         ]
     );
 }
@@ -1770,7 +1770,7 @@ def two : Nat = succ (succ zero)
 println two
 "#,
     );
-    assert!(out.contains("Nat::succ"), "{out}");
+    assert!(out.contains("2"), "{out}");
 }
 
 /// 文件 IO：写 / 追加 / 读回 / 存在性 / 删除。
@@ -1983,7 +1983,7 @@ println (f big)
         .unwrap()
         .join()
         .unwrap();
-    assert_eq!(out.lines().next(), Some("Nat::succ(Nat::zero)"));
+    assert_eq!(out.lines().next(), Some("1"));
 }
 
 /// README §7.6 回归钉（2026-09-18）：深值（succ^N 链）上的 occurs 守卫与
@@ -2073,8 +2073,32 @@ fn deep_value_iterative_under_default_stack() {
         }
     }
     assert_eq!(depth, N_OCCURS + 1, "quote 应逐层产出 SumCase");
-    // pretty：超深输入按 MAX_DEPTH 截断（不 panic、不爆栈）
+    // 数字 Nat 链的显示层十进制压缩（与 L13 参考版一致），不遍历成巨串。
     let shown = pretty::pretty_tm(0, List::new(), &quoted);
+    assert_eq!(shown, N_OCCURS.to_string(), "深 Nat 值应显示为十进制");
+    // 非 Nat 深链按 MAX_DEPTH 截断（不 panic、不爆栈）。
+    fn deep_non_nat_tm(n: usize) -> Tm {
+        let typ = || Box::new(Tm::Sum(
+            empty_span(SmolStr::new("Deep")),
+            Vec::new(),
+            vec![empty_span(SmolStr::new("zero")), empty_span(SmolStr::new("succ"))],
+        ));
+        let mut t = Tm::SumCase {
+            typ: typ(),
+            case_name: empty_span(SmolStr::new("zero")),
+            datas: Vec::new(),
+        };
+        for _ in 0..n {
+            t = Tm::SumCase {
+                typ: typ(),
+                case_name: empty_span(SmolStr::new("succ")),
+                datas: vec![(empty_span(SmolStr::new("x")), t, Icit::Expl)],
+            };
+        }
+        t
+    }
+    let deep_tm = std::mem::ManuallyDrop::new(deep_non_nat_tm(1_200));
+    let shown = pretty::pretty_tm(0, List::new(), &deep_tm);
     assert!(shown.contains('…'), "深值显示应定深截断");
 }
 
@@ -2474,10 +2498,10 @@ println u
     // nullary 构造子显示为 `Unit.mk`（无实参括号）
     assert_eq!(
         out,
-        "Nat::succ(Nat::succ(Nat::zero))\n\
-         Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))\n\
-         Point.mk(Nat::succ(Nat::succ(Nat::zero)) Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero)))))\n\
-         Point.mk(Nat::succ(Nat::succ(Nat::zero)) Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero)))))\n\
+        "2\n\
+         4\n\
+         Point.mk(2 4)\n\
+         Point.mk(2 4)\n\
          Unit.mk\n"
     );
 }
@@ -2524,9 +2548,9 @@ println sy
     // （= four）与 add four two（= six）；sy = end_point.y = two。
     assert_eq!(
         out,
-        "Nat::zero\n\
-         Point.mk(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero)))) Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero)))))))\n\
-         Nat::succ(Nat::succ(Nat::zero))\n"
+        "0\n\
+         Point.mk(4 6)\n\
+         2\n"
     );
 }
 
@@ -2575,13 +2599,13 @@ println w
     assert_eq!(lines.first(), Some(&"A"), "{out}");
     assert!(
         out.contains(
-            "Bits.mk(A Nat::succ(Nat::succ(Nat::zero)))"
+            "Bits.mk(A 2)"
         ),
         "{out}"
     );
     assert_eq!(
         lines.last(),
-        Some(&"Nat::succ(Nat::succ(Nat::zero))"),
+        Some(&"2"),
         "{out}"
     );
 }
@@ -2693,12 +2717,8 @@ println d1
 println d2
 "#,
     );
-    assert!(out.contains("Nat::succ(Nat::succ(Nat::zero))"), "{out}");
-    assert_eq!(
-        out.lines().filter(|x| x.contains("succ")).count(),
-        2,
-        "{out}"
-    );
+    assert!(out.contains("2"), "{out}");
+    assert_eq!(out.lines().collect::<Vec<_>>(), vec!["2", "2"], "{out}");
 }
 
 #[test]
@@ -2726,7 +2746,7 @@ println (pick s)
     );
     // 普通 enum case 的打印形态是 `Foo::c1`（§4 去重只作用于 `.mk` 形态）；
     // 修复前此处恒打印全局构造子 `Foo::c2`
-    assert_eq!(out, "Foo::c1(Nat::zero)\n");
+    assert_eq!(out, "Foo::c1(0)\n");
     let e = check_err(
         r#"
 enum Nat {
@@ -2767,7 +2787,7 @@ def p = new P(zero, (succ (succ zero)))
 println p.y
 "#,
     );
-    assert_eq!(out, "Nat::succ(Nat::succ(Nat::zero))\n");
+    assert_eq!(out, "2\n");
 }
 
 #[test]
@@ -2806,7 +2826,7 @@ def len_two(v: Vec[Nat] two): Nat =
 println (len_two (cons zero (cons two nil)))
 "#,
     );
-    assert_eq!(out, "Nat::succ(Nat::succ(Nat::zero))\n");
+    assert_eq!(out, "2\n");
 }
 
 #[test]
@@ -2971,7 +2991,7 @@ println four
     );
     assert_eq!(
         out.trim(),
-        "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))"
+        "4"
     );
 }
 
@@ -3090,7 +3110,7 @@ println(zero.first zero)
     );
     assert_eq!(
         out.trim(),
-        "Nat::zero",
+        "0",
         "默认体应把 first 补成恒等，实际输出: {out}"
     );
 }
@@ -3176,7 +3196,7 @@ impl Sub for Nat {
 println(zero.sub zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "子 trait 方法应可派发，实际: {out}");
+    assert_eq!(out.trim(), "0", "子 trait 方法应可派发，实际: {out}");
 }
 
 /// `trait A: A` 是继承环，必须报错（不得无限递归）。
@@ -3231,7 +3251,7 @@ impl Has for Nat {
 println(zero.id zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "关联类型默认值应参与匹配，实际: {out}");
+    assert_eq!(out.trim(), "0", "关联类型默认值应参与匹配，实际: {out}");
 }
 
 /// 显式覆盖：impl 的 `type Elem = …` 优先于默认值。
@@ -3311,7 +3331,7 @@ impl Nat {
 println(Nat.fresh zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "静态方法应按限定名可调用，实际: {out}");
+    assert_eq!(out.trim(), "0", "静态方法应按限定名可调用，实际: {out}");
 }
 
 /// static 不是实例方法：`zero.fresh` 不应被解析（否则说明它混进了记录）。
@@ -3374,7 +3394,7 @@ def pick(x: Nat): Nat = {
 
 println(pick zero)"#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "块体应折叠成 let 链且取最后一项，实际: {out}");
+    assert_eq!(out.trim(), "0", "块体应折叠成 let 链且取最后一项，实际: {out}");
 }
 
 /// 块体最后一项是 `let` 时，块值 = 被绑定的名字（与既有块语义一致）。
@@ -3392,7 +3412,7 @@ def pick(x: Nat): Nat = {
 
 println(pick zero)"#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "最后一项是 let 时应取绑定名，实际: {out}");
+    assert_eq!(out.trim(), "0", "最后一项是 let 时应取绑定名，实际: {out}");
 }
 
 /// `:=` 脱糖成方法调用：`x := v` ==> `App(Obj(x, ":="), v)`（AST 形状断言）。
@@ -3442,7 +3462,7 @@ class Box {
 println((Box.create).x)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "class 字段投影应生效，实际: {out}");
+    assert_eq!(out.trim(), "0", "class 字段投影应生效，实际: {out}");
 }
 
 /// 方法挂 this：方法体里用 `this.field` 读字段；静态方法走限定名 `T.m`。
@@ -3467,7 +3487,7 @@ println(Box.fresh)
 "#,
     );
     let lines: Vec<&str> = out.trim().lines().collect();
-    assert_eq!(lines, vec!["Nat::zero", "Nat::zero"], "class 方法与静态方法应可用，实际: {out}");
+    assert_eq!(lines, vec!["0", "0"], "class 方法与静态方法应可用，实际: {out}");
 }
 
 /// 无类型标注的字段由 **Phase A** 自动推断（`Raw::Quoted` 回写成字段类型）。
@@ -3488,7 +3508,7 @@ println((Box.create).x)
     );
     assert_eq!(
         out.trim(),
-        "Nat::zero",
+        "0",
         "无标注字段应被推断为 Nat，实际: {out}"
     );
 }
@@ -3521,7 +3541,7 @@ class Box impl Show {
 println((Box.create).show zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "class 派生 trait impl 应可派发，实际: {out}");
+    assert_eq!(out.trim(), "0", "class 派生 trait impl 应可派发，实际: {out}");
 }
 
 /// 反向：trait 声明了方法、class 没实现也没有默认体 ⇒ 必须报错。
@@ -3596,7 +3616,7 @@ struct Point {
 println((new Point(zero)).pick zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "derive 应生成由默认体补齐的 impl，实际: {out}");
+    assert_eq!(out.trim(), "0", "derive 应生成由默认体补齐的 impl，实际: {out}");
 }
 
 /// **不可派生**：trait 有方法没有默认体 ⇒ 明确报错（不许凭空生成）。
@@ -3657,7 +3677,7 @@ println(two + two)
     );
     assert_eq!(
         out.trim(),
-        "Nat::succ(Nat::succ(Nat::succ(Nat::succ(Nat::zero))))",
+        "4",
         "2 + 2 应求值为 4，实际: {out}"
     );
 }
@@ -3679,7 +3699,7 @@ def one: Nat = zero
 println one
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "空属性列表应原样透传，实际: {out}");
+    assert_eq!(out.trim(), "0", "空属性列表应原样透传，实际: {out}");
 }
 
 // 缺口特性 #5c：class 体语句（create 时求值、结果丢弃）
@@ -3705,7 +3725,7 @@ class Box {
 println((Box.create).x)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "类体语句应在 create 时求值，实际: {out}");
+    assert_eq!(out.trim(), "0", "类体语句应在 create 时求值，实际: {out}");
 }
 
 // 运算符重载：`def +(v: A)` 这样的 Op 名方法可以被表达式层分派到
@@ -3728,7 +3748,7 @@ impl Nat {
 println(zero + zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "`+` 方法应被分派，实际: {out}");
+    assert_eq!(out.trim(), "0", "`+` 方法应被分派，实际: {out}");
 }
 
 
@@ -3844,7 +3864,7 @@ def mk_pair: Tuple2[Nat, Nat] = (zero, zero)
 println(mk_pair._1)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "元组字面量应脱糖成 Tuple2.mk，实际: {out}");
+    assert_eq!(out.trim(), "0", "元组字面量应脱糖成 Tuple2.mk，实际: {out}");
 }
 
 /// `let _ : T = v; body`（丢弃结果）：`calc` 的重复体转写正是这个形状，
@@ -3862,7 +3882,7 @@ def f: Nat = let _ : Nat = zero; zero
 println f
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "`let _` 应可解析并丢弃结果，实际: {out}");
+    assert_eq!(out.trim(), "0", "`let _` 应可解析并丢弃结果，实际: {out}");
 }
 
 // L13 表面：后缀调用 / 跨行参数 / 解构 let / 元组模式（2026-12-13）
@@ -3890,7 +3910,7 @@ def b: Box[Nat] = new Box(zero)
 println(b.get(zero))
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "点投影后的后缀调用应可用，实际: {out}");
+    assert_eq!(out.trim(), "0", "点投影后的后缀调用应可用，实际: {out}");
 }
 
 /// 参数表跨行（`def f(a: Nat,\n  b: Nat)`）——`theorem_proving` 的 `add_cong` 形状。
@@ -3908,7 +3928,7 @@ def f(a: Nat,
 println(f zero zero)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "跨行参数表应可解析，实际: {out}");
+    assert_eq!(out.trim(), "0", "跨行参数表应可解析，实际: {out}");
 }
 
 /// 解构 let：`let (a, b) = v;` ⇒ 临时绑定 + `._1/._2` 投影（`adder_proof` 形状）。
@@ -3933,7 +3953,7 @@ def f: Nat =
 println f
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "解构 let 应绑定两个分量，实际: {out}");
+    assert_eq!(out.trim(), "0", "解构 let 应绑定两个分量，实际: {out}");
 }
 
 /// 元组模式 `case (a, b) =>`（`adder_proof` 的 `case (nil, nil)` 形状）。
@@ -3961,7 +3981,7 @@ def t: Tuple2[Nat, Nat] = new Tuple2(zero, succ zero)
 println((swap t)._1)
 "#,
     );
-    assert_eq!(out.trim(), "Nat::succ(Nat::zero)", "元组模式应可解构，实际: {out}");
+    assert_eq!(out.trim(), "1", "元组模式应可解构，实际: {out}");
 }
 
 /// `let ret: T =` + 换行 + 值（`adder_proof` 的 `let ret: Eq(…) =\n  calc {…}; ret` 形状）。
@@ -3981,7 +4001,7 @@ def f: Nat =
 println f
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "`=` 后换行的 let 应可解析，实际: {out}");
+    assert_eq!(out.trim(), "0", "`=` 后换行的 let 应可解析，实际: {out}");
 }
 
 /// 未解 meta 作为接收者也要能走 trait 派发（`cong(x => x + b, e1)` 形状）。
@@ -4006,7 +4026,7 @@ def use_flex: Nat = apply_fn(x => x + zero, zero)
 println use_flex
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "Flex 接收者的 trait 派发应可用，实际: {out}");
+    assert_eq!(out.trim(), "0", "Flex 接收者的 trait 派发应可用，实际: {out}");
 }
 /// 调用实参表**跨行**：`pick(p._1,` + 换行 + `p._2)`。
 /// 逗号分隔不容许 EndLine 时会退化成元组字面量，`Eq` 类调用只拿一个实参
@@ -4034,7 +4054,7 @@ def g(p: Tuple2[Nat, Nat]): Nat =
 println g (new Tuple2(zero, succ zero))
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "跨行实参表应可解析，实际: {out}");
+    assert_eq!(out.trim(), "0", "跨行实参表应可解析，实际: {out}");
 }
 
 /// 臂体前的**注释行**（preprocess 后是两个 EndLine）：`case true =>` + 注释 + `let`。
@@ -4057,7 +4077,7 @@ def f(x: Nat): Nat = match x {
 println(f (succ zero))
 "#,
     );
-    assert_eq!(out.trim(), "Nat::succ(Nat::zero)", "臂体前注释行不应打断解析，实际: {out}");
+    assert_eq!(out.trim(), "1", "臂体前注释行不应打断解析，实际: {out}");
 }
 
 /// 零元调用 `f()`。
@@ -4074,5 +4094,5 @@ def n(): Nat = zero
 println(n())
 "#,
     );
-    assert_eq!(out.trim(), "Nat::zero", "零元调用应可用，实际: {out}");
+    assert_eq!(out.trim(), "0", "零元调用应可用，实际: {out}");
 }

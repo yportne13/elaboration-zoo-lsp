@@ -97,6 +97,10 @@ pub struct Synth {
     assertion_table: Vec<(Assertion, TableEntry)>,
     /// 期望类型定向派的过滤提示：`(out 掩码, 期望类型)`，只作用于根目标。
     out_hint: Option<(Vec<bool>, Val)>,
+    /// 根目标的**全实参**（含 out 位）过滤：`(full_args, out_mask)`。
+    /// out 位仍 Flex 时跳过该位比较；其余位与 out 位具体值按一阶匹配过滤实例。
+    /// 这是 solve_trait 使用的完整候选过滤（对齐 L13 Phase1）。
+    goal_filter: Option<(Vec<Val>, Vec<bool>)>,
     /// The "final" answer for the algorithm.
     root_answer: Option<Span<SmolStr>>,
 }
@@ -246,6 +250,39 @@ impl Synth {
         let r = self.synth(assertion);
         self.out_hint = None;
         r
+    }
+    /// 根目标全实参（含 out 位）过滤的求解入口：实例过滤与 L13 reference
+    /// solve_trait Phase1 同口径——out 位 Flex 跳过，其余位（含具体 out）逐一
+    /// val_match；这样 `Into[UInt[8]] for MuxExpr[UInt[8]]` 不会被恒等毯式
+    /// 实例（O=Self）误选，`Add[Nat, UInt]` 也能按 T 实参区分。
+    pub fn synth_goal(&mut self, assertion: Assertion, full_args: Vec<Val>, out_mask: &[bool]) -> Option<Span<SmolStr>> {
+        self.goal_filter = Some((full_args, out_mask.to_vec()));
+        let r = self.synth(assertion);
+        self.goal_filter = None;
+        r
+    }
+    /// 与 synth_goal 同一过滤口径的候选计数（调用方用它判断 out 位仍
+    /// Flex 且有多个候选时应继续等待约束）。
+    pub fn goal_candidate_count(&self, trait_name: &str, full_args: &[Val], out_mask: &[bool]) -> usize {
+        self.class_instances
+            .get(trait_name)
+            .map(|insts| insts.iter().filter(|i| Self::goal_instance_matches(i, full_args, out_mask)).count())
+            .unwrap_or(0)
+    }
+    fn goal_instance_matches(inst: &Instance, full_args: &[Val], out_mask: &[bool]) -> bool {
+        if inst.full_arguments.len() != full_args.len() {
+            return false;
+        }
+        let mut subst = FxHashMap::default();
+        for (i, (g, pat)) in full_args.iter().zip(inst.full_arguments.iter()).enumerate() {
+            if out_mask.get(i).copied().unwrap_or(false) && matches!(g, Val::Flex(..)) {
+                continue;
+            }
+            if !Self::val_match(g, pat, &mut subst) {
+                return false;
+            }
+        }
+        true
     }
     pub fn clean(&mut self) {
         self.generator_stack.clear();
@@ -515,9 +552,11 @@ impl Synth {
         ));
         // Find instances to try for this subgoal.
         let mut instances = self.class_instances.get(&subgoal.name).unwrap().clone();
-        // 根目标的期望定向过滤（2026-12-09）：只保留 out 位代入后与期望匹配的实例。
+        // 根目标的实参过滤（全参数候选过滤优先于旧的 out-hint 过滤）。
         if self.generator_stack.is_empty() {
-            if let Some((mask, expected)) = self.out_hint.clone() {
+            if let Some((full, mask)) = self.goal_filter.clone() {
+                instances.retain(|i| Self::goal_instance_matches(i, &full, &mask));
+            } else if let Some((mask, expected)) = self.out_hint.clone() {
                 if let Some(recv) = subgoal.arguments.first().cloned() {
                     let kept: Vec<Instance> = instances
                         .iter()

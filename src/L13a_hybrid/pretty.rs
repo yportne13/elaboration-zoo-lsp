@@ -75,6 +75,42 @@ fn go_app_pruning(prec: i32, ns: List<SmolStr>, t: &Tm) -> String {
     pretty_tm(prec, ns, t)
 }
 
+/// Ground Nat 构造子链（`Nat::succ(...Nat::zero)`）压缩成十进制，与 L13
+/// 参考版的 display quote_dec / pretty_nat 对齐：L13a 没有原生 Val::Nat，
+/// 数字字面量与算术都会留下 succ 链；显示层（println / hover / type hover）
+/// 统一在这里认回数字，不改变核心 Tm/Val 与判定。
+fn nat_chain_len(tm: &Tm) -> Option<u64> {
+    let mut cur = tm;
+    let mut n: u64 = 0;
+    loop {
+        let Tm::SumCase {
+            typ,
+            case_name,
+            datas,
+        } = cur
+        else {
+            return None;
+        };
+        if sum_head_name(typ) != "Nat" {
+            return None;
+        }
+        let ctor = case_name
+            .data
+            .rsplit('.')
+            .next()
+            .unwrap_or(case_name.data.as_str());
+        if ctor == "zero" && datas.is_empty() {
+            return Some(n);
+        }
+        if ctor == "succ" && datas.len() == 1 {
+            n = n.checked_add(1)?;
+            cur = &datas[0].1;
+        } else {
+            return None;
+        }
+    }
+}
+
 /// `pretty_tm` 的增量核心：逐节点写入单个输出缓冲，任何字节只写一次。
 /// 旧实现逐节点 `format!` 从子串拼新串——深度 d 处的字符串上下文 O(d)，
 /// 嵌套链全链 O(n²) 字节复制（perf-debt 剩余机会 9，同 L11/L12 P3 模板）。
@@ -212,6 +248,11 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
             case_name,
             datas,
         } => {
+            // 数字 Nat：显示层压成十进制（参考版 `Val::Nat` + quote_dec 同口径）。
+            if let Some(n) = nat_chain_len(tm) {
+                out.push_str(&n.to_string());
+                return;
+            }
             // L08：struct 脱糖产生的构造子名自带 `{类型名}.mk` 前缀——已含
             // 头名时不再叠 `::`，显示与源码写法 `Point.mk(...)` 对齐。
             let head = sum_head_name(typ);

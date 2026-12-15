@@ -283,6 +283,13 @@ impl Infer {
                     // 链上是 O(n²)（每层都重建整条 Locals 的 Pi/Let 类型）；
                     // 深 let 探针 n=1000 从 ~168ms 降到 ~2.4ms。
                     let (t_checked, ty) = self.infer_expr(cxt, *t)?;
+                    // 无注解 let 同样要补**尾部隐式参数**：let _ = y := a 的方法
+                    // 签名是 := [T] (that: T) [_into_T: Into[T][Self]] —— where
+                    // 约束脱糖成显式参数之后的隐式 Π；直接 infer_expr 会停在
+                    // Π _into_T → Unit，既丢掉字典实参、方法体也永不执行（HDL 的
+                    // := 驱动语句全部无效）。insert 在最终类型上继续填隐式尾参；
+                    // 显式注解 let 走 check 时本来就会做。
+                    let (t_checked, ty) = self.insert(cxt, Ok((t_checked, ty)))?;
                     // 无注解 let 的推断类型**不物化为 Tm**（L07/L08 同款，2026-11-23）：
                     // 该 Tm 只被 `close_ty` 拼进 meta 类型的 `Tm::Let`，`eval(Tm::Let)` 不读它，
                     // `prune_ty`/`lams` 只在值层 Π 上工作，显示层用名字表的值——是死代码。
@@ -568,7 +575,6 @@ impl Infer {
             } => {
                 let mut fields: Vec<(Span<SmolStr>, Raw)> = Vec::new();
                 let mut methods: Vec<(Decl, bool)> = Vec::new();
-                let mut stmts: Vec<Raw> = Vec::new();
                 // **Module 类的隐式 `bn: BindingName`**（L13 Phase A 同款）：
                 // `module` 宏展开的类体里成片引用 `bn.name`（`subSignal`/`mkInstanceIfParent`），
                 // 而 `bn` 不是类参数、也不是字段——它是 `create` 的隐式参数，
@@ -592,7 +598,7 @@ impl Infer {
                     match it {
                         // 类体语句只能含**类参数/全局**的自由变量，不含 `this`：
                         // 它在 `create` 里求值、结果丢弃（见下面的 create 体折叠）。
-                        ClassItem::Stmt(e) => stmts.push(e.clone()),
+                        ClassItem::Stmt(_) => {}
                         ClassItem::Field(n, ty, v) => {
                             // **`_` binder 的「字段」其实是语句**：`let _ = y := a + x`
                             // 在 HDL 的 module 展开里成片出现（记录不起作用，只求值丢弃）。
@@ -601,7 +607,8 @@ impl Infer {
                             // ⇒ `name not in scope: y`。归成语句后它在 `create` 体里求值——
                             // 那时字段的 let 链已经在外层，可见性正确。
                             if n.data == "_" {
-                                stmts.push(v.clone());
+                                // 语句（无名绑定）：不进入 struct 字段，值按声明序
+                                // 在 create 体中求值；不要在 create 构造前重排。
                                 continue;
                             }
                             match ty {
@@ -711,19 +718,43 @@ impl Infer {
                         Either::Icit(Icit::Expl),
                     )
                 });
-                // 语句在 `Name.mk` **之前**求值：用 `_` 绑无名槽丢弃结果
-                // （与语句块里非最后语句同一编码）。
-                let body = stmts.iter().rev().fold(mk_app, |acc, e| {
+                // 类体的字段与语句必须**保持源码声明顺序**求值：HDL module 展开里
+                // 先是 `change_mutable_default("ModuleTree", …)` 等 __语句__，后面的
+                // `_prev` / `_res` 字段才读取/更新全局。旧实现把全部语句搬到字段之后，
+                // create 求值 `_res` 时 "ModuleTree" 尚未创建，`get_global` 卡住，随后
+                // `moduleTreeVL` 打印出一整棵未归约的 define 体（Verilog 输出损坏）。
+                let mut ordered: Vec<(Span<SmolStr>, Raw, Raw)> = Vec::new();
+                for it in items.iter() {
+                    match it {
+                        ClassItem::Field(n, ty, v) => {
+                            let name = if n.data == "_" {
+                                empty_span(SmolStr::new("_"))
+                            } else {
+                                n.clone()
+                            };
+                            ordered.push((
+                                name,
+                                ty.clone().unwrap_or(Raw::Hole),
+                                v.clone(),
+                            ));
+                        }
+                        ClassItem::Stmt(e) => {
+                            ordered.push((
+                                empty_span(SmolStr::new("_")),
+                                Raw::Hole,
+                                e.clone(),
+                            ));
+                        }
+                        ClassItem::Method(..) => {}
+                    }
+                }
+                let body = ordered.iter().rev().fold(mk_app, |acc, (n, ty, v)| {
                     Raw::Let(
-                        empty_span(SmolStr::new("_")),
-                        Box::new(Raw::Hole),
-                        Box::new(e.clone()),
+                        n.clone(),
+                        Box::new(ty.clone()),
+                        Box::new(v.clone()),
                         Box::new(acc),
                     )
-                });
-                // 字段绑定：包在最内层（mk 之前、语句之后）
-                let body = field_vals.iter().rev().fold(body, |acc, (n, ty, v)| {
-                    Raw::Let(n.clone(), Box::new(ty.clone()), Box::new(v.clone()), Box::new(acc))
                 });
                 let self_ty = params
                     .iter()
@@ -830,7 +861,7 @@ impl Infer {
                 );
                 let t_tm = self.check(&cxt, bod, vtyp.clone())?;
                 // L10：def 体检查完后统一求解本 def 期间挂起的 trait 期望 meta。
-                self.solve_multi_trait(cxt.decl(), &cxt, MetaVar(0)).map_err(|_| {
+                self.solve_multi_trait(cxt.decl(), &cxt, MetaVar(0), true).map_err(|_| {
                     Error::new(
                         self.take_trait_error()
                             .unwrap_or_else(|| "trait solve failed".to_owned()),
@@ -1382,9 +1413,46 @@ impl Infer {
                     .get(trait_name.data.as_str())
                     .cloned()
                     .ok_or_else(|| Error::new(format!("trait `{}` not declared", trait_name.data)))?;
+                // 关联类型（特性 #12）：按 trait 声明序取值——impl 的 `type X = T`
+                // 优先，缺省用 trait 的默认类型，两者都没有则报错。
+                // 这些值是 trait 的 out 参数：不进求解断言（out 位被滤掉），
+                // 但要按位置喂给 Trait.mk 的隐式参数，也必须进入
+                // `full_arguments` 与目标全实参一一对齐（否则 goal_filter
+                // 因长度不符把该实例整体过滤掉，关联类型派发报同形不能合一）。
+                let assoc_decls = self
+                    .trait_assoc
+                    .get(trait_name.data.as_str())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut assoc_values: Vec<Raw> = Vec::with_capacity(assoc_decls.len());
+                for (assoc_name, default) in assoc_decls.iter() {
+                    let provided = assoc
+                        .iter()
+                        .find(|(n, _)| n.data == *assoc_name)
+                        .and_then(|(_, v)| v.clone());
+                    match (provided, default.clone()) {
+                        (Some(v), _) => assoc_values.push(v),
+                        (None, Some(d)) => assoc_values.push(d),
+                        (None, None) => {
+                            return Err(Error::new(format!(
+                                "关联类型 `{}` 既没有默认值、impl 也没给出（trait `{}`）",
+                                assoc_name, trait_name.data
+                            )))
+                        }
+                    }
+                }
                 // 期望类型定向派发需要**未过滤**的实参（含 out 位的声明值），
-                // 先留一份再过滤（2026-12-09，旧 L13a 修法回移植）。
-                let full_args = trait_param.clone();
+                // 先留一份再过滤（2026-12-09，旧 L13a 修法回移植）；关联类型
+                // out 值按声明序追加到尾部（traits 的 params 也是这个顺序）。
+                let mut full_args = trait_param.clone();
+                for a in assoc_values.iter() {
+                    let (a_tm, _) = self.check_universe(&cxt, a.clone())?;
+                    let a_eval = self.force(
+                        cxt.decl(),
+                        self.eval(cxt.decl(), &cxt.env, &a_tm),
+                    );
+                    full_args.push(a_eval);
+                }
                 let trait_param = trait_param
                     .into_iter()
                     .zip(out_param.iter())
@@ -1408,32 +1476,6 @@ impl Infer {
                 };
                 self.trait_solver
                     .impl_trait_for(trait_name.data.to_string(), inst);
-                // 关联类型（特性 #12）：按 trait 声明序取值——impl 的 `type X = T`
-                // 优先，缺省用 trait 的默认类型，两者都没有则报错。
-                // 这些值是 trait 的 out 参数：不进求解断言（out 位被滤掉），
-                // 但要按位置喂给 Trait.mk 的隐式参数。
-                let assoc_decls = self
-                    .trait_assoc
-                    .get(trait_name.data.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-                let mut assoc_values: Vec<Raw> = Vec::with_capacity(assoc_decls.len());
-                for (assoc_name, default) in assoc_decls.iter() {
-                    let provided = assoc
-                        .iter()
-                        .find(|(n, _)| n.data == *assoc_name)
-                        .and_then(|(_, v)| v.clone());
-                    match (provided, default.clone()) {
-                        (Some(v), _) => assoc_values.push(v),
-                        (None, Some(d)) => assoc_values.push(d),
-                        (None, None) => {
-                            return Err(Error::new(format!(
-                                "关联类型 `{}` 既没有默认值、impl 也没给出（trait `{}`）",
-                                assoc_name, trait_name.data
-                            )))
-                        }
-                    }
-                }
                 // 合成实例值：Trait.mk self traitParams... assocValues... method-lambdas...
                 let mut ret = std::iter::once(name.clone())
                     .chain(trait_params.iter().cloned())

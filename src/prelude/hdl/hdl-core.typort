@@ -1111,20 +1111,23 @@ struct CombCtx {
 /// Current `always @(*)` nesting depth, read after an ensure-exists so a missing global
 /// reads as zero instead of panicking (`get_global` panics on a missing key). `pickAssign`
 /// treats a nonzero depth as "drive the reg combinationally".
-def combDepth(): Nat =
+/// (The explicit `Unit` parameter is deliberate: the L13a engine caches parameterless
+/// defs as eager values, so a mutating helper must be a real function and called as
+/// `combDepth(unit)` / `combBegin(unit)` / `combEnd(unit)`.)
+def combDepth(_u: Unit): Nat =
     let _ = change_mutable_default("CombCtx", x => x, CombCtx.mk(zero));
     (get_global("CombCtx")).depth
 
 /// Increments the `always @(*)` depth. The Verilog-compat macro calls it around the body of
 /// `always @(*)` / `always @*`; while the depth is nonzero a reg `:=` becomes a plain assign
 /// plus an HDV002 check issue.
-def combBegin(): Unit =
+def combBegin(_u: Unit): Unit =
     let _ = change_mutable("CombCtx", x => CombCtx.mk(succ(x.depth)));
     unit
 
 /// Decrements the `always @(*)` depth, saturating at zero (`zero` stays `zero`), so an
 /// unbalanced extra call cannot underflow the Nat. Closes the region opened by `combBegin`.
-def combEnd(): Unit =
+def combEnd(_u: Unit): Unit =
     let _ = change_mutable("CombCtx", x => match x.depth {
         case zero => CombCtx.mk(zero)
         case succ(n) => CombCtx.mk(n)
@@ -1136,7 +1139,7 @@ def combEnd(): Unit =
 /// where the reg is driven combinationally and an HDV002 check issue is
 /// reported. Non-reg LHS is always a plain assign.
 def pickAssign(lhs: Expr, rhs: Expr): Expr = match isRegExpr(lhs) {
-    case true => match combDepth() {
+    case true => match combDepth(unit) {
         case zero => regAssign(lhs, rhs)
         case succ(_) =>
             // Pure read with fallback: declaration-time check evaluates this

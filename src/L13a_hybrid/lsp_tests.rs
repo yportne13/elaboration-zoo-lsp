@@ -134,7 +134,7 @@ fn pattern_constructor_and_binder_hover() {
         let m_use = at(src, "=> m", 0) + "=> ".len();
 
         let (zt, zd) = hover_at(&s, src, zero_pat);
-        assert!(zt.contains("Nat"), "模式构造子 hover: {zt}");
+        assert_eq!(zt, "0", "模式构造子 hover: {zt}");
         assert_eq!(zd, "zero", "def_span 应指向 enum 声明的 case");
         assert_eq!(
             (s.hover_entry_at(0, zero_pat).unwrap().1.start_offset as usize),
@@ -169,7 +169,7 @@ fn qualified_constructor_hover_and_completion() {
         let decl_zero = at(src, "zero", 0);
         let use_zero = at(src, "Nat.zero", 0);
         let e = s.hover_entry_at(0, use_zero).expect("限定构造子应有 hover");
-        assert!(e.2.contains("Nat"), "限定构造子 hover: {:?}", e.2);
+        assert_eq!(e.2, "0", "限定构造子 hover 应显示十进制: {:?}", e.2);
         assert_eq!(e.1.start_offset as usize, decl_zero);
         let (_, s2) = run_surface(src);
         assert!(
