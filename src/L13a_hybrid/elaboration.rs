@@ -581,17 +581,21 @@ impl Infer {
                 // 类体求值时必须先在作用域里（否则 `name not in scope: bn`）。
                 let has_module = traits.iter().any(|(t, _)| t.data == "Module");
                 let mut a_cxt = cxt.clone();
+                let mut class_param_vals: Vec<Val> = Vec::new();
                 for (pname, pty, _) in params.iter() {
                     let (a_checked, _) = self.check_universe(&a_cxt, pty.clone())?;
                     let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
                     let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
+                    class_param_vals.push(Val::Rigid(a_cxt.lvl, List::new()));
                     a_cxt = a_cxt.bind(pname.clone(), Rc::new(q), a_eval);
                 }
+                let mut bn_val: Option<Val> = None;
                 if has_module {
                     let bn_ty = Raw::Var(empty_span(SmolStr::new("BindingName")));
                     let (a_checked, _) = self.check_universe(&a_cxt, bn_ty)?;
                     let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
                     let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
+                    bn_val = Some(Val::Rigid(a_cxt.lvl, List::new()));
                     a_cxt = a_cxt.bind(empty_span(SmolStr::new("bn")), Rc::new(q), a_eval);
                 }
                 for it in items.iter() {
@@ -785,6 +789,31 @@ impl Infer {
                 )
                     .map_err(|e| Error::new(format!("{}.create: {}", name.data, e.0)))?;
                 cxt = nc;
+                // **Module class 的声明期自检 pass**（对齐 L13 reference 的
+                // class Phase A）：L13 在 class 声明时会对字段/语句求值一遍
+                // 并丢弃结果（throwaway tree），因此 HDL 的 checkModuleTreeAll
+                // 告警在模块**声明处**就进入 CheckIssues；L13a 以前只在后续
+                // println 的 nf/create 首次求值，告警顺延到使用了该模块的
+                // println 之后。这里用声明期的 fresh rigid class 参数 + bn 跑
+                // 一遍已合成的 create 体（结果丢弃）补上同一检查时机，不缓存、
+                // 不改变运行时 create 的求值。只对 Module class 做：非 module
+                // class 的 create 体副作用语义在 L13a 测试中仍按 create 期求值
+                // （class/derive 面），不能在此提前重放。
+                if has_module {
+                    let create_key = format!("{}.create", name.data);
+                    if let Some(e) = cxt.decl().get(create_key.as_str()).cloned() {
+                        let mut v = e.val.clone();
+                        for ((_, _, icit), pv) in
+                            params.iter().zip(class_param_vals.into_iter())
+                        {
+                            v = self.v_app(cxt.decl(), v, pv, *icit);
+                        }
+                        if let Some(bv) = bn_val {
+                            v = self.v_app(cxt.decl(), v, bv, Icit::Impl);
+                        }
+                        let _ = self.force(cxt.decl(), v);
+                    }
+                }
                 // 3) 头部每个 `impl Trait` 生成一个 **class 派生** 的 trait impl。
                 //    from_class=true 让 impl 臂先丢弃 trait 未声明的方法（它们归
                 //    inherent impl），再按 trait 声明序补齐——否则记录按位置绑错字段。

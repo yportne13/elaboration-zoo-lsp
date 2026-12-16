@@ -509,8 +509,9 @@ mod prelude_load_tests {
         )
         .expect("08-control-flow 应在全量 prelude 上通过");
         let w = out.find("HDL042 [forUnroll]").expect("缺少 forUnroll HDL042 告警");
+        let title = out.find("=== 08d: forUnroll").expect("缺少 forUnroll 标题");
         let m = out.find("module forUnroll (").expect("缺少 forUnroll 模块输出");
-        assert!(w < m, "HDL042 告警应在模块输出前: {out}");
+        assert!(w < title && title < m, "HDL042 告警应在 08d 标题/模块输出前: {out}");
         assert!(out.contains("HDL042 [forNested]"), "缺少 forNested HDL042 告警");
     }
 
