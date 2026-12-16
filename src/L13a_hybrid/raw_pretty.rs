@@ -72,9 +72,14 @@ fn raw_nat_chain_len(t: &Raw) -> Option<u64> {
 }
 
 fn go(prec: u8, t: &Raw, out: &mut String) {
-    if let Some(n) = raw_nat_chain_len(t) {
-        out.push_str(&n.to_string());
-        return;
+    if matches!(
+        t,
+        Raw::Var(_) | Raw::Obj(..) | Raw::App(..) | Raw::SumCase { .. }
+    ) {
+        if let Some(n) = raw_nat_chain_len(t) {
+            out.push_str(&n.to_string());
+            return;
+        }
     }
     match t {
         // 预检查项没有语法形态（Phase B 生成的 enum 字段类型才会出现）

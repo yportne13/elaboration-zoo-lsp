@@ -165,9 +165,15 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
     }
     DEPTH.with(|d| d.set(depth + 1));
     let _guard = DepthGuard;
-    if let Some(n) = nat_chain_len(tm, &ns) {
-        out.push_str(&n.to_string());
-        return;
+    // 只有 SumCase / 构造子应用链才可能是 Nat 字面量；其余节点跳过扫描。
+    if matches!(
+        tm,
+        Tm::SumCase { .. } | Tm::App(..) | Tm::Decl(_) | Tm::Obj(..)
+    ) {
+        if let Some(n) = nat_chain_len(tm, &ns) {
+            out.push_str(&n.to_string());
+            return;
+        }
     }
     match tm {
         Tm::Var(ix) => out.push_str(&go_ix(ns, ix.0)),

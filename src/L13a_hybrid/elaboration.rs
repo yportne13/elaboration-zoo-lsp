@@ -238,7 +238,11 @@ impl Infer {
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
         // 统一位置兜底：类型错误先由最内层 check/infer_expr 记下源码 span；
         // 生成/脱糖节点可能没有源码区间，此时沿用外层（例如赋值语句）的 span。
-        let sp = surface::raw_span_pref(&t, self.source_path_id);
+        let sp = if self.source_path_id.is_some() {
+            surface::raw_span_pref(&t, self.source_path_id)
+        } else {
+            empty_span(())
+        };
         let has = sp.end_offset > sp.start_offset;
         let saved = self.current_span;
         if has {
@@ -296,7 +300,11 @@ impl Infer {
                     // 闭合 meta。fresh_meta 的 close_ty 在 n 层嵌套 let 的 hole
                     // 链上是 O(n²)（每层都重建整条 Locals 的 Pi/Let 类型）；
                     // 深 let 探针 n=1000 从 ~168ms 降到 ~2.4ms。
-                    let rhs_span = surface::raw_span_pref(&t, self.source_path_id);
+                    let rhs_span = if self.source_path_id.is_some() {
+                        surface::raw_span_pref(&t, self.source_path_id)
+                    } else {
+                        empty_span(())
+                    };
                     let (t_checked, ty) = self.infer_expr(cxt, *t)?;
                     // 无注解 let 同样要补**尾部隐式参数**：let _ = y := a 的方法
                     // 签名是 := [T] (that: T) [_into_T: Into[T][Self]] —— where
@@ -2396,7 +2404,11 @@ impl Infer {
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         // 同 check：记录当前源码 span，供 fresh_meta 记下 trait 约束位置，
         // 并在错误没有更具体 span 时回填（LSP 诊断才不会丢到文件头）。
-        let sp = surface::raw_span_pref(&t, self.source_path_id);
+        let sp = if self.source_path_id.is_some() {
+            surface::raw_span_pref(&t, self.source_path_id)
+        } else {
+            empty_span(())
+        };
         let has = sp.end_offset > sp.start_offset;
         let saved = self.current_span;
         if has {

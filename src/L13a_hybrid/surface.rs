@@ -135,18 +135,20 @@ pub(crate) fn raw_span_pref(t: &Raw, prefer: Option<u32>) -> Span<()> {
                 go(a, prefer, acc);
                 go(b, prefer, acc);
             }
-            Raw::Let(x, a, t2, u) => {
+            Raw::Let(x, a, t2, _u) => {
+                // 不递归 body：`current_span` 只需覆盖本 let 的 binder/注解/RHS；
+                // 嵌套 let 链若每层都扫描后缀 body 会退化成 O(n²)。body 里的
+                // 表达式在各自的 check/infer_expr 调用里单独取 span。
                 add(acc, x.to_span(), prefer);
                 go(a, prefer, acc);
                 go(t2, prefer, acc);
-                go(u, prefer, acc);
             }
             Raw::U(_) | Raw::Hole | Raw::Quoted(_) => {}
             Raw::Match(scr, arms) => {
+                // 同理只取 scrutinee 与各臂模式（臂体由各自的 check 取 span）。
                 go(scr, prefer, acc);
-                for (p, body) in arms {
+                for (p, _body) in arms {
                     go_pat(p, prefer, acc);
-                    go(body, prefer, acc);
                 }
             }
             Raw::Sum(n, params, cases, _) => {

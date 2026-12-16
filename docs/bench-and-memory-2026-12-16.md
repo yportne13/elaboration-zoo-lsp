@@ -87,3 +87,21 @@ cargo build --release --features l13a --bin l13a
 ```
 
 原始测量数据保存在本地 `target/bench_metrics.csv`；报告表格均由该 CSV 聚合。
+
+## 7. 后续微优化（同日）
+
+在 Nat 显示与诊断定位修复后做了一轮低风险优化：
+
+- `surface::raw_span_pref` 不再递归扫描 `Raw::Let` 的 body 与 `Raw::Match`
+  的臂体（只取当前节点的 binder/注解/RHS、scrutinee/模式）；嵌套 let/match
+  节点的 span 计算从最坏 O(n²) 降为逐层局部扫描，body 内表达式仍各自取 span。
+- prelude 装载阶段（没有用户源 `source_path_id`）跳过 span 扫描；只有真实
+  用户源码检查时记录 meta 位置。
+- Nat 链检测只在可能为 Nat 的节点形态（`SumCase`/`App`/`Decl`/`Obj`，
+  raw 侧为 `Var`/`Obj`/`App`/`SumCase`）上尝试，避免在每个节点上做无效匹配。
+
+spot check（release，单次进程，含全量 prelude；min-of-3 的 prelude 基线为
+0.871 s）：`hdl/18-utils` 4.715 s、`hdl/20-misc` 4.107 s、`hdl/19-stream`
+2.663 s、`hdl/01-basics` 1.127 s。与 §4 原结果无显著差异（上述大文件时间本身
+主要来自 HDL 检查/类型精化，不是 span 扫描）；这轮优化主要消除了长 let/match
+链上的潜在二次复杂度。
