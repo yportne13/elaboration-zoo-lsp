@@ -1,4 +1,4 @@
-﻿//! `l13a` —— L13a 混合层（L13 parser + L12 编译器）的可执行入口。
+//! `l13a` —— L13a 混合层（L13 parser + L12 编译器）的可执行入口。
 //!
 //! 子命令：
 //! ```text
@@ -15,6 +15,13 @@ use std::panic::AssertUnwindSafe;
 
 use elaboration_zoo_lsp::L13a_hybrid;
 use elaboration_zoo_lsp::L13_namespace;
+
+// 与 typort / LSP 主程序同口径：小节点分配密集，mimalloc 在 Windows 默认堆
+// 上明显更快（见 src/main.rs、src/bin/cli.rs）。`l13a` 基准二进制此前漏挂，
+// 导致 release 端到端数字与真实 LSP 路径不可直接比较。
+#[cfg(not(target_arch = "wasm32"))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn short(s: &str) -> String {
     let first = s.lines().next().unwrap_or("").trim();
