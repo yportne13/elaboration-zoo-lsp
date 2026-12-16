@@ -378,6 +378,26 @@ fn core_prelude_surface_check_continues_after_failure() {
 }
 
 #[test]
+fn hover_renders_nat_literal_annotations_as_decimal() {
+    with_stack(|| {
+        let src = "def id8(x: UInt[8]): UInt[8] = x\n";
+        let (_, s) = prelude::run_with_full_prelude_surface(src, 0).expect("full prelude surface");
+        let def_off = at(src, "id8", 0);
+        let e = s.hover_entry_at(0, def_off).expect("def-site hover");
+        assert!(
+            e.2.contains("UInt[8]"),
+            "数字字面量注解应显示 UInt[8]，实际 {:?}",
+            e.2
+        );
+        assert!(
+            !e.2.contains("Nat.succ") && !e.2.contains("Nat::succ"),
+            "hover 不得泄露展开后的 Nat.succ 链: {:?}",
+            e.2
+        );
+    });
+}
+
+#[test]
 fn full_prelude_surface_hovers_hdl_prelude_type() {
     with_stack(|| {
         let src = "def id8(x: UInt[8]): UInt[8] = x\n";

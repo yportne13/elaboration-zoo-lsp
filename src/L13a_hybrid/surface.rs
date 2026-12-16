@@ -104,6 +104,89 @@ pub(crate) fn span_union(a: Span<()>, b: Span<()>) -> Span<()> {
     }
 }
 
+/// 与 `raw_span` 同构，但只接受 `prefer == Some(path_id)` 的 token：
+/// 宏展开会把宏定义文件（prelude）的 token 与用户 token 混在同一个 Raw 里，
+/// 直接 union 不同 path_id 的偏移会把诊断 span 拉到另一文件甚至越界。
+/// 诊断定位优先取用户源文件的 span；没有可用 span 时返回空。
+pub(crate) fn raw_span_pref(t: &Raw, prefer: Option<u32>) -> Span<()> {
+    fn add(acc: &mut Span<()>, sp: Span<()>, prefer: Option<u32>) {
+        if sp.end_offset > sp.start_offset && prefer.map_or(true, |p| sp.path_id == p) {
+            *acc = span_union(*acc, sp);
+        }
+    }
+    fn go(t: &Raw, prefer: Option<u32>, acc: &mut Span<()>) {
+        match t {
+            Raw::Var(s) => add(acc, s.to_span(), prefer),
+            Raw::LiteralIntro(s) => add(acc, s.to_span(), prefer),
+            Raw::Obj(x, f) => {
+                go(x, prefer, acc);
+                add(acc, f.to_span(), prefer);
+            }
+            Raw::Lam(x, _, body) => {
+                add(acc, x.to_span(), prefer);
+                go(body, prefer, acc);
+            }
+            Raw::App(f, a, _) => {
+                go(f, prefer, acc);
+                go(a, prefer, acc);
+            }
+            Raw::Pi(x, _, a, b) => {
+                add(acc, x.to_span(), prefer);
+                go(a, prefer, acc);
+                go(b, prefer, acc);
+            }
+            Raw::Let(x, a, t2, u) => {
+                add(acc, x.to_span(), prefer);
+                go(a, prefer, acc);
+                go(t2, prefer, acc);
+                go(u, prefer, acc);
+            }
+            Raw::U(_) | Raw::Hole | Raw::Quoted(_) => {}
+            Raw::Match(scr, arms) => {
+                go(scr, prefer, acc);
+                for (p, body) in arms {
+                    go_pat(p, prefer, acc);
+                    go(body, prefer, acc);
+                }
+            }
+            Raw::Sum(n, params, cases, _) => {
+                add(acc, n.to_span(), prefer);
+                for (_, _, a) in params {
+                    go(a, prefer, acc);
+                }
+                for c in cases {
+                    add(acc, c.to_span(), prefer);
+                }
+            }
+            Raw::SumCase { typ, case_name, datas } => {
+                add(acc, case_name.to_span(), prefer);
+                go(typ, prefer, acc);
+                for (_, d, _) in datas {
+                    go(d, prefer, acc);
+                }
+            }
+        }
+    }
+    fn go_pat(p: &Pattern, prefer: Option<u32>, acc: &mut Span<()>) {
+        match p {
+            Pattern::Any(s, _) => add(acc, *s, prefer),
+            Pattern::Named(n, sub) => {
+                add(acc, n.to_span(), prefer);
+                go_pat(sub, prefer, acc);
+            }
+            Pattern::Con(n, subs, _) => {
+                add(acc, n.to_span(), prefer);
+                for sub in subs {
+                    go_pat(sub, prefer, acc);
+                }
+            }
+        }
+    }
+    let mut acc = empty_span(());
+    go(t, prefer, &mut acc);
+    acc
+}
+
 /// Raw 的源码区间（折叠到能拿到的最外叶子）。只依赖 AST 结构。
 pub(crate) fn raw_span(t: &Raw) -> Span<()> {
     match t {

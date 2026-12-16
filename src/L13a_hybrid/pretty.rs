@@ -75,38 +75,79 @@ fn go_app_pruning(prec: i32, ns: List<SmolStr>, t: &Tm) -> String {
     pretty_tm(prec, ns, t)
 }
 
-/// Ground Nat 构造子链（`Nat::succ(...Nat::zero)`）压缩成十进制，与 L13
-/// 参考版的 display quote_dec / pretty_nat 对齐：L13a 没有原生 Val::Nat，
-/// 数字字面量与算术都会留下 succ 链；显示层（println / hover / type hover）
-/// 统一在这里认回数字，不改变核心 Tm/Val 与判定。
-fn nat_chain_len(tm: &Tm) -> Option<u64> {
+/// 显示层的 Nat 归一：把构造子链（`Nat::succ(...Nat::zero)` / 限定名
+/// `Nat.succ(...Nat.zero)` 的应用链）压缩成十进制，与 L13 参考版的
+/// display quote_dec / pretty_nat 对齐。L13a 没有原生 Val::Nat，数字字面量
+/// 会以 `Nat.zero`/`Nat.succ` 链或 SumCase 链残留；显示层统一在此认回数字。
+fn is_nat_base(base: &Tm, ns: &List<SmolStr>) -> bool {
+    match base {
+        Tm::Decl(n) => n.as_str() == "Nat",
+        Tm::Var(ix) => go_ix(ns.clone(), ix.0) == "Nat",
+        _ => false,
+    }
+}
+
+fn nat_ctor_of<'a>(tm: &'a Tm, ns: &List<SmolStr>) -> Option<&'a str> {
+    match tm {
+        Tm::Decl(n) => {
+            let c = n.as_str().strip_prefix("Nat.")?;
+            if c == "zero" || c == "succ" {
+                Some(c)
+            } else {
+                None
+            }
+        }
+        Tm::Obj(base, f) if is_nat_base(base, ns) => {
+            let c = f.data.as_str();
+            if c == "zero" || c == "succ" {
+                Some(c)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn nat_chain_len(tm: &Tm, ns: &List<SmolStr>) -> Option<u64> {
     let mut cur = tm;
     let mut n: u64 = 0;
     loop {
-        let Tm::SumCase {
-            typ,
-            case_name,
-            datas,
-        } = cur
-        else {
-            return None;
-        };
-        if sum_head_name(typ) != "Nat" {
-            return None;
-        }
-        let ctor = case_name
-            .data
-            .rsplit('.')
-            .next()
-            .unwrap_or(case_name.data.as_str());
-        if ctor == "zero" && datas.is_empty() {
-            return Some(n);
-        }
-        if ctor == "succ" && datas.len() == 1 {
-            n = n.checked_add(1)?;
-            cur = &datas[0].1;
-        } else {
-            return None;
+        match cur {
+            Tm::SumCase {
+                typ,
+                case_name,
+                datas,
+            } => {
+                if sum_head_name(typ) != "Nat" {
+                    return None;
+                }
+                let ctor = case_name
+                    .data
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(case_name.data.as_str());
+                if ctor == "zero" && datas.is_empty() {
+                    return Some(n);
+                }
+                if ctor == "succ" && datas.len() == 1 {
+                    n = n.checked_add(1)?;
+                    cur = &datas[0].1;
+                } else {
+                    return None;
+                }
+            }
+            Tm::App(f, arg, _) if nat_ctor_of(f, ns) == Some("succ") => {
+                n = n.checked_add(1)?;
+                cur = arg;
+            }
+            Tm::Decl(_) | Tm::Obj(..) => {
+                if nat_ctor_of(cur, ns) == Some("zero") {
+                    return Some(n);
+                }
+                return None;
+            }
+            _ => return None,
         }
     }
 }
@@ -124,6 +165,10 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
     }
     DEPTH.with(|d| d.set(depth + 1));
     let _guard = DepthGuard;
+    if let Some(n) = nat_chain_len(tm, &ns) {
+        out.push_str(&n.to_string());
+        return;
+    }
     match tm {
         Tm::Var(ix) => out.push_str(&go_ix(ns, ix.0)),
         Tm::Decl(name) => out.push_str(name),
@@ -257,11 +302,6 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
             case_name,
             datas,
         } => {
-            // 数字 Nat：显示层压成十进制（参考版 `Val::Nat` + quote_dec 同口径）。
-            if let Some(n) = nat_chain_len(tm) {
-                out.push_str(&n.to_string());
-                return;
-            }
             // 与 L13 reference 的 SumCase 显示对齐：头类型附带隐式类型参数
             // （`Option[Nat]::Some`、`Eq[Nat]::refl`、`Product[Nat, Nat]::Product.mk`），
             // 构造子名统一 `head::case`；字段用 ", " 分隔（`Point.mk(2, 4)`）。

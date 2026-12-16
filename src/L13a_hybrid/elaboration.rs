@@ -236,6 +236,20 @@ impl Infer {
     }
 
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+        // 统一位置兜底：类型错误先由最内层 check/infer_expr 记下源码 span；
+        // 生成/脱糖节点可能没有源码区间，此时沿用外层（例如赋值语句）的 span。
+        let sp = surface::raw_span_pref(&t, self.source_path_id);
+        let has = sp.end_offset > sp.start_offset;
+        let saved = self.current_span;
+        if has {
+            self.current_span = Some(sp);
+        }
+        let res = self.check_inner(cxt, t, a);
+        self.current_span = saved;
+        res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
+    }
+
+    fn check_inner(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
         let decl = cxt.decl();
         match (t, self.force(decl, a)) {
             // λ 检查：命名隐式 `[x = e]` 对准同名隐式 Π；显式对显式
@@ -282,6 +296,7 @@ impl Infer {
                     // 闭合 meta。fresh_meta 的 close_ty 在 n 层嵌套 let 的 hole
                     // 链上是 O(n²)（每层都重建整条 Locals 的 Pi/Let 类型）；
                     // 深 let 探针 n=1000 从 ~168ms 降到 ~2.4ms。
+                    let rhs_span = surface::raw_span_pref(&t, self.source_path_id);
                     let (t_checked, ty) = self.infer_expr(cxt, *t)?;
                     // 无注解 let 同样要补**尾部隐式参数**：let _ = y := a 的方法
                     // 签名是 := [T] (that: T) [_into_T: Into[T][Self]] —— where
@@ -289,7 +304,15 @@ impl Infer {
                     // Π _into_T → Unit，既丢掉字典实参、方法体也永不执行（HDL 的
                     // := 驱动语句全部无效）。insert 在最终类型上继续填隐式尾参；
                     // 显式注解 let 走 check 时本来就会做。
-                    let (t_checked, ty) = self.insert(cxt, Ok((t_checked, ty)))?;
+                    // insert 发生在 infer_expr 的 span 恢复之后：这里显式把
+                    // current_span 设回 RHS 的 span，事故定位才落在赋值表达式。
+                    let saved_span = self.current_span;
+                    if rhs_span.end_offset > rhs_span.start_offset {
+                        self.current_span = Some(rhs_span);
+                    }
+                    let inserted = self.insert(cxt, Ok((t_checked, ty)));
+                    self.current_span = saved_span;
+                    let (t_checked, ty) = inserted?;
                     // 无注解 let 的推断类型**不物化为 Tm**（L07/L08 同款，2026-11-23）：
                     // 该 Tm 只被 `close_ty` 拼进 meta 类型的 `Tm::Let`，`eval(Tm::Let)` 不读它，
                     // `prune_ty`/`lams` 只在值层 Π 上工作，显示层用名字表的值——是死代码。
@@ -402,8 +425,12 @@ impl Infer {
                         other => {
                             let other = self.force(cxt.decl(), other);
                             Err(Error::new(format!(
-                                "meta type {:?} is not a universe",
-                                other
+                                "meta type {} is not a universe",
+                                pretty_tm(
+                                    0,
+                                    cxt.names(),
+                                    &self.quote(cxt.decl(), cxt.lvl, other)
+                                )
                             )))
                         }
                     }
@@ -787,7 +814,7 @@ impl Infer {
                         body,
                     },
                 )
-                    .map_err(|e| Error::new(format!("{}.create: {}", name.data, e.0)))?;
+                    .map_err(|e| Error(format!("{}.create: {}", name.data, e.0), e.1))?;
                 cxt = nc;
                 // **Module class 的声明期自检 pass**（对齐 L13 reference 的
                 // class Phase A）：L13 在 class 声明时会对字段/语句求值一遍
@@ -891,9 +918,11 @@ impl Infer {
                 let t_tm = self.check(&cxt, bod, vtyp.clone())?;
                 // L10：def 体检查完后统一求解本 def 期间挂起的 trait 期望 meta。
                 self.solve_multi_trait(cxt.decl(), &cxt, MetaVar(0), true).map_err(|_| {
-                    Error::new(
+                    let span = self.take_trait_error_span();
+                    Error(
                         self.take_trait_error()
                             .unwrap_or_else(|| "trait solve failed".to_owned()),
+                        span,
                     )
                 })?;
                 // 注册值归约到 WHNF：builtin 副作用（可变全局写 / 文件 IO）
@@ -2365,6 +2394,20 @@ impl Infer {
         }    }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
+        // 同 check：记录当前源码 span，供 fresh_meta 记下 trait 约束位置，
+        // 并在错误没有更具体 span 时回填（LSP 诊断才不会丢到文件头）。
+        let sp = surface::raw_span_pref(&t, self.source_path_id);
+        let has = sp.end_offset > sp.start_offset;
+        let saved = self.current_span;
+        if has {
+            self.current_span = Some(sp);
+        }
+        let res = self.infer_expr_inner(cxt, t);
+        self.current_span = saved;
+        res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
+    }
+
+    fn infer_expr_inner(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
         // 预检查项（缺口特性 #5 的 Phase A 载体）：直接取回已检查的项与类型。
         // 它只由本模块在 class Phase A 里 intern，parser 不产生。
@@ -2710,6 +2753,7 @@ impl Infer {
                             return Ok(result);
                         }
                         self.meta.truncate(meta_before);
+                        self.meta_spans.truncate(meta_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);
                         let b_closure = Closure(

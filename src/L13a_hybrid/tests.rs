@@ -4096,3 +4096,18 @@ println(n())
     );
     assert_eq!(out.trim(), "0", "零元调用应可用，实际: {out}");
 }
+
+/// 显示层 Nat 归一的补充回归：除了 SumCase 链，未展开的构造子应用链
+/// （`Nat.succ (Nat.succ (Nat.zero))` 的 Tm::App/Decl 形态）也必须显示为数字。
+#[test]
+fn test_pretty_nat_application_chain() {
+    let mut v = Tm::Decl(SmolStr::new("Nat.zero"));
+    for _ in 0..3 {
+        v = Tm::App(
+            Box::new(Tm::Decl(SmolStr::new("Nat.succ"))),
+            Box::new(v),
+            Icit::Expl,
+        );
+    }
+    assert_eq!(pretty::pretty_tm(0, List::new(), &v), "3");
+}

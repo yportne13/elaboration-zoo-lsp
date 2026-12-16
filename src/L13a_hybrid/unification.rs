@@ -782,8 +782,19 @@ impl Infer {
             })
             .collect();
         for (idx, ty) in pending {
-            if let Some((_, val)) = self.solve_trait(decl, cxt, ty.clone(), allow_flex_defaulting)? {
-                self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+            match self.solve_trait(decl, cxt, ty.clone(), allow_flex_defaulting) {
+                Ok(Some((_, val))) => {
+                    self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    // 失败定位到「创建这个 trait 约束的那段源码」（例如宽
+                    // 度不匹配的 `sum := adder_tree(...)` 赋值表达式），
+                    // 而不是让 LSP 退回到整个模块声明开头。
+                    *self.trait_error_span.borrow_mut() =
+                        self.meta_spans.get(idx).copied().flatten();
+                    return Err(e);
+                }
             }
         }
         Ok(())
@@ -906,8 +917,24 @@ impl Infer {
                 }
                 Ok(Some((tm, val)))
             } else {
-                self.trait_error
-                    .replace(Some(format!("solve trait failed: {:?}", args)));
+                // 诊断不要打 Val 的 Debug（会把 UInt[10] 展开成整棵
+                // SumCase/Record 树，连带 Nat.succ 长链）；用 quote+pretty
+                // 打源码形态的类型，Nat 链由 pretty 压成十进制。
+                let goal = pretty_tm(
+                    0,
+                    cxt.names(),
+                    &self.quote(decl, cxt.lvl, x.clone()),
+                );
+                let msg = if name.data == "Into" && params.len() >= 2 {
+                    let src = self.force_deep(decl, (*params[0].1).clone());
+                    let dst = self.force_deep(decl, (*params[1].1).clone());
+                    let src = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, src));
+                    let dst = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, dst));
+                    format!("cannot convert `{src}` to `{dst}` (no `Into` instance)")
+                } else {
+                    format!("no matching instance of typeclass `{goal}`")
+                };
+                self.trait_error.replace(Some(msg));
                 Err(UnifyError)
             }
         } else {

@@ -1646,6 +1646,7 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
         };
         infer.lsp_collect = true;
+        infer.source_path_id = Some(path_id);
         infer.set_surface_query(L13a_hybrid::surface::SurfaceQuery::default());
         let global_macros = self.l13a_macros.lock().unwrap().clone();
         let pre = L13a_hybrid::preprocess(text);

@@ -12,7 +12,70 @@ const APPP: u8 = 2; // app
 const PIP: u8 = 1; // pi
 const LETP: u8 = 0; // let / lam
 
+/// 显示层 Nat 归一：parser 把数字字面量脱糖成 `Nat.zero` / `Nat.succ`
+/// 链（限定名构造子应用）；源码注解与 hover 在此基础上仍应显示数字。
+/// 纯函数、只认限定名 `Nat.*` 链（不把用户自定义的 `zero`/`succ` 误认成 Nat）。
+fn raw_nat_chain_len(t: &Raw) -> Option<u64> {
+    fn ctor_of(f: &Raw) -> Option<&str> {
+        match f {
+            Raw::Obj(base, ctor) => match base.as_ref() {
+                Raw::Var(n) if n.data == "Nat" && (ctor.data == "zero" || ctor.data == "succ") => {
+                    Some(ctor.data.as_str())
+                }
+                _ => None,
+            },
+            Raw::Var(n) => match n.data.as_str() {
+                "Nat.zero" => Some("zero"),
+                "Nat.succ" => Some("succ"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let mut cur = t;
+    let mut n: u64 = 0;
+    loop {
+        match cur {
+            Raw::App(f, arg, _) if ctor_of(f) == Some("succ") => {
+                n = n.checked_add(1)?;
+                cur = arg;
+            }
+            Raw::Obj(..) | Raw::Var(_) => {
+                if ctor_of(cur) == Some("zero") {
+                    return Some(n);
+                }
+                return None;
+            }
+            Raw::SumCase { typ, case_name, datas } => {
+                let c = case_name.data.as_str();
+                let is_nat = match typ.as_ref() {
+                    Raw::Var(n) => n.data == "Nat",
+                    Raw::Sum(name, ..) => name.data == "Nat",
+                    _ => false,
+                };
+                if !is_nat {
+                    return None;
+                }
+                if c == "zero" && datas.is_empty() {
+                    return Some(n);
+                }
+                if c == "succ" && datas.len() == 1 {
+                    n = n.checked_add(1)?;
+                    cur = &datas[0].1;
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn go(prec: u8, t: &Raw, out: &mut String) {
+    if let Some(n) = raw_nat_chain_len(t) {
+        out.push_str(&n.to_string());
+        return;
+    }
     match t {
         // 预检查项没有语法形态（Phase B 生成的 enum 字段类型才会出现）
         Raw::Quoted(_) => out.push_str("<checked>"),
@@ -45,14 +108,17 @@ fn go(prec: u8, t: &Raw, out: &mut String) {
                 out.push('(');
             }
             go(APPP, f, out);
-            out.push(' ');
             match i {
                 Either::Icit(Icit::Impl) => {
+                    // 隐式类型应用照源码紧贴书写（UInt[8]），不要打成 UInt [8]。
                     out.push('[');
                     go(ATP, a, out);
                     out.push(']');
                 }
-                _ => go(ATP, a, out),
+                _ => {
+                    out.push(' ');
+                    go(ATP, a, out);
+                }
             }
             if need {
                 out.push(')');

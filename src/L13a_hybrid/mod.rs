@@ -809,6 +809,19 @@ impl Error {
     pub fn span(&self) -> Option<Span<()>> {
         self.1
     }
+
+    /// 补齐缺失的错误 span（内层错误已有更具体 span 时保留内层）。
+    /// 空 span（合成节点没有源码区间）不参与定位。
+    pub(crate) fn with_span_if_none(mut self, span: Option<Span<()>>) -> Self {
+        if self.1.is_none() {
+            if let Some(sp) = span {
+                if sp.end_offset > sp.start_offset {
+                    self.1 = Some(sp);
+                }
+            }
+        }
+        self
+    }
 }
 
 impl std::fmt::Debug for Error {
@@ -907,6 +920,16 @@ pub struct Infer {
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
+    /// 与 trait_error 配对：失败 trait 元变量创建时对应的源码 span。
+    pub(crate) trait_error_span: RefCell<Option<Span<()>>>,
+    /// 每个 meta 创建时的源码 span（与 `meta` 下标一一对齐；用于把 trait
+    /// 求解失败定位到引入该约束的表达式）。
+    pub(crate) meta_spans: Vec<Option<Span<()>>>,
+    /// 当前正在检查的 Raw 源码 span（供 fresh_meta 记录 meta_origins）。
+    pub(crate) current_span: Option<Span<()>>,
+    /// 当前用户源文件的 path_id（诊断 span 只取该文件的 token，避免
+    /// 宏展开时混入 prelude 宏定义文件里的大偏移）。
+    pub(crate) source_path_id: Option<u32>,
     // ── 观察面（L07/L08 移植，2026-11-23）───────────────────────────────────
     pub(crate) lsp_collect: bool,
     /// 悬浮表：(使用处 span, 定义处 span, 渲染串)。owned 快照，轮界清空。
@@ -1177,6 +1200,9 @@ impl Infer {
         Self {
             meta: vec![],
             meta_undo: vec![],
+            meta_spans: vec![],
+            current_span: None,
+            source_path_id: None,
             mutable_map: RefCell::new(FxHashMap::default()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
@@ -1193,6 +1219,7 @@ impl Infer {
             inherent_seq: 0,
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
+            trait_error_span: RefCell::new(None),
             lsp_collect: false,
             hover_table: Vec::new(),
             completion_table: Vec::new(),
@@ -1219,6 +1246,9 @@ impl Clone for Infer {
         Infer {
             meta: self.meta.clone(),
             meta_undo: self.meta_undo.clone(),
+            meta_spans: self.meta_spans.clone(),
+            current_span: None,
+            source_path_id: self.source_path_id,
             mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(self.unify_fuel.get()),
@@ -1235,6 +1265,7 @@ impl Clone for Infer {
             out_hint: None,
             binding_name: None,
             trait_error: RefCell::new(None),
+            trait_error_span: RefCell::new(None),
             lsp_collect: self.lsp_collect,
             hover_table: Vec::new(),
             completion_table: Vec::new(),
@@ -1256,6 +1287,7 @@ impl Clone for Infer {
 impl Infer {
     fn new_meta(&mut self, a: VTy) -> MetaVar {
         self.meta.push(MetaEntry::Unsolved(a));
+        self.meta_spans.push(self.current_span);
         MetaVar(self.meta.len() as u32 - 1)
     }
 
@@ -1336,6 +1368,10 @@ impl Infer {
         self.trait_error.borrow_mut().take()
     }
 
+    pub(crate) fn take_trait_error_span(&self) -> Option<Span<()>> {
+        self.trait_error_span.borrow_mut().take()
+    }
+
     fn lookup_meta(&self, m: MetaVar) -> &MetaEntry {
         &self.meta[m.0 as usize]
     }
@@ -1366,6 +1402,7 @@ impl Infer {
             self.meta[i] = old;
         }
         self.meta.truncate(snap.meta_len);
+        self.meta_spans.truncate(snap.meta_len);
     }
 
     /// 给 unify/force 的共享 fuel 池充值（外层合一入口调用）。
@@ -2670,6 +2707,7 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
 
     fn unify_catch(&mut self, decl: &Decls, cxt: &Cxt, t: Val, t_prime: Val) -> Result<(), Error> {
         self.unify_fuel.set(unify_fuel_budget());
+        *self.trait_error_span.borrow_mut() = None;
         self.reset_match_cmp_budget();
         self.reset_unify_kind();
         self.unify(decl, cxt.lvl, cxt, t.clone(), t_prime.clone(), None)
@@ -2703,6 +2741,7 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t_prime)),
                     diff,
                 ))
+                .with_span_if_none(self.take_trait_error_span())
             })
     }
 }
@@ -3101,6 +3140,7 @@ static L12_DEBUG_ON: std::sync::LazyLock<bool> =
 
 pub fn run(input: &str, path_id: u32) -> Result<String, Error> {
     let mut infer = Infer::new();
+    infer.source_path_id = Some(path_id);
     // P10 第二步：解析错误也带位置（文案契约不变：`parse error` / 残余 token）
     let ast = parser::parser_with_span(&preprocess(input), path_id).map_err(|(msg, span)| {
         match span {
@@ -3163,6 +3203,7 @@ pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface:
     };
     let mut infer = Infer::new();
     infer.lsp_collect = true;
+    infer.source_path_id = Some(path_id);
     let mut cxt = Cxt::new(&infer);
     let mut first_err: Option<Error> = None;
     for (idx, d) in ast.iter().enumerate() {
@@ -3205,6 +3246,7 @@ fn run_surface_impl(
     })?;
     let mut infer = Infer::new();
     infer.lsp_collect = collect;
+    infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);
     let mut cxt = Cxt::new(&infer);
     let mut ret = String::new();

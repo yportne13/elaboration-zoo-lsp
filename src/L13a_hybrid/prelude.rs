@@ -117,6 +117,7 @@ pub fn run_with_list(
 ) -> Result<String, Error> {
     let mut infer = Infer::new();
     let (mut cxt, macros) = load_list(&mut infer, files)?;
+    infer.source_path_id = Some(path_id);
     let src = &super::preprocess(src);
     let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
         .map_err(|(m, _)| Error::new(m))?;
@@ -308,6 +309,7 @@ pub fn run_with_list_surface(
 ) -> Result<(String, super::surface::LspSurface), Error> {
     let mut infer = Infer::new();
     let (mut cxt, macros) = load_for_surface(&mut infer, files)?;
+    infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);
     let src = &super::preprocess(src);
     let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
@@ -362,6 +364,7 @@ pub fn check_with_list_surface(
         Ok(x) => x,
         Err(e) => return (Some(e), super::surface::LspSurface::default()),
     };
+    infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);
     let src = &super::preprocess(src);
     let decls = match super::parser::parser_with_macros(src, path_id, &macros) {
@@ -449,6 +452,21 @@ mod prelude_load_tests {
         assert_eq!(out.lines().count(), 3, "adder_proof 输出行数不对: {out}");
         assert!(out.contains("Eq[Nat]::refl(1)"), "参数化构造子应带类型实参: {out}");
         assert!(out.contains("adder_proof.typort loaded"), "输出缺少声明标记: {out}");
+    }
+
+    /// 回归：位宽不匹配的诊断应指向赋值表达式本身，且类型以 pretty 的
+    /// 数字形式出现（不得把 Nat 展开成 Nat::succ 长链或 Val Debug）。
+    #[test]
+    fn width_mismatch_reports_assignment_span() {
+        let src = "module m {\n    input a = UInt[8]\n    output y = UInt[7]\n    y := a\n}\n";
+        let err = crate::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+            .expect_err("UInt[8] 赋给 UInt[7] 应报错");
+        assert!(err.0.contains("cannot convert"), "错误文案: {}", err.0);
+        assert!(!err.0.contains("Sum("), "错误文案不应泄露 Val Debug: {}", err.0);
+        assert!(!err.0.contains("Nat.succ"), "Nat 链不应泄漏: {}", err.0);
+        let sp = err.span().expect("错误应带赋值位置 span");
+        let got = &src[sp.start_offset as usize..sp.end_offset as usize];
+        assert_eq!(got, "y := a", "错误 span 应覆盖赋值表达式");
     }
 
     /// 回归：`07-registers` 端到端。关注点是 meta 类型闭合不得重放局部
