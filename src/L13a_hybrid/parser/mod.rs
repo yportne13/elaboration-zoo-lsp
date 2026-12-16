@@ -15,7 +15,7 @@ mod derive;
 pub(crate) mod lex;
 pub mod syntax;
 mod macros;
-mod ops;
+pub(crate) mod ops;
 
 use TokenKind::*;
 

@@ -971,6 +971,13 @@ impl Infer {
                         };
                         self.decl_pretty.insert(key.clone(), (Rc::new(s.clone()), fin));
                         self.push_hover_rendered(name.to_span(), name.to_span(), &s);
+                    } else if super::raw_pretty::has_source_type(&ret_type) {
+                        // prelude 装载轮（hover 查询永不命中）：仍要缓存源码注解，
+                        // 否则用户文件里 hover prelude def 会回落到值渲染，把
+                        // 已登记的定理类型展开成 `match`/重写后的内部形态。
+                        // 与 L13 reference 的 def 表 `typ_pretty` 同口径。
+                        let s = super::raw_pretty::def_type_from_source(&params, &ret_type);
+                        self.decl_pretty.insert(key.clone(), (Rc::new(s), true));
                     }
                     if matches!(ret_type, Raw::Hole) {
                         let pos = params

@@ -397,6 +397,32 @@ fn hover_renders_nat_literal_annotations_as_decimal() {
     });
 }
 
+/// Lean 口径：hover 显示声明类型（源码记法），不把实现/证明展开成
+/// match/内部 match，也不把 `2 + 3` 算成 `5`。prelude def 的源码类型要在
+/// prelude 装载期就缓存，否则用户文件 hover 会回落到值渲染。
+#[test]
+fn hover_uses_declared_source_type_with_infix_notation() {
+    with_stack(|| {
+        let src = concat!(
+            "def symm_eg: Eq (2 + 3) (3 + 2) = add_comm 2 3\n",
+            "def symm_use: Eq (3 + 2) (2 + 3) = symm(add_comm 2 3)\n",
+        );
+        let (_, s) = prelude::run_with_full_prelude_surface(src, 0).expect("full prelude surface");
+        let eg_off = at(src, "symm_eg", 0);
+        let eg = s.hover_entry_at(0, eg_off).expect("def-site hover");
+        assert_eq!(eg.2, "Eq (2 + 3) (3 + 2)");
+        let add_off = at(src, "add_comm", 0);
+        let add = s.hover_entry_at(0, add_off).expect("prelude def use hover");
+        assert_eq!(add.2, "(n : Nat) → (m : Nat) → Eq (n + m) (m + n)");
+        assert!(!add.2.contains("match"), "不应展开成 match: {:?}", add.2);
+        assert!(!add.2.contains(".+"), "算符应按源码记法显示: {:?}", add.2);
+        let symm_off = src.rfind("symm(").unwrap();
+        let symm = s.hover_entry_at(0, symm_off).expect("symm use hover");
+        assert!(symm.2.starts_with("[A] → "), "未注解隐式参数应简洁显示 [A]: {:?}", symm.2);
+        assert!(!symm.2.contains(": _"), "不应泄露 _ 占位: {:?}", symm.2);
+    });
+}
+
 #[test]
 fn full_prelude_surface_hovers_hdl_prelude_type() {
     with_stack(|| {

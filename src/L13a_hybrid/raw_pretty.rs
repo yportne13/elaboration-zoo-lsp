@@ -7,10 +7,17 @@
 use smol_str::SmolStr;
 use super::parser::syntax::{Decl, Either, Icit, Pattern, Raw};
 
-const ATP: u8 = 3; // atom
-const APPP: u8 = 2; // app
+// 结构优先级。应用/原子必须高于 parser 的算符优先级（max 30/26），
+// 这样算符打印走 infix 分支时才不会把操作数再套一层括号。
+const ATP: u8 = 101; // atom
+const APPP: u8 = 100; // app
 const PIP: u8 = 1; // pi
 const LETP: u8 = 0; // let / lam
+
+/// 源码中可用中缀写出的方法名（符号算符）。字母方法名（`fmap_option`）保持点调用。
+fn symbolic_infix(op: &str) -> bool {
+    !op.is_empty() && op.chars().any(|c| !c.is_alphanumeric() && c != '_')
+}
 
 /// 显示层 Nat 归一：parser 把数字字面量脱糖成 `Nat.zero` / `Nat.succ`
 /// 链（限定名构造子应用）；源码注解与 hover 在此基础上仍应显示数字。
@@ -85,6 +92,19 @@ fn go(prec: u8, t: &Raw, out: &mut String) {
         // 预检查项没有语法形态（Phase B 生成的 enum 字段类型才会出现）
         Raw::Quoted(_) => out.push_str("<checked>"),
         Raw::Var(x) => out.push_str(&x.data),
+        Raw::Obj(x, f) if f.data.as_str() == "!" => {
+            // 前缀 `!x`：parser 把 `!` 保留为符号方法名（其余前缀 `- ~ & | ^`
+            // 映射成字母方法名，无法与用户写 `x.not` 区分，保持点形态）。
+            let need = prec > 30;
+            if need {
+                out.push('(');
+            }
+            out.push('!');
+            go(30, x, out);
+            if need {
+                out.push(')');
+            }
+        }
         Raw::Obj(x, f) => {
             let need = prec > ATP;
             if need {
@@ -108,6 +128,34 @@ fn go(prec: u8, t: &Raw, out: &mut String) {
         Raw::Hole => out.push('_'),
         Raw::LiteralIntro(s) => out.push_str(&s.data),
         Raw::App(f, a, i) => {
+            // 中缀算符：parser 把 `a + b` 脱糖成 `App(Obj(a, "+"), b)`。
+            // 源码注解/hover 回写成人读的 `a + b`（括号按 parser 的同一份
+            // infix_bp 结合力补，而不是把 `a.+ b` 暴露给用户）。
+            if matches!(i, Either::Icit(Icit::Expl)) {
+                if let Raw::Obj(lhs, op) = f.as_ref() {
+                    if symbolic_infix(&op.data) {
+                        if let Some((l_bp, r_bp)) =
+                            super::parser::ops::infix_bp(op.data.as_str())
+                        {
+                            let need = prec > l_bp;
+                            if need {
+                                out.push('(');
+                            }
+                            let left_prec =
+                                if r_bp < l_bp { l_bp.saturating_add(1) } else { l_bp };
+                            go(left_prec, lhs, out);
+                            out.push(' ');
+                            out.push_str(op.data.as_str());
+                            out.push(' ');
+                            go(r_bp, a, out);
+                            if need {
+                                out.push(')');
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
             let need = prec > APPP;
             if need {
                 out.push('(');
@@ -115,9 +163,10 @@ fn go(prec: u8, t: &Raw, out: &mut String) {
             go(APPP, f, out);
             match i {
                 Either::Icit(Icit::Impl) => {
-                    // 隐式类型应用照源码紧贴书写（UInt[8]），不要打成 UInt [8]。
+                    // 隐式类型应用照源码紧贴书写（UInt[8]，UInt[width + 1]），
+                    // 不要打成 UInt [8]；方括号本身已界住实参，实参内不再加括号。
                     out.push('[');
-                    go(ATP, a, out);
+                    go(LETP, a, out);
                     out.push(']');
                 }
                 _ => {
@@ -260,8 +309,11 @@ pub fn def_type_from_source(
             Icit::Impl => {
                 out.push('[');
                 out.push_str(&name.data);
-                out.push_str(" : ");
-                go(LETP, ty, &mut out);
+                // 源码只写 `[A]` 时不需要补一个 `_ :` 占位；显式类型照原样。
+                if !matches!(ty, Raw::Hole) {
+                    out.push_str(" : ");
+                    go(LETP, ty, &mut out);
+                }
                 out.push_str("] → ");
             }
             Icit::Expl => {

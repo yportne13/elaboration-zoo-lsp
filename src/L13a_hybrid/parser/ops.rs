@@ -120,7 +120,7 @@ fn prefix_bp(op: &str) -> Option<u8> {
     }
 }
 
-fn infix_bp(op: &str) -> Option<(u8, u8)> {
+pub(crate) fn infix_bp(op: &str) -> Option<(u8, u8)> {
     let res = match op {
         "?" => (4, 3),
         "+" | "-" => (15, 16),
