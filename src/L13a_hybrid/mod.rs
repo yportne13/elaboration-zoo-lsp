@@ -1574,63 +1574,14 @@ impl Infer {
             // 输出退化成未归约的 case 树。这里按字段顺序强制并写回已归约字段，
             // 保证副作用只随值的建立执行一次，后续 force 读回稳定形态。
             Val::SumCase { typ, case_name, datas } => {
-                // Nat 构造子链是 WHNF：参考版有原生 `Val::Nat(k)`，force
-                // 不遍历其内部数字链；本层无 Val::Nat，字面量/算术以
-                // Nat::succ 链表示。若这里像普通记录那样逐字段 force，
-                // 深 Nat 链（10k 层）在 rename_deep 每层 force 一次会变成
-                // O(N²) 且爆栈。Nat 构造子只携带 Nat 自身，无副作用字段，
-                // 直接视作已求值原子（与原生 Nat 同口径）。
-                let is_nat_typ = match typ.as_ref() {
-                    Val::Sum(n, ..) => n.data == "Nat",
-                    Val::Decl(n, _) => n.as_str() == "Nat",
-                    _ => false,
-                };
-                if is_nat_typ {
-                    return Val::SumCase { typ, case_name, datas };
-                }
-                // 构造子值强制字段里的 prim 副作用（参考版 force_inner 的
-                // "side effects must run regardless"）。对**单构造子链**做
-                // 迭代遍历：深值可以有一万层，逐层递归 force 会在默认
-                // 2MB 测试线程栈上溢出（deep_rename_collector 回归钉）。
-                // 强制顺序仍保持：外层 typ → 各 data 从左到右（链上即
-                // 外层 typ、内层 typ …，叶层 typ/datas）。
-                let mut nodes: Vec<(Rc<Val>, VSpan, VSpan, Icit)> = Vec::new();
-                let mut cur = Rc::new(Val::SumCase { typ, case_name, datas });
-                loop {
-                    let Val::SumCase { typ: tp, case_name: cn, datas: ds } = cur.as_ref() else {
-                        break;
-                    };
-                    if ds.len() != 1 {
-                        break;
-                    }
-                    let ftp = Rc::new(self.force(decl, (**tp).clone()));
-                    let (n, v, i) = &ds[0];
-                    nodes.push((ftp, cn.clone(), n.clone(), *i));
-                    cur = Rc::clone(v);
-                }
-                let mut out = match cur.as_ref() {
-                    Val::SumCase { typ: tp, case_name: cn, datas: ds } => {
-                        let ftp = Rc::new(self.force(decl, (**tp).clone()));
-                        let fdatas: Vec<(VSpan, Rc<Val>, Icit)> = ds
-                            .iter()
-                            .map(|(n, v, i)| (n.clone(), Rc::new(self.force(decl, (**v).clone())), *i))
-                            .collect();
-                        Val::SumCase {
-                            typ: ftp,
-                            case_name: cn.clone(),
-                            datas: Rc::new(fdatas),
-                        }
-                    }
-                    _ => self.force(decl, (*cur).clone()),
-                };
-                for (ftp, cn, n, i) in nodes.into_iter().rev() {
-                    out = Val::SumCase {
-                        typ: ftp,
-                        case_name: cn,
-                        datas: Rc::new(vec![(n, Rc::new(out), i)]),
-                    };
-                }
-                out
+                // 构造子字段在 eval（Tm::SumCase）时已经逐个求值；fully applied
+                // def 应用与 prim 应用也在 v_app 点执行（本层 eager prim_reduce +
+                // closure_apply）。旧实现无条件递归 force 全部字段会在每次 force
+                // 时重建整棵 ModuleTree/record 树，共享子值被重复遍历，实测
+                // 19-stream 从 ~2.7s 退化到 12.5s、18-utils 到 70s、20-misc 到
+                // 37.6s。字段已是 eager 求值产物，此处直接返回 WHNF 形态；
+                // 如未来引入惰性字段，应在构造点强制，而不是每次 force 全树。
+                Val::SumCase { typ, case_name, datas }
             }
             t => t,
         }
