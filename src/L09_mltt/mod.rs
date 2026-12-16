@@ -794,6 +794,18 @@ impl Error {
     pub fn span(&self) -> Option<Span<()>> {
         self.1
     }
+
+    /// 补齐缺失的错误 span（内层已有更具体 span 时保留内层；空 span 不参与定位）。
+    pub(crate) fn with_span_if_none(mut self, span: Option<Span<()>>) -> Self {
+        if self.1.is_none() {
+            if let Some(sp) = span {
+                if sp.end_offset > sp.start_offset {
+                    self.1 = Some(sp);
+                }
+            }
+        }
+        self
+    }
 }
 
 impl std::fmt::Debug for Error {

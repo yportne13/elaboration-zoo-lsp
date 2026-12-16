@@ -795,6 +795,18 @@ impl Error {
     pub fn span(&self) -> Option<Span<()>> {
         self.1
     }
+
+    /// 补齐缺失的错误 span（内层已有更具体 span 时保留内层；空 span 不参与定位）。
+    pub(crate) fn with_span_if_none(mut self, span: Option<Span<()>>) -> Self {
+        if self.1.is_none() {
+            if let Some(sp) = span {
+                if sp.end_offset > sp.start_offset {
+                    self.1 = Some(sp);
+                }
+            }
+        }
+        self
+    }
 }
 
 impl std::fmt::Debug for Error {
@@ -869,6 +881,12 @@ pub struct Infer {
     /// 最近一次 trait 求解失败的原因（UnifyError 为无字段 unit，原因旁存；
     /// Def 臂把它转成 Error 文案）。
     pub(crate) trait_error: RefCell<Option<String>>,
+    /// 与 trait_error 配对：失败 trait 元变量创建时的源码 span。
+    pub(crate) trait_error_span: RefCell<Option<Span<()>>>,
+    /// 每个 meta 创建时的源码 span（与 `meta` 下标对齐）。
+    pub(crate) meta_spans: Vec<Option<Span<()>>>,
+    /// 当前正在检查的 Raw 源码 span（供 fresh_meta 记录 meta 来源）。
+    pub(crate) current_span: Option<Span<()>>,
     // ── 观察面（L07/L08 移植，2026-11-23）───────────────────────────────────
     pub(crate) lsp_collect: bool,
     /// 悬浮表：(使用处 span, 定义处 span, 渲染串)。owned 快照，轮界清空。
@@ -1132,6 +1150,8 @@ impl Infer {
         Self {
             meta: vec![],
             meta_undo: vec![],
+            meta_spans: vec![],
+            current_span: None,
             mutable_map: RefCell::new(FxHashMap::default()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
@@ -1142,6 +1162,7 @@ impl Infer {
             trait_definition: FxHashMap::default(),
             trait_out_param: FxHashMap::default(),
             trait_error: RefCell::new(None),
+            trait_error_span: RefCell::new(None),
             lsp_collect: false,
             hover_table: Vec::new(),
             completion_table: Vec::new(),
@@ -1161,6 +1182,7 @@ impl Infer {
 
     fn new_meta(&mut self, a: VTy) -> MetaVar {
         self.meta.push(MetaEntry::Unsolved(a));
+        self.meta_spans.push(self.current_span);
         MetaVar(self.meta.len() as u32 - 1)
     }
 
@@ -1241,6 +1263,10 @@ impl Infer {
         self.trait_error.borrow_mut().take()
     }
 
+    pub(crate) fn take_trait_error_span(&self) -> Option<Span<()>> {
+        self.trait_error_span.borrow_mut().take()
+    }
+
     fn lookup_meta(&self, m: MetaVar) -> &MetaEntry {
         &self.meta[m.0 as usize]
     }
@@ -1271,6 +1297,7 @@ impl Infer {
             self.meta[i] = old;
         }
         self.meta.truncate(snap.meta_len);
+        self.meta_spans.truncate(snap.meta_len);
     }
 
     /// 给 unify/force 的共享 fuel 池充值（外层合一入口调用）。
@@ -2355,6 +2382,7 @@ impl Infer {
 
     fn unify_catch(&mut self, decl: &Decls, cxt: &Cxt, t: Val, t_prime: Val) -> Result<(), Error> {
         self.unify_fuel.set(unify_fuel_budget());
+        *self.trait_error_span.borrow_mut() = None;
         self.reset_match_cmp_budget();
         self.reset_unify_kind();
         self.unify(decl, cxt.lvl, cxt, t.clone(), t_prime.clone(), None)
@@ -2374,6 +2402,7 @@ impl Infer {
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t)),
                     pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, t_prime)),
                 ))
+                .with_span_if_none(self.take_trait_error_span())
             })
     }
 }

@@ -81,6 +81,23 @@ impl Infer {
     }
 
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+        // 递归 let/match 的 body/臂体不并入当前节点的 span（避免深链二次
+        // 扫描）；体内表达式由各自的 check/infer_expr 调用单独取 span。
+        let sp = match &t {
+            Raw::Let(..) | Raw::Match(..) => empty_span(()),
+            _ => surface::raw_span(&t),
+        };
+        let has = sp.end_offset > sp.start_offset;
+        let saved = self.current_span;
+        if has {
+            self.current_span = Some(sp);
+        }
+        let res = self.check_inner(cxt, t, a);
+        self.current_span = saved;
+        res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
+    }
+
+    fn check_inner(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
         let decl = cxt.decl();
         match (t, self.force(decl, a)) {
             // λ 检查：命名隐式 `[x = e]` 对准同名隐式 Π；显式对显式
@@ -208,8 +225,8 @@ impl Infer {
                         other => {
                             let other = self.force(cxt.decl(), other);
                             Err(Error::new(format!(
-                                "meta type {:?} is not a universe",
-                                other
+                                "meta type {} is not a universe",
+                                pretty_tm(0, cxt.names(), &self.quote(cxt.decl(), cxt.lvl, other))
                             )))
                         }
                     }
@@ -299,9 +316,11 @@ impl Infer {
                 let t_tm = self.check(&cxt, bod, vtyp.clone())?;
                 // L10：def 体检查完后统一求解本 def 期间挂起的 trait 期望 meta。
                 self.solve_multi_trait(cxt.decl(), &cxt, MetaVar(0)).map_err(|_| {
-                    Error::new(
+                    let span = self.take_trait_error_span();
+                    Error(
                         self.take_trait_error()
                             .unwrap_or_else(|| "trait solve failed".to_owned()),
+                        span,
                     )
                 })?;
                 // 注册值归约到 WHNF：builtin 副作用（可变全局写 / 文件 IO）
@@ -1142,6 +1161,23 @@ impl Infer {
     }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
+        // 递归 let/match 的 body/臂体不并入当前节点的 span（避免深链二次
+        // 扫描）；体内表达式由各自的 check/infer_expr 调用单独取 span。
+        let sp = match &t {
+            Raw::Let(..) | Raw::Match(..) => empty_span(()),
+            _ => surface::raw_span(&t),
+        };
+        let has = sp.end_offset > sp.start_offset;
+        let saved = self.current_span;
+        if has {
+            self.current_span = Some(sp);
+        }
+        let res = self.infer_expr_inner(cxt, t);
+        self.current_span = saved;
+        res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
+    }
+
+    fn infer_expr_inner(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
         match t {
             // 变量：先局部（名字表），再全局（decl 表）

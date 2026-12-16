@@ -757,8 +757,16 @@ impl Infer {
             })
             .collect();
         for (idx, ty) in pending {
-            if let Some((_, val)) = self.solve_trait(decl, cxt, ty.clone())? {
-                self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+            match self.solve_trait(decl, cxt, ty.clone()) {
+                Ok(Some((_, val))) => {
+                    self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    *self.trait_error_span.borrow_mut() =
+                        self.meta_spans.get(idx).copied().flatten();
+                    return Err(e);
+                }
             }
         }
         Ok(())
@@ -805,8 +813,18 @@ impl Infer {
                 }
                 Ok(Some((tm, val)))
             } else {
-                self.trait_error
-                    .replace(Some(format!("solve trait failed: {:?}", args)));
+                // 诊断用源码形态的 trait goal（不要 Val Debug 展开）。
+                let goal = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, x.clone()));
+                let msg = if name.data == "Into" && params.len() >= 2 {
+                    let src = self.force_deep(decl, (*params[0].1).clone());
+                    let dst = self.force_deep(decl, (*params[1].1).clone());
+                    let src = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, src));
+                    let dst = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, dst));
+                    format!("cannot convert `{src}` to `{dst}` (no `Into` instance)")
+                } else {
+                    format!("no matching instance of typeclass `{goal}`")
+                };
+                self.trait_error.replace(Some(msg));
                 Err(UnifyError)
             }
         } else {

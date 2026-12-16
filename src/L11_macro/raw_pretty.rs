@@ -180,8 +180,11 @@ pub fn def_type_from_source(
             Icit::Impl => {
                 out.push('[');
                 out.push_str(&name.data);
-                out.push_str(" : ");
-                go(LETP, ty, &mut out);
+                // 源码只写 `[A]` 时不再补 `: _` 占位（与 L13a 对齐）。
+                if !matches!(ty, Raw::Hole) {
+                    out.push_str(" : ");
+                    go(LETP, ty, &mut out);
+                }
                 out.push_str("] → ");
             }
             Icit::Expl => {

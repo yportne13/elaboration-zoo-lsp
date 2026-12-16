@@ -3005,3 +3005,33 @@ println y
     );
     assert_eq!(out.trim(), "Yes::y");
 }
+
+/// 回归：表达式级类型错误（非模式/语法错误）也应携带出错表达式 span。
+#[test]
+fn error_carries_expression_span() {
+    let src = r#"
+enum Nat {
+    zero
+    succ(n: Nat)
+}
+enum Bool {
+    true
+    false
+}
+def bad: Bool = zero
+"#;
+    let input = src.to_owned();
+    let err = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || run(&input, 0))
+        .unwrap()
+        .join()
+        .unwrap()
+        .expect_err("类型不匹配应报错");
+    let sp = err.span().expect("表达式类型错误应携带 span");
+    assert_eq!(
+        &src[sp.start_offset as usize..sp.end_offset as usize],
+        "zero",
+        "span 应覆盖出错表达式"
+    );
+}

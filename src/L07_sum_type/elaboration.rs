@@ -79,6 +79,17 @@ impl Infer {
     }
 
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+        // 类型错误没有更深位置的 span 时，回填当前 Raw 的源码 span。
+        // 递归 let/match 的 body/臂体不并入当前节点的 span（避免深链二次
+        // 扫描）；体内表达式由各自的 check/infer_expr 调用单独取 span。
+        let sp = match &t {
+            Raw::Let(..) | Raw::Match(..) => empty_span(()),
+            _ => surface::raw_span(&t),
+        };
+        self.check_inner(cxt, t, a).map_err(|e| e.with_span_if_none(Some(sp)))
+    }
+
+    fn check_inner(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
         let _g_check = super::phases::enter(&super::phases::CHECK_NS);
         let decl = cxt.decl();
         match (t, self.force(decl, a)) {
@@ -668,6 +679,16 @@ impl Infer {
     }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
+        // 递归 let/match 的 body/臂体不并入当前节点的 span（避免深链二次
+        // 扫描）；体内表达式由各自的 check/infer_expr 调用单独取 span。
+        let sp = match &t {
+            Raw::Let(..) | Raw::Match(..) => empty_span(()),
+            _ => surface::raw_span(&t),
+        };
+        self.infer_expr_inner(cxt, t).map_err(|e| e.with_span_if_none(Some(sp)))
+    }
+
+    fn infer_expr_inner(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         let decl = cxt.decl();
         match t {
             // 变量：先局部（名字表），再全局（decl 表）
