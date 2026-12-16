@@ -30,6 +30,43 @@ use crate::L13a_hybrid::typeclass::{Assertion, Instance};
 use crate::L13a_hybrid::Val as CVal;
 use super::unify::{UItem, unify_iter};
 
+/// 与参考版 elaboration::tm_uses_env_slot 同口径：`t` 是否在 `depth` 层局部
+/// binder 之下仍引用环境槽 `target`（当前 Pi 的参数在槽 0）。构造子 telescope
+/// 据此判断 binder 的值是否可能进入后续字段类型，false 时可传占位值。
+fn tm_uses_env_slot(t: &Tm<'_>, target: u32, depth: u32) -> bool {
+    let hit = |ix: u32| ix == target.saturating_add(depth);
+    match t {
+        Tm::Var(ix) => hit(*ix),
+        Tm::U(_) | Tm::Meta(_) | Tm::LiteralType | Tm::LiteralIntro(_) | Tm::Decl(_) | Tm::Prim(_) => false,
+        Tm::Obj(h, _) | Tm::AppPruning(h, _) => tm_uses_env_slot(h, target, depth),
+        Tm::App(f, a, _) => {
+            tm_uses_env_slot(f, target, depth) || tm_uses_env_slot(a, target, depth)
+        }
+        Tm::Lam(_, _, b) => tm_uses_env_slot(b, target, depth + 1),
+        Tm::Pi(_, _, a, b) => {
+            tm_uses_env_slot(a, target, depth) || tm_uses_env_slot(b, target, depth + 1)
+        }
+        Tm::Let(_, ty, v, b) => {
+            tm_uses_env_slot(ty, target, depth)
+                || tm_uses_env_slot(v, target, depth)
+                || tm_uses_env_slot(b, target, depth + 1)
+        }
+        Tm::Sum(_, ps, _) => ps.iter().any(|p| {
+            tm_uses_env_slot(p.val, target, depth) || tm_uses_env_slot(p.ty, target, depth)
+        }),
+        Tm::SumCase { typ, datas, .. } => {
+            tm_uses_env_slot(typ, target, depth)
+                || datas.iter().any(|d| tm_uses_env_slot(d.val, target, depth))
+        }
+        Tm::Match(s, cases) => {
+            tm_uses_env_slot(s, target, depth)
+                || cases.iter().any(|(p, b)| {
+                    tm_uses_env_slot(b, target, depth + p.bind_count())
+                })
+        }
+    }
+}
+
 // Machine（稳态复用）与 elaboration
 // --------------------------------------------------------------------------------
 
@@ -1253,6 +1290,10 @@ impl Machine {
                                             let v = impl_vals[impl_idx];
                                             impl_idx += 1;
                                             v
+                                        } else if !tm_uses_env_slot(p.body, 0, 0) {
+                                            // 当前 binder 的值不进入后续字段类型：
+                                            // 无需从接收者投影（与参考版同步）。
+                                            v_u(0)
                                         } else {
                                             let rv = match recv_val_cached {
                                                 Some(v) => v,

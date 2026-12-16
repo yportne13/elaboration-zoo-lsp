@@ -7,7 +7,7 @@ use crate::{
 use smol_str::SmolStr;
 
 use super::{
-    Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, Tm, Val,
+    Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, PatternDetail, Tm, Val,
     cxt::DeclEntry,
     empty_span, lvl2ix,
     parser::syntax::{ClassItem, Decl, Either, Icit, Raw},
@@ -17,6 +17,44 @@ use super::{
     typeclass::{Assertion, Instance},
     unification::PartialRenaming,
 };
+
+/// `t` 是否在 `depth` 层局部 binder 之下仍引用环境槽 `target`（当前 Pi 的
+/// 参数在槽 0）。构造子 telescope 用它判断「这个 binder 的值是否可能进入
+/// 后续字段类型」：返回 `false` 时可以安全地传占位值而不求值真实接收者字段。
+/// 所有 binder 形态都按实际消耗的槽数加深，宁保守勿漏报。
+fn tm_uses_env_slot(t: &Tm, target: u32, depth: u32) -> bool {
+    let hit = |ix: u32| ix == target.saturating_add(depth);
+    match t {
+        Tm::Var(ix) => hit(ix.0),
+        Tm::Decl(_) | Tm::U(_) | Tm::Meta(_) | Tm::LiteralType | Tm::LiteralIntro(_) | Tm::Prim(_) => false,
+        Tm::Obj(h, _) | Tm::AppPruning(h, _) => tm_uses_env_slot(h, target, depth),
+        Tm::App(f, a, _) => {
+            tm_uses_env_slot(f, target, depth) || tm_uses_env_slot(a, target, depth)
+        }
+        Tm::Lam(_, _, b) => tm_uses_env_slot(b, target, depth + 1),
+        Tm::Pi(_, _, a, b) => {
+            tm_uses_env_slot(a, target, depth) || tm_uses_env_slot(b, target, depth + 1)
+        }
+        Tm::Let(_, ty, v, b) => {
+            tm_uses_env_slot(ty, target, depth)
+                || tm_uses_env_slot(v, target, depth)
+                || tm_uses_env_slot(b, target, depth + 1)
+        }
+        Tm::Sum(_, ps, _) => ps.iter().any(|(_, v, ty, _)| {
+            tm_uses_env_slot(v, target, depth) || tm_uses_env_slot(ty, target, depth)
+        }),
+        Tm::SumCase { typ, datas, .. } => {
+            tm_uses_env_slot(typ, target, depth)
+                || datas.iter().any(|(_, v, _)| tm_uses_env_slot(v, target, depth))
+        }
+        Tm::Match(s, cases) => {
+            tm_uses_env_slot(s, target, depth)
+                || cases.iter().any(|(p, b)| {
+                    tm_uses_env_slot(b, target, depth + p.bind_count())
+                })
+        }
+    }
+}
 /// 取 Raw 的**类型头**名字：`Vec` / `Vec[T]` / `Vec[T] len` 都给出 `Vec`。
 fn raw_head_name(r: &Raw) -> Option<SmolStr> {
     match r {
@@ -1989,6 +2027,8 @@ impl Infer {
                                         let v = impl_vals[impl_idx].clone();
                                         impl_idx += 1;
                                         v
+                                    } else if !tm_uses_env_slot(&closure.1, 0, 0) {
+                                        Val::U(0)
                                     } else {
                                         // 与 infer 的字段查找同款：接收者只求值一次。
                                         let rv = match &recv_val_cached {
@@ -2046,6 +2086,8 @@ impl Infer {
                                     let v = impl_vals[impl_idx].clone();
                                     impl_idx += 1;
                                     v
+                                } else if !tm_uses_env_slot(&closure.1, 0, 0) {
+                                    Val::U(0)
                                 } else if let Some((_, v, _)) =
                                     datas.iter().find(|(n, _, _)| n.data == bname.data)
                                 {
@@ -2614,6 +2656,11 @@ impl Infer {
                                         let v = impl_vals[impl_idx].clone();
                                         impl_idx += 1;
                                         v
+                                    } else if !tm_uses_env_slot(&closure.1, 0, 0) {
+                                        // 当前 binder 的值不会进入后续字段类型：
+                                        // 不需要从接收者投影，避免为了跳过它而求值
+                                        // 整个接收者（module 类方法查找的 .tree 即此）。
+                                        Val::U(0)
                                     } else {
                                         let rv = match &recv_val_cached {
                                             Some(v) => v.clone(),
