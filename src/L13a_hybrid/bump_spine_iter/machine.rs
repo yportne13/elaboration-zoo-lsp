@@ -18,7 +18,7 @@ use super::compiler::Compiler;
 use super::entry::{export, NO_NAME_MAP};
 use super::env::{EMPTY_ENV, Env, env_ext, env_ext_defs, env_len, env_nth, PiCell};
 use super::eval::{eval_iter, W};
-use super::force::{force, frcs_env};
+use super::force::{force, frcs_env, project};
 use super::prim::{DeclEntryF, Fuel, MutableMap, unify_fuel_budget};
 use super::quote::{QJob, quote_iter, QuoteMemo};
 use super::rename::{RenBuf, invert_bump, lams_from_ty, prune_ty_bump, rename_iter};
@@ -1236,6 +1236,9 @@ impl Machine {
                                     .map(|p| p.val)
                                     .collect();
                                 let mut impl_idx = 0;
+                                // 与参考版同步：接收者项只求值一次，沿依赖 telescope
+                                // 走前置字段时改为从已求值的接收者上投影。
+                                let mut recv_val_cached: Option<V> = None;
                                 loop {
                                     let tyf2 = self.force_v(bump, &decls, ty);
                                     if v_tag(tyf2) == 4 {
@@ -1251,9 +1254,22 @@ impl Machine {
                                             impl_idx += 1;
                                             v
                                         } else {
-                                            let obj =
-                                                bump.alloc(Tm::Obj(tm, bump.alloc_str(p.name)));
-                                            self.eval(bump, &decls, cxt.env, obj)
+                                            let rv = match recv_val_cached {
+                                                Some(v) => v,
+                                                None => {
+                                                    let v =
+                                                        self.eval(bump, &decls, cxt.env, tm);
+                                                    recv_val_cached = Some(v);
+                                                    v
+                                                }
+                                            };
+                                            match project(rv, p.name) {
+                                                Some(v) => v,
+                                                None => v_xcell(bump.alloc(XCell::Obj {
+                                                    val: rv,
+                                                    name: p.name,
+                                                })),
+                                            }
                                         };
                                         let env = env_ext(bump, p.env, u);
                                         ty = self.eval(bump, &decls, env, p.body);

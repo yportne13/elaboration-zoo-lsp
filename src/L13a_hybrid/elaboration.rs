@@ -1980,6 +1980,7 @@ impl Infer {
                             .collect();
                         let mut impl_idx = 0usize;
                         let mut cty = e.ty.clone();
+                        let mut recv_val_cached: Option<Val> = None;
                         loop {
                             match self.force(decl, cty) {
                                 Val::Pi(bname, _icit, bdom, closure) => {
@@ -1989,11 +1990,23 @@ impl Infer {
                                         impl_idx += 1;
                                         v
                                     } else {
-                                        let proj = Tm::Obj(
-                                            Box::new(recv_tm.clone()),
-                                            super::tmspan(&bname),
-                                        );
-                                        self.eval(decl, &cxt.env, &proj)
+                                        // 与 infer 的字段查找同款：接收者只求值一次。
+                                        let rv = match &recv_val_cached {
+                                            Some(v) => v.clone(),
+                                            None => {
+                                                let v = self.eval(decl, &cxt.env, recv_tm);
+                                                recv_val_cached = Some(v.clone());
+                                                v
+                                            }
+                                        };
+                                        match super::project(&rv, &bname) {
+                                            Some(p) => p,
+                                            None => Val::Obj(
+                                                Rc::new(rv),
+                                                bname.clone(),
+                                                List::new(),
+                                            ),
+                                        }
                                     };
                                     cty = self.closure_apply(decl, &closure, u);
                                 }
@@ -2024,6 +2037,7 @@ impl Infer {
                         .collect();
                     let mut impl_idx = 0usize;
                     let mut cty = e.ty.clone();
+                    let mut recv_val_cached: Option<Val> = None;
                     loop {
                         match self.force(decl, cty) {
                             Val::Pi(bname, _icit, bdom, closure) => {
@@ -2037,11 +2051,22 @@ impl Infer {
                                 {
                                     (**v).clone()
                                 } else {
-                                    let proj = Tm::Obj(
-                                        Box::new(recv_tm.clone()),
-                                        super::tmspan(&bname),
-                                    );
-                                    self.eval(decl, &cxt.env, &proj)
+                                    let rv = match &recv_val_cached {
+                                        Some(v) => v.clone(),
+                                        None => {
+                                            let v = self.eval(decl, &cxt.env, recv_tm);
+                                            recv_val_cached = Some(v.clone());
+                                            v
+                                        }
+                                    };
+                                    match super::project(&rv, &bname) {
+                                        Some(p) => p,
+                                        None => Val::Obj(
+                                            Rc::new(rv),
+                                            bname.clone(),
+                                            List::new(),
+                                        ),
+                                    }
                                 };
                                 cty = self.closure_apply(decl, &closure, u);
                             }
@@ -2561,6 +2586,13 @@ impl Infer {
                                     .collect();
                                 let mut ty = e.ty.clone();
                                 let mut impl_idx = 0;
+                                // 沿构造子 telescope 走依赖字段时，前置字段的值要从
+                                // 接收者上投影。接收者项在这里只求值一次：旧实现每个
+                                // 显式 binder 都 eval 一次 `recv.field`，等价于对
+                                // 每个前置字段重跑整棵接收者（module 类的 create 体
+                                // 有几十个字段，`.tree` 这类方法查找会重复执行几十次
+                                // 整个模块体）。值求值一次后，后续字段直接投影。
+                                let mut recv_val_cached: Option<Val> = None;
                                 while let Val::Pi(bname, _, bdom, closure) =
                                     self.force(decl, ty)
                                 {
@@ -2583,9 +2615,22 @@ impl Infer {
                                         impl_idx += 1;
                                         v
                                     } else {
-                                        let proj =
-                                            Tm::Obj(Box::new(tm.clone()), super::tmspan(&bname));
-                                        self.eval(decl, &cxt.env, &proj)
+                                        let rv = match &recv_val_cached {
+                                            Some(v) => v.clone(),
+                                            None => {
+                                                let v = self.eval(decl, &cxt.env, &tm);
+                                                recv_val_cached = Some(v.clone());
+                                                v
+                                            }
+                                        };
+                                        match super::project(&rv, &bname) {
+                                            Some(p) => p,
+                                            None => Val::Obj(
+                                                Rc::new(rv),
+                                                bname.clone(),
+                                                List::new(),
+                                            ),
+                                        }
                                     };
                                     ty = self.closure_apply(decl, &closure, u);
                                 }
