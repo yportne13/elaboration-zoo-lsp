@@ -283,6 +283,42 @@ fn let_binder_hover_and_unannotated_inlay() {
 }
 
 #[test]
+fn destructuring_let_inlay_anchors_at_pattern_end() {
+    with_stack(|| {
+        let src = concat!(
+            "enum Nat {\n",
+            "    zero\n",
+            "}\n",
+            "struct Tuple2[A, B] {\n",
+            "    _1: A\n",
+            "    _2: B\n",
+            "}\n",
+            "def f: Nat =\n",
+            "    let (a, b) = (zero, zero);\n",
+            "    a\n",
+        );
+        let (_, s) = run_surface(src);
+        let pat = at(src, "(a, b) =", 0);
+        let pat_end = (pat + "(a, b)".len()) as u32;
+        let let_end = (at(src, "let", 0) + "let".len()) as u32;
+        assert!(
+            s.inlay_hint.iter().any(|(o, l)| *o == pat_end && l == ": Tuple2[Nat, Nat]"),
+            "解构 let 的类型 inlay 应锚定在模式尾: {:?}",
+            s.inlay_hint
+        );
+        assert!(
+            !s.inlay_hint.iter().any(|(o, _)| *o == let_end),
+            "解构 let 不应把 inlay 挂到 let 后面: {:?}",
+            s.inlay_hint
+        );
+        assert!(
+            s.hover_entry_at(0, at(src, "let", 0)).is_none(),
+            "合成的解构绑定不应在 let 关键字上产生 hover"
+        );
+    });
+}
+
+#[test]
 fn tuple_element_hover_is_most_specific() {
     with_stack(|| {
         let src = concat!(

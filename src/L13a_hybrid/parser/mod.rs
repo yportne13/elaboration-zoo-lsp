@@ -1120,11 +1120,19 @@ fn fun_or_spine<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
 
 fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Raw> {
     let simple_lhs = smolstr(Ident).or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_"))));
-    let tuple_lhs = paren(
-        smolstr(Ident)
-            .or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_"))))
-            .many1_sep((kw(T![,]), kw(EndLine).many0())),
-    );
+    // 解构模式的 span 取**整个括号组**（`(` 到 `)`）：合成的临时绑定代表的是
+    // 这个模式整体，观察面（hover/inlay）必须锚在模式上，不能借用 `let`
+    // 关键字的 span（否则无注解 let 的类型 inlay 会被挂到 `let` 后面）。
+    let tuple_item = smolstr(Ident)
+        .or_far(kw(Hole).map(|s| s.map(|_| SmolStr::new("_"))));
+    let tuple_lhs = (
+        kw(LParen),
+        kw(EndLine).option(),
+        tuple_item.many1_sep((kw(T![,]), kw(EndLine).many0())),
+        kw(EndLine).option(),
+        kw(RParen),
+    )
+        .map(|(lp, _, ids, _, rp)| ((lp + rp).map(|_| ()), ids));
     (
         kw(LetKeyword),
         tuple_lhs
@@ -1145,12 +1153,12 @@ fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             // `let _tk = v; let x = _tk._1; let y = _tk._2; body`
             // （TupleN 的字段就是 `_1.._n`；来源是 L13 表面 —— 真实示例
             //  `adder_proof` 的 `let (sum, co) = full_adder(…)` 即此）。
-            if let Some(ids) = tuple {
+            if let Some((lhs_span, ids)) = tuple {
                 let tmp = SmolStr::new(format!("_tk{}", let_kw.start_offset));
                 let mut out = body;
                 for (i, id) in ids.iter().enumerate().rev() {
                     let proj = Raw::Obj(
-                        Box::new(Raw::Var(let_kw.map(|_| tmp.clone()))),
+                        Box::new(Raw::Var(lhs_span.map(|_| tmp.clone()))),
                         id.clone().map(|_| SmolStr::new(format!("_{}", i + 1))),
                     );
                     out = Raw::Let(
@@ -1161,7 +1169,7 @@ fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
                     );
                 }
                 return Raw::Let(
-                    let_kw.map(|_| tmp.clone()),
+                    lhs_span.map(|_| tmp.clone()),
                     Box::new(ann.unwrap_or(Raw::Hole)),
                     Box::new(val),
                     Box::new(out),
