@@ -2182,7 +2182,6 @@ impl Infer {
         tm: Tm,
         receiver_span: Span<()>,
     ) -> Result<Option<(Tm, Val)>, Error> {
-        let recv_disp = pretty_tm(0, cxt.names(), &tm);
         let decl = cxt.decl();
         // L12 Val 级求解：接收者类型直接作为断言第 1 实参（不再经 Typ 桥）。
         // 门槛与原 to_typ 同口径：只有可作类型的接收者才尝试 trait 候选，
@@ -2205,15 +2204,10 @@ impl Infer {
         // 观察面：接收者类型上可用的 trait/inherent 方法补全（与 L13 的
         // failure/success 双路径补全同口径——补全键统一指向接收者 span）。
         if self.lsp_collect {
-            let defs: Vec<(String, Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>)> =
-                self.trait_definition
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.2.clone()))
-                    .collect();
             let recv_is_sum = matches!(&recv_typ, Val::Sum(..) | Val::SumCase { .. });
             let mut seen: Vec<String> = Vec::new();
-            for (tn, methods) in defs {
-                let ok = self.trait_solver.receiver_match_count(&tn, &recv_typ) > 0
+            for (tn, (_, _, methods)) in self.trait_definition.iter() {
+                let ok = self.trait_solver.receiver_match_count(tn, &recv_typ) > 0
                     || (tn.starts_with("$inherent") && recv_is_sum);
                 if !ok {
                     continue;
@@ -2243,8 +2237,6 @@ impl Infer {
         }
         // 通配实参（out 位/后续参数）：未解 Flex 在 val_match 里匹配一切。
         let wildcard = Val::Flex(MetaVar(u32::MAX), List::new());
-        // clone 方法表（旧实现同款；trait_wrap 每调用一次的已知成本项）
-        let table = self.trait_definition.clone();
         // 期望类型提示（2026-12-09，旧 L13a 修法回移植）：`check` 在投影位置设置；
         // 只在同名方法、且该 trait 恰有一个 out 位时生效。
         let hint: Option<Val> = self
@@ -2254,7 +2246,9 @@ impl Infer {
             .map(|(_, e)| e.clone());
         let mut traits = Vec::new();
         let mut has_method = false;
-        for (trait_name, (trait_params, out_param, methods)) in table.iter() {
+        // 直接借用方法表：旧实现每次 trait_wrap 都深克隆整张
+        // trait_definition（含每个 trait 的全部方法 Raw）。
+        for (trait_name, (trait_params, out_param, methods)) in self.trait_definition.iter() {
             let Some(method) = methods.iter().find(|m| m.0.data == t.data) else {
                 continue;
             };
@@ -2319,6 +2313,8 @@ impl Infer {
         )) = traits.into_iter().next()
         else {
             if has_method {
+                // 只在错误路径才渲染接收者（成功派发不付 pretty 成本）。
+                let recv_disp = pretty_tm(0, cxt.names(), &tm);
                 return Err(Error::new(format!(
                     "`{}`: has no object `{}`",
                     recv_disp, t.data
@@ -2462,17 +2458,26 @@ impl Infer {
         // 事后 insert 隐式参数并 `Tm::App` 到 `tm` 上。
         let (shim_tm, shim_ty) = self.infer_expr(cxt, decl_raw)?;
         let (ins_tm, ins_ty) = self.insert(cxt, Ok((shim_tm, shim_ty)))?;
-        let recv_val = self.eval(decl, &cxt.env, &tm);
         match self.force(decl, ins_ty) {
             Val::Pi(_, icit, dom, cl) => {
                 self.unify_catch(decl, cxt, recv_typ.clone(), (*dom).clone())?;
-                let ret_ty = self.closure_apply(decl, &cl, recv_val);
+                // 返回类型若与接收者 binder 无关，不必求值接收者（module 类的
+                // 方法返回类型如 `ModuleTree` 就与 this 无关）。
+                let ret_ty = if tm_uses_env_slot(&cl.1, 0, 0) {
+                    let recv_val = self.eval(decl, &cxt.env, &tm);
+                    self.closure_apply(decl, &cl, recv_val)
+                } else {
+                    self.closure_apply(decl, &cl, Val::U(0))
+                };
                 Ok(Some((
                     Tm::App(Box::new(ins_tm), Box::new(tm), icit),
                     ret_ty,
                 )))
             }
-            _ => Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data))),
+            _ => {
+                let recv_disp = pretty_tm(0, cxt.names(), &tm);
+                Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data)))
+            }
         }    }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
@@ -2898,9 +2903,16 @@ impl Infer {
                 if let Some(ty) = tuple_arg_ty {
                     self.push_hover(cxt, u_span, u_span, ty);
                 }
+                // 返回类型闭包体不引用本实参 binder 时，不需要求值实参来实例化
+                // 返回类型（避免 module 类方法调用在类型检查期重跑 create）。
+                let ret_ty = if tm_uses_env_slot(&b_closure.1, 0, 0) {
+                    self.closure_apply(decl, &b_closure, self.eval(decl, &cxt.env, &u_checked))
+                } else {
+                    self.closure_apply(decl, &b_closure, Val::U(0))
+                };
                 Ok((
-                    Tm::App(Box::new(t), Box::new(u_checked.clone()), i),
-                    self.closure_apply(decl, &b_closure, self.eval(decl, &cxt.env, &u_checked)),
+                    Tm::App(Box::new(t), Box::new(u_checked), i),
+                    ret_ty,
                 ))
             }
 

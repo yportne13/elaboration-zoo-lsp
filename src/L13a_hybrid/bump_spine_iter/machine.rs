@@ -1498,10 +1498,14 @@ impl Machine {
                     (a, &*cell)
                 };
                 let u_checked = self.check(bump, cxt, u, a)?;
-                let arg_v = self.eval(bump, &decls, cxt.env, u_checked);
-                // t u : B[x |-> u]
-                let ty = {
+                // t u : B[x |-> u]；B 不引用本实参 binder 时不必求值实参
+                // （与参考版同步：避免 module 类方法调用在检查期重跑 create）。
+                let ty = if tm_uses_env_slot(bcell.body, 0, 0) {
+                    let arg_v = self.eval(bump, &decls, cxt.env, u_checked);
                     let env = env_ext(bump, bcell.env, arg_v);
+                    self.eval(bump, &decls, env, bcell.body)
+                } else {
+                    let env = env_ext(bump, bcell.env, v_u(0));
                     self.eval(bump, &decls, env, bcell.body)
                 };
                 Ok((bump.alloc(Tm::App(t, u_checked, i)), ty))
@@ -1628,10 +1632,6 @@ impl Machine {
         x: &Raw,
         tm: &'a Tm<'a>,
     ) -> Result<Option<(&'a Tm<'a>, V)>, Error> {
-        let recv_disp = {
-            let q = export(tm);
-            pretty_tm(0, types_names_list(cxt.types), &q)
-        };
         // L12 Val 级：接收者类型深解码成参考 Val，作为断言第 1 实参；
         // 门槛同参考版 trait_wrap（可作类型：Sum / U / 裸 Rigid）。
         let recv_typ = {
@@ -1648,10 +1648,9 @@ impl Machine {
             return Ok(None);
         }
         let wildcard = CVal::Flex(crate::L13a_hybrid::MetaVar(u32::MAX), crate::list::List::new());
-        let table = self.tstate.definition.clone();
         let mut traits = Vec::new();
         let mut has_method = false;
-        for (trait_name, (trait_params, out_param, methods)) in table.iter() {
+        for (trait_name, (trait_params, out_param, methods)) in self.tstate.definition.iter() {
             let Some(method) = methods.iter().find(|m| m.0.data == t) else {
                 continue;
             };
@@ -1678,6 +1677,10 @@ impl Machine {
             traits.into_iter().next()
         else {
             if has_method {
+                let recv_disp = {
+                    let q = export(tm);
+                    pretty_tm(0, types_names_list(cxt.types), &q)
+                };
                 return Err(Error::new(format!("{}: has no object {}", recv_disp, t)));
             }
             return Ok(None);
