@@ -21,6 +21,18 @@ use TokenKind::*;
 
 use super::empty_span;
 
+/// 解析热路径上的调试开关一次读取：`env::var_os` 每次都会锁进程环境
+/// （Windows 上 µs 级），而 `expand_derives` 逐文件、decl-macro 逐规则都会
+/// 走到这里。与 mod.rs 的 `L12_DEBUG_ON` 同口径；只影响调试打印。
+static DERIVE_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_DERIVE_DBG").is_some());
+static DECL_MACRO_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_DECL_MACRO_DBG").is_some());
+/// `L13A_DUMP_DECL_MACROS=<dir>`：逐次 `env::var_os` 还要取到值（分配），
+/// 一次读取后沿用 `Option<OsString>`。
+static DUMP_DECL_MACROS_DIR: std::sync::LazyLock<Option<std::ffi::OsString>> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_DUMP_DECL_MACROS"));
+
 #[derive(Debug, Clone, Copy)]
 pub enum BaseMsg {
     Expect(TokenKind),
@@ -403,64 +415,10 @@ fn span_of(s: &Span<ErrMsg>) -> Option<Span<()>> {
 
 /// 带位置的解析入口：[`parser`] 的契约 + 错误位置（供 LSP/诊断消费）。
 pub fn parser_with_span(input: &str, id: u32) -> Result<Vec<Decl>, ParseError> {
-    match lex::lex(Span {
-        data: input,
-        start_offset: 0,
-        end_offset: input.len() as u32,
-        path_id: id,
-    }) {
-        Some((_, ret)) => {
-            // macro_rules 状态：错误流 + 规则表（内置 stringify）+ 展开记录。
-            let mut err_collect: MacroState = (vec![], Default::default(), vec![]);
-            Rc::make_mut(&mut err_collect.1)
-                .entry("stringify".to_owned())
-                .or_insert_with(|| {
-                    Rc::new(vec![MacroRule {
-                        matcher: MacroMatcher::Metavar {
-                            name: empty_span(SmolStr::new("")),
-                            fragment: MacroFragment::Ident,
-                        },
-                        transcriber: MacroTranscriber::BuiltIn,
-                        def_start_offset: None,
-                        def_end_offset: None,
-                        def_path_id: None,
-                    }])
-                });
-            match p_top.many1_sep(kw(EndLine).many1()).parse(&ret, &mut err_collect) {
-                Ok((rest, opts)) => {
-                    let decls: Vec<Decl> = opts.into_iter().flatten().collect();
-                    // **derive 展开**（L13 的 `expand_derives` 同位）：宏展开完成后、
-                    // 精化之前把 `#[derive(Bundle/HdlEnum/Show)]` 与 `impl IMasterSlave`
-                    // 展开成普通 decl。展开器本体在 `derive.rs`（L13 同源移植）。
-                    let (decls, derive_errors) = expand_derives(decls);
-                    if rest.is_empty() {
-                        // 展开期的错误（如 `impl IMasterSlave for X` 缺 derive）按
-                        // 解析错误上报——绝不静默丢弃。
-                        if let Some(e) = derive_errors.into_iter().next() {
-                            let span = span_of(&e.msg);
-                            return Err((format!("derive error: {}", e.msg.data), span));
-                        }
-                        Ok(decls)
-                    } else {
-                        let t = &rest[0];
-                        Err((
-                            format!(
-                                "parse error: leftover token `{}` @ {},{}",
-                                t.data.0, t.start_offset, t.end_offset
-                            ),
-                            Some(t.to_span()),
-                        ))
-                    }
-                }
-                Err(e) => {
-                    let span = span_of(&e.msg)
-                        .or_else(|| err_collect.0.first().and_then(|c| span_of(&c.msg)));
-                    Err(("parse error".to_owned(), span))
-                }
-            }
-        }
-        None => Err(("parse error".to_owned(), None)),
-    }
+    // 无外部宏表就是 `parser_with_macros_full` 的 `global = empty` 情形；
+    // 共用同一条 lex → 宏展开 → derive 展开 → 残余 token/错误定位的管线，
+    // 不再维护第二份逐字节复制出来的副本（错误文案与位置两处必须永远一致）。
+    parser_with_macros_full(input, id, &Default::default()).0
 }
 
 
@@ -600,7 +558,7 @@ fn raw_ctor_span(r: &Raw) -> Option<Span<()>> {
 /// 逐 decl 展开 `#[derive(...)]`（Bundle / HdlEnum / Show），并把
 /// `impl IMasterSlave for X` 的端口方向规格替换成生成的方向化方法。
 fn expand_derives(decls: Vec<Decl>) -> (Vec<Decl>, Vec<IError>) {
-    if std::env::var_os("L13A_DERIVE_DBG").is_some() {
+    if *DERIVE_DBG_ON {
         for d in decls.iter() {
             if let Decl::Derive { traits, decl } = d {
                 eprintln!("[derive-dbg] {} traits={:?} inner-kind={}",
@@ -2247,7 +2205,7 @@ fn p_top<'a: 'b, 'b>(
             // 否则调用体（`basicDecls[w: Nat] { … }`）会被当成 leftover 再解析一遍。
             let mr = rule.matcher.to_parser().parse(after, state);
             if let Err(e) = &mr {
-                if std::env::var_os("L13A_DECL_MACRO_DBG").is_some() {
+                if *DECL_MACRO_DBG_ON {
                     eprintln!("[decl-macro] {} rule err {:?}", input[0].data.0, e.msg);
                 }
             }
@@ -2288,7 +2246,7 @@ fn p_top<'a: 'b, 'b>(
                     continue;
                 }
             };
-            if let Some(dir) = std::env::var_os("L13A_DUMP_DECL_MACROS") {
+            if let Some(dir) = DUMP_DECL_MACROS_DIR.as_deref() {
                 let path = format!(
                     "{}/expansion_{}.txt",
                     dir.to_string_lossy(),
@@ -2457,4 +2415,3 @@ fn test_whole_file_fail() {
     let input = "enum Void {\n    zero\n";
     assert_eq!(parser(input, 0).unwrap_err(), "parse error");
 }
-

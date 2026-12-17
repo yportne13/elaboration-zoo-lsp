@@ -11,6 +11,14 @@ use crate::{parser_lib::Span, parser_lib_resilient::Parser};
 use super::lex::TokenKind;
 use super::{TokenNode, IError, HashMap, ErrMsg, BaseMsg, string, p_raw, p_pi_binder, empty_span, owned_tokens_to_string, ParserExt, kw, MacroState, MacroExpansionInfo};
 
+/// 宏匹配热路径上的调试开关一次读取：`env::var_os` 每次都会锁进程环境
+/// （Windows 上 µs 级），而这两处按 metavar / 展开逐个求值。与 mod.rs 的
+/// `L12_DEBUG_ON` 同口径；只影响调试打印，默认全关。
+static FRAG_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_FRAG_DBG").is_some());
+static FRAG_OK_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_FRAG_OK").is_some());
+
 pub type OwnedToken = Span<(String, TokenKind)>;
 pub type OwnedTokenSlice = [Span<(String, TokenKind)>];
 
@@ -91,7 +99,7 @@ impl MacroMatcher {
                                 path_id: t.path_id,
                             }).collect())])),
                         MacroFragment::Name(mname) => {
-                            if std::env::var_os("L13A_FRAG_DBG").is_some() {
+                            if *FRAG_DBG_ON {
                                 eprintln!("[frag] {} at first={:?}", mname.data, input.first().map(|t| t.data.0));
                             }
                             state.1.get(mname.data.as_str()).cloned().and_then(|x| x.iter()
@@ -136,7 +144,7 @@ impl MacroMatcher {
                                         Ok((i, vec![(name.data.to_string(), t)]))
                                     })
                             }).map(|r| {
-                                if std::env::var_os("L13A_FRAG_OK").is_some() {
+                                if *FRAG_OK_ON {
                                     eprintln!("[frag-ok] {} first={:?} consumed={}", mname.data, input.first().map(|t| t.data.0), input.len().saturating_sub(r.0.len()));
                                 }
                                 r

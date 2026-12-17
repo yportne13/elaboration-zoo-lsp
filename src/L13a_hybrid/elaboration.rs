@@ -18,6 +18,15 @@ use super::{
     unification::PartialRenaming,
 };
 
+/// 调试开关一次读取：`env::var_os` 每次都会锁进程环境（Windows 上 µs 级），
+/// 而下面这些判断在 namespace / trait 派发的匹配热路径上（每次绑定、每次
+/// 方法候选都要走一次）。与 mod.rs 的 `L12_DEBUG_ON` 同口径：只控制调试
+/// 打印，默认全关，不参与任何语义判定。
+static NS_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_NS_DBG").is_some());
+static TW_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_TW_DBG").is_some());
+
 /// `t` 是否在 `depth` 层局部 binder 之下仍引用环境槽 `target`（当前 Pi 的
 /// 参数在槽 0）。构造子 telescope 用它判断「这个 binder 的值是否可能进入
 /// 后续字段类型」：返回 `false` 时可以安全地传占位值而不求值真实接收者字段。
@@ -132,7 +141,7 @@ fn match_val_pat_inner(pat: &Val, goal: &Val, subst: &mut rustc_hash::FxHashMap<
         (Val::Rigid(l, sp), _) if sp.is_empty() => match subst.get(&l.0) {
             Some(bound) => vals_same(bound, goal),
             None => {
-                if std::env::var_os("L13A_NS_DBG").is_some() {
+                if *NS_DBG_ON {
                     eprintln!("[mvp] bind lvl {} := {:?}", l.0, goal);
                 }
                 subst.insert(l.0, goal.clone());
@@ -712,10 +721,12 @@ impl Infer {
                                 // binding_name 已设）用真名字求值 ⇒ 同形不同值
                                 // （`TimeoutHandle[[], [3]] == TimeoutHandle[[], [3]]`，18-utils）。
                                 let saved_bn = self.binding_name.replace(n.data.clone());
-                                let v_tm = self.check(&a_cxt, v.clone(), ty_val.clone());
+                                // 字段值在这里只做**校验**并解出它的类型（写进 ty_val 的
+                                // meta）：检查出的 Tm 不保留，create 体里会按声明序重新
+                                // 检查并绑定字段值。
+                                let v_checked = self.check(&a_cxt, v.clone(), ty_val.clone());
                                 self.binding_name = saved_bn;
-                                let v_tm = v_tm?;
-                                let _ = v_tm;
+                                v_checked?;
                                 let solved = self.force(&a_cxt.decl, ty_val.clone());
                                 // **在 a_cxt 层级 quote**（不是外层）：未注解字段的类型可能
                                 // 引用 `bn`/先前字段（它们的层级在 a_cxt 里才在范围内）。
@@ -729,21 +740,24 @@ impl Infer {
                                 let deep = self.quote(&a_cxt.decl, a_cxt.lvl, solved.clone());
                                 let target_lvl = cxt.lvl.0 + params.len() as u32;
                                 let amount = a_cxt.lvl.0.saturating_sub(target_lvl);
-                                let ty_tm2 = match super::shift_down_tm(deep, amount, 0) {
-                                    Some(t) => t,
-                                    None => {
-                                        return Err(Error::new(format!(
-                                            "class 字段 `{}` 的类型依赖 `bn` 或先前字段，无法作为结构体字段类型（请显式注解）",
-                                            n.data
-                                        )))
-                                    }
-                                };
+                                // 这里只要**可表示性判定**：下移结果本身不再使用——存进
+                                // 预检查表的是层级无关的 `Val`（QEntry::Type，见
+                                // `intern_quoted_type`），使用处按当时的层级重新 quote。
+                                // 下移失败 = 该类型引用了 bn/先前字段，无法作为 struct
+                                // 字段类型：诚实地报错（而不是 panic 或静默错位）。
+                                if super::shift_down_tm(deep, amount, 0).is_none() {
+                                    return Err(Error::new(format!(
+                                        "class 字段 `{}` 的类型依赖 `bn` 或先前字段，无法作为结构体字段类型（请显式注解）",
+                                        n.data
+                                    )));
+                                }
                                 // 让**后续**字段看得到本字段（L13 Phase A 的 define 同款）
                                 let qa = self.quote(&a_cxt.decl, a_cxt.lvl, solved.clone());
                                 a_cxt = a_cxt.bind(n.clone(), Rc::new(qa), solved.clone());
-                                // 存的是**类型项**：它自己的类型是宇宙（`Quoted` 只作类型用，
-                                // 例如生成 enum 的字段类型），不是字段值的类型值。
-                                let _ = ty_tm2;
+                                // 存的是**类型值**（层级无关）：使用处 `Raw::Quoted` 的
+                                // `QEntry::Type` 臂按当时层级重新 quote；它自己的类型是宇宙
+                                // （`Quoted` 只作类型用，例如生成 enum 的字段类型），不是字段
+                                // 值的类型值。
                                 let idx = self.intern_quoted_type(solved.clone());
                                 fields.push((n.clone(), Raw::Quoted(idx)));
                             }
@@ -1798,7 +1812,7 @@ impl Infer {
         if !match_val_pat(&pat, &recv_norm, &mut subst) {
             return None;
         }
-        if std::env::var_os("L13A_NS_DBG").is_some() {
+        if *NS_DBG_ON {
             eprintln!(
                 "[ns] {} recv_norm = {}",
                 qualified,
@@ -1814,7 +1828,7 @@ impl Infer {
                 return None;
             };
             let v = self.force_deep(decl, subst.get(&lvl.0)?.clone());
-            if std::env::var_os("L13A_NS_DBG").is_some() {
+            if *NS_DBG_ON {
                 eprintln!("[ns] {} binder arg = {:?}", qualified, v);
             }
             let idx = {
@@ -2286,7 +2300,7 @@ impl Infer {
                     .is_some(),
                 _ => self.trait_solver.synth(assertion).is_some(),
             };
-            if std::env::var_os("L13A_TW_DBG").is_some() {
+            if *TW_DBG_ON {
                 eprintln!("[trait_wrap] method={} trait={} synth={} args={:?}", t.data, trait_name, synth_ok, args);
                 if let Some(insts) = self.trait_solver.class_instances.get(trait_name.as_str()) {
                     for inst in insts.iter().take(3) {

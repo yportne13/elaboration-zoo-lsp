@@ -14,6 +14,12 @@ use std::rc::Rc;
 use super::{Cxt, Error, Infer};
 use super::parser::MacroRule;
 
+/// 装载期调试开关一次读取：`env::var_os` 每次都要锁进程环境（Windows 上 µs 级），
+/// 而这条判断在每条声明上都会走到。与 mod.rs 的 `L12_DEBUG_ON` 同口径；
+/// 只影响调试打印，默认全关。
+static LVL_DBG_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_LVL_DBG").is_some());
+
 /// core prelude 文件清单（顺序即依赖序；与分子目录下的真实文件一一对应）。
 pub const PRELUDE_CORE: &[(&str, &str)] = &[
     ("op", include_str!("../prelude/core/op.typort")),
@@ -40,6 +46,18 @@ pub fn load_core(
     load_list(infer, PRELUDE_CORE)
 }
 
+/// 丢弃装载期的临时状态。声明边界上**不存在**存活的 `MetaSnapshot`
+/// （它只是各合一入口的局部值，必在返回前 restore），所以 `meta_undo`
+/// 里的条目已无消费者——它只是已完成回滚的历史；留下只会随常驻 prelude
+/// 状态占内存，并被每个 LSP 文件轮的 `Infer::clone` 深拷。
+/// `simpl_cache` 是纯记忆化（键为 `Decls::ver`，值是 `simpl_decl` 的纯函数
+/// 结果）：清掉后按需重建同一张表，语义不变，只是不再把历史快照表
+/// （实测 70 张 / 约 7.8 万条 `Rc<DeclEntry>`）留到装载结束。
+fn release_load_transients(infer: &mut Infer) {
+    infer.meta_undo = Vec::new();
+    infer.simpl_cache.borrow_mut().clear();
+}
+
 /// 装载指定的 prelude 子集（顺序即依赖序）。测试用它把"已能装载的部分"与
 /// "尚未支持的宏"分开断言。
 pub fn load_list(
@@ -63,7 +81,7 @@ pub fn load_list(
                 .infer_owned(cxt, d)
                 .map_err(|e| Error::new(format!("prelude {name}: `{dname}`: {}", e.0)))?;
             cxt = nc;
-            if std::env::var_os("L13A_LVL_DBG").is_some() {
+            if *LVL_DBG_ON {
                 eprintln!("[lvl] {name}: `{dname}` lvl {} -> {}", before.0, cxt.lvl.0);
             }
         }
@@ -75,11 +93,13 @@ pub fn load_list(
         if *name == "bool" {
             cxt = super::cxt::Cxt::register_str_eq_bool(infer, cxt);
         }
+        release_load_transients(infer);
     }
     // HDL prelude 之后注册 `vconnT`（签名提到 ModuleTree/Expr——L13 同位置）。
     if cxt.decl_get("ModuleTree").is_some() && cxt.decl_get("Expr").is_some() {
         cxt = super::cxt::Cxt::register_vconn_builtin(infer, cxt);
     }
+    release_load_transients(infer);
     Ok((cxt, macros))
 }
 
@@ -104,6 +124,41 @@ fn fresh_issue_lines(infer: &Infer, cursor: &mut usize) -> Vec<String> {
         .collect();
     *cursor = text.len();
     fresh
+}
+
+/// 一个已精化 decl 的 **println 渲染 → 自检告警排水 → 追加输出** 序列
+/// （`run_with_list` 与 `run_with_list_surface` 共用，顺序是输出契约）。
+///
+/// 先把 println 的参数归一化：`moduleTreeVL(...)` 等调用在 nf 期才会跑
+/// create/tree，进而触发 HDL042/HDL004 等自检告警。L13 reference 在 infer
+/// 阶段已归一化 println，所以它的告警出现在该 println 输出**之前**；若先
+/// 排水再 nf，告警会落到下一 decl（08d 的 HDL042 错位一行）。
+/// 返回渲染好的 println 文本（观察面要另存 `println_spans` 时用）。
+fn finish_decl_output(
+    infer: &mut Infer,
+    cxt: &Cxt,
+    decl: super::DeclTm,
+    out: &mut String,
+    issue_cursor: &mut usize,
+) -> Option<String> {
+    let rendered = match decl {
+        super::DeclTm::Println(x) => {
+            Some(super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x)))
+        }
+        _ => None,
+    };
+    // HDL/typort 自检告警：与 L13 reference run_with_prelude 同点位、
+    // 同 [hdl][warning] 格式追加到返回文本。
+    for line in fresh_issue_lines(infer, issue_cursor) {
+        out.push_str(&super::surface::format_check_warning(&line));
+        out.push('\n');
+    }
+    if let Some(rendered) = rendered {
+        out.push_str(&rendered);
+        out.push('\n');
+        return Some(rendered);
+    }
+    None
 }
 
 /// 用**指定** prelude 子集装载后的上下文跑用户源；返回 println 输出（与 `run` 同口径）。
@@ -132,26 +187,7 @@ pub fn run_with_list(
     for tm in decls {
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
-        // 先把 println 的参数归一化：moduleTreeVL(...) 等调用在 nf 期才会跑
-        // create/tree，进而触发 HDL042/HDL004 等自检告警。L13 reference 在
-        // infer 阶段已归一化 println，所以它的告警出现在该 println 输出**之前**；
-        // 若此处先排水再 nf，告警会落到下一 decl（08d 的 HDL042 错位一行）。
-        let rendered = match x {
-            super::DeclTm::Println(x) => {
-                Some(super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x)))
-            }
-            _ => None,
-        };
-        // HDL/typort 自检告警：与 L13 reference run_with_prelude 同点位、
-        // 同 [hdl][warning] 格式追加到返回文本。
-        for line in fresh_issue_lines(&infer, &mut issue_cursor) {
-            out += &super::surface::format_check_warning(&line);
-            out += "\n";
-        }
-        if let Some(rendered) = rendered {
-            out += &rendered;
-            out += "\n";
-        }
+        let _ = finish_decl_output(&mut infer, &cxt, x, &mut out, &mut issue_cursor);
     }
     Ok(out)
 }
@@ -329,19 +365,9 @@ pub fn run_with_list_surface(
         };
         let (x, _, nc) = infer.infer_owned(cxt, tm)?;
         cxt = nc;
-        let rendered = match x {
-            super::DeclTm::Println(x) => {
-                Some(super::pretty_tm(0, cxt.names(), &infer.nf(cxt.decl(), &cxt.env, x)))
-            }
-            _ => None,
-        };
-        for line in fresh_issue_lines(&infer, &mut issue_cursor) {
-            out += &super::surface::format_check_warning(&line);
-            out += "\n";
-        }
-        if let Some(rendered) = rendered {
-            out += &rendered;
-            out += "\n";
+        if let Some(rendered) =
+            finish_decl_output(&mut infer, &cxt, x, &mut out, &mut issue_cursor)
+        {
             if let Some(span) = println_span {
                 infer.push_println_span(span, &rendered);
             }
@@ -876,19 +902,6 @@ println(nat_to_bool zero)
             "实际输出: {out}"
         );
     }
-    /// **待完成**：整份 core prelude（第 11 个文件 `vec.typort` 起）。
-    ///
-    /// `vec` 的「值级索引参数」与「索引族方法派发」两层都已修：
-    /// 前者取参数的值作实例实参；后者走**命名空间派发**（inherent 方法另有
-    /// `Type.method` 限定 def，`Obj` 兜底按接收者类型的具体参数显式应用）。
-    ///
-    /// 当前卡在第 14 个文件 `string.typort`：`str_repeat` 里 `+` 的投影落在非 `Sum`
-    /// 接收者上（见 docs §16；与「部分应用」残留同源，属下一层）。
-    /// **整核绿**：全部 15 个 core prelude 文件装载 + 用户程序跑出正确结果。
-    ///
-    /// 这条曾经 `#[ignore]`，卡点依次是 `calc` 宏 matcher（§8）、`vec` 索引 impl（§10）、
-    /// `vec`/`list` 的索引族派发（§14/§16）、`string` 的基元类型派发（§17）。
-    #[test]
     /// **真实证明文件**（在完整 15 文件 core prelude 之上）：
     /// `rfl` 反射、prelude 归纳引理（`add_comm` / `add_assoc`）、`calc` 链式证明，
     /// 并以计算出的 `Nat` 输出作为可观测断言。
@@ -929,6 +942,7 @@ println(two * two)
             "2 * 2 应为 4，实际: {out}"
         );
     }
+    #[test]
     fn prelude_core_full_loads_and_runs_user_program() {
         let out = run_with_core_prelude("println(2 + 2)\n", 0).expect("prelude + 表达式应通过");
         assert_eq!(

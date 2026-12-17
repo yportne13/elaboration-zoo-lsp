@@ -516,7 +516,10 @@ fn parse_block_items<'a: 'b, 'b>(
     // 每项：Expr(raw) | Let(name, ty, val) | Assign(raw)
     enum Item {
         Expr(Raw),
-        Let(Raw, Raw), // (binder-var, value)；类型一律 Hole（由精化器推断）
+        /// `let name : ty = value`；`ty` 是源码注解（省略时为 `Raw::Hole`，
+        /// 由精化器推断）。注解必须原样进 `Raw::Let` 的注解槽被检查，
+        /// 不能解析完就丢掉。
+        Let(Raw, Raw, Raw), // (binder-var, type-annotation, value)
     }
     let mut items: Vec<Item> = Vec::new();
     let mut last_binder: Option<Raw> = None;
@@ -559,8 +562,7 @@ fn parse_block_items<'a: 'b, 'b>(
                 input = skip_endlines(&input[1..]);
             }
             last_binder = Some(Raw::Var(name.clone()));
-            items.push(Item::Let(Raw::Var(name), v));
-            let _ = ty;
+            items.push(Item::Let(Raw::Var(name), ty, v));
             continue;
         }
         // 表达式或 `:=` 驱动语句
@@ -593,7 +595,7 @@ fn parse_block_items<'a: 'b, 'b>(
     // 右折成嵌套 let；块值取最后一项（最后是 let 时取被绑定的名字）
     let mut acc = match items.pop() {
         Some(Item::Expr(e)) => e,
-        Some(Item::Let(n, v)) => {
+        Some(Item::Let(n, ty, v)) => {
             // 最后一项是 `let`：块值 = 被绑定的名字，且这次绑定必须真的发生
             // （否则块体里的引用会因为绑定被折叠掉而「名字不在作用域」）。
             let name_span = match n {
@@ -602,7 +604,7 @@ fn parse_block_items<'a: 'b, 'b>(
             };
             Raw::Let(
                 name_span.clone(),
-                Box::new(Raw::Hole),
+                Box::new(ty),
                 Box::new(v),
                 Box::new(Raw::Var(name_span)),
             )
@@ -611,12 +613,12 @@ fn parse_block_items<'a: 'b, 'b>(
     };
     while let Some(item) = items.pop() {
         acc = match item {
-            Item::Let(n, v) => Raw::Let(
+            Item::Let(n, ty, v) => Raw::Let(
                 match n {
                     Raw::Var(s) => s,
                     _ => brace.clone().map(|_| SmolStr::new("_")),
                 },
-                Box::new(Raw::Hole),
+                Box::new(ty),
                 Box::new(v),
                 Box::new(acc),
             ),
@@ -842,5 +844,36 @@ mod expr_grammar_tests {
             Decl::Def { params, .. } => assert_eq!(params.len(), 1),
             other => panic!("期望 Def，得到 {other:?}"),
         }
+    }
+
+    /// 回归：块内 `let x : T = v` 的**类型注解**必须进入 `Raw::Let` 的注解槽。
+    /// 旧 `parse_block_items` 解析完注解就 `let _ = ty;` 丢掉、统一填 `Raw::Hole`，
+    /// 于是 `let x : String = zero` 被静默当作推断类型放过（注解不生效）。
+    #[test]
+    fn block_let_type_annotation_is_preserved() {
+        let r = body("{\n    let x : Nat = zero;\n    x\n}");
+        match &r {
+            Raw::Let(_, ty, _, _) => {
+                assert!(
+                    matches!(ty.as_ref(), Raw::Var(v) if v.data == "Nat"),
+                    "注解应原样保留为 Nat，得到 {ty:?}"
+                );
+            }
+            other => panic!("期望 Raw::Let，得到 {other:?}"),
+        }
+    }
+
+    /// 回归（语义）：注解真的被检查——`let x : String = zero` 必须报类型错，
+    /// 而 `let x : Nat = succ zero` 正常通过并算出结果。
+    #[test]
+    fn block_let_type_annotation_is_checked() {
+        let bad = "def t: Nat = {\n    let x : String = zero;\n    x\n}\n";
+        let err = crate::L13a_hybrid::prelude::run_with_core_prelude(bad, 0)
+            .expect_err("String 注解下 zero 必须被拒");
+        assert!(!err.0.is_empty(), "错误文案不应为空");
+        let good = "def t: Nat = {\n    let x : Nat = succ zero;\n    x\n}\nprintln(t)\n";
+        let out = crate::L13a_hybrid::prelude::run_with_core_prelude(good, 0)
+            .expect("Nat 注解应通过");
+        assert_eq!(out.trim(), "1", "实际输出: {out}");
     }
 }

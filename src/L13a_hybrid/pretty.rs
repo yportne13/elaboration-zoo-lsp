@@ -69,12 +69,6 @@ fn go_ix(ns: List<SmolStr>, ix: u32) -> String {
     format!("@{ix}")
 }
 
-/// `AppPruning` 只显示内核（它几乎总是 fresh_meta 的 `?m` 包装，
-/// pruning 只表示"元变量取哪些可见参数"，对显示无益）。
-fn go_app_pruning(prec: i32, ns: List<SmolStr>, t: &Tm) -> String {
-    pretty_tm(prec, ns, t)
-}
-
 /// 显示层的 Nat 归一：把构造子链（`Nat::succ(...Nat::zero)` / 限定名
 /// `Nat.succ(...Nat.zero)` 的应用链）压缩成十进制，与 L13 参考版的
 /// display quote_dec / pretty_nat 对齐。L13a 没有原生 Val::Nat，数字字面量
@@ -270,7 +264,10 @@ fn go(prec: i32, ns: List<SmolStr>, tm: &Tm, out: &mut String) {
             }
         }
         Tm::Meta(m) => out.push_str(&format!("?{}", m.0)),
-        Tm::AppPruning(t, _) => out.push_str(&go_app_pruning(prec, ns, t)),
+        // `AppPruning` 只显示内核（它几乎总是 fresh_meta 的 `?m` 包装，
+        // pruning 只表示"元变量取哪些可见参数"，对显示无益）：直接续写
+        // 同一个缓冲，不再经过一次 `pretty_tm` 的中转 String 分配。
+        Tm::AppPruning(t, _) => go(prec, ns, t, out),
         Tm::LiteralType => out.push_str("String"),
         Tm::LiteralIntro(span) => out.push_str(&span.data),
         Tm::Prim(name) => out.push_str(name),

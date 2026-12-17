@@ -91,7 +91,6 @@ impl Infer {
                         );
                     }
                     // 重新套上 Π（域用 normal quote）
-                    let mut names = cxt.names();
                     let mut tm = tail;
                     for (bname, dom) in binders.iter().rev() {
                         tm = Tm::Pi(
@@ -100,9 +99,9 @@ impl Infer {
                             Rc::new(self.quote(decl, l, dom.clone())),
                             Rc::new(tm),
                         );
-                        names = names.prepend(SmolStr::new(&*bname));
                     }
-                    let _ = names;
+                    // 名字表不需要手工前置：pretty 的 Pi 臂会按每层 binder 的
+                    // name_span 自行 `fresh` + `prepend`，正好与这条 Pi 链对齐。
                     return Some(pretty_tm(0, cxt.names(), &tm));
                 }
                 _ => return None,
