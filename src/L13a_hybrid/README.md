@@ -1,118 +1,125 @@
-# L12：canonical 层（trait 求解 Val 级重写 + Call 节点）
+# L13a_hybrid：L12 编译器核心 + L13 表面 / prelude（LSP 可选引擎）
 
-本层按“每章 = 上一章实现思路 + 本章新特性”重建（2026-11-17）：实现上
-**直接承接新 L11**——decl 表名字世界、`Rc<Val>` 内的值表示、σ 显式替换、
-逐臂 match、P1–P11、Type N 宇宙、trait/typeclass、macro_rules、可变全局/
-文件 IO builtin、层内 `tests.rs`、bump 孪生——只叠加本章增量：**trait 求解器
-Val 级重写**（去掉 L10/L11 的 `Typ` 桥接）与 **`Tm::Call`/`Val::Call` 内联
-节点基础设施**。
+本目录是 Typort 的**当前主力参考实现**：编译器内核直接来自 L12_canonical 的重建链
+（`Rc<Val>` 值表示、σ 显式替换、逐臂依赖模式匹配、Type N 宇宙、Val 级 trait 求解、
+macro_rules、可变全局 / IO builtin、`bump_spine_iter` 孪生），表面与 prelude 来自
+L13_namespace（`module` / `derive` 展开、运算符与字面量脱糖、core + HDL + show 全量
+prelude 装载、HDL 组合环检测、LSP 观察面）。2026-12-13 把旧「L13 parser + L12 编译器 +
+bridge 混成」的 L13a 原样备份为 `src/L13b_hybrid`（feature `l13b`，冻结），本层改为
+**单一实现**，不再走 bridge。
 
-## 1. Val 级 trait 求解（本章主体）
+`L13a_hybrid` 随 lib 默认编译，并作为 `Engine::L13a` 接入 `src/lib.rs`（`TYPORT_LSP_ENGINE=l13a`
+或扩展设置 `typort-hdl.cli-server.engine = "l13a"`；默认引擎仍是 twin/reference）。
+feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩阵入口的开关。
 
-- `typeclass.rs` 移除 `Typ` 世界：`Assertion { name: String, arguments: Vec<Val> }`、
-  `Instance { assertion, dependencies, lvl }`；实例匹配直接对 `Val` 做**单向
-  一阶匹配** `val_match`（只有实例侧裸 `Rigid` 可绑定；目标侧泛型 rigid 不得
-  被实例构造子吃掉），相等性用 `vals_eq_ground`。
-- 求解器仍是表驱动 Prolog（`Synth`：generator/resume 栈 + 断言表 + 答案缓存）；
-  本次保留 L11 的 `class_instances: FxHashMap<String, Vec<Instance>>` +
-  `assertion_table: Vec<(Assertion, TableEntry)>`（旧 L12 的 Vec 形态）。
-- 参考版接口：`solve_trait` 把 trait Sum 的非 out 位实参 `force_deep` 后直接
-  作为 Val 断言（任一仍为 `Flex` 则推迟）；`ImplDecl` 登记实例时实参也是 Val；
-  `trait_wrap` 用 Val 断言 + `Flex(MetaVar(u32::MAX))` 通配实参。
-- 孪生：新增 `v_to_val`（打包值 V 深解码成参考 Val，非构造子形态降级为永不匹配
-  标记），断言边界转成 Val 后交**同一 Synth**——与旧 L12 孪生的 `v_to_ref_val`
-  同款口径；`solve_multi_trait_ref` 的 unify 后宽松推进 + Def 臂严格求解不变。
-- trait 身份仍按 decl 名在 `trait_out_param` 判形（不新增 `is_trait` 变体，
-  沿用 L10/L11 重建口径）。
+## 1. 模块地图
 
-## 2. Call 内联节点（**2026-12-08 已整章移除**）
+| 文件 | 作用 |
+|---|---|
+| `mod.rs` | `Infer`、值/项表示（`Val` / `Tm`）、`eval`、`force`/`frcs`、`quote`、`Subst`（σ）与 occurs 检查 |
+| `elaboration.rs` | 双向类型检查（`check` / `infer_expr`）、`Raw` → `Tm`、class/create 精化、trait 派发入口 |
+| `unification.rs` | 转换检查与元变量求解（invert / prune / rename / solve / intersect）、模式特化 `SpecSolve`、`MATCH_CMP_BUDGET` |
+| `pattern_match.rs` | 依赖模式匹配编译：特化方程 + 覆盖性 / 可达性检查 |
+| `typeclass.rs` | 表驱动 Prolog 求解器 `Synth`（Val 级断言 / 实例，out 位提示与根目标候选过滤） |
+| `cxt.rs` | 检查上下文 `Cxt`、decl 表（`DeclEntry` / `Decls`）、builtin 注册 |
+| `struct_eq.rs` | 卡住 `Match` 的结构相等快路径（有界、不 force） |
+| `pretty.rs` / `raw_pretty.rs` | 值/项 pretty；源码注解类型回写（中缀算符、Nat 十进制显示） |
+| `surface.rs` / `observe.rs` | owned LSP 观察快照（hover / completion / inlay）与公开查询 API |
+| `shape.rs` | 无注解 def 的显示保真（match 形状回认 decl 名） |
+| `comb_cycles.rs` | HDL 组合环检测（Tarjan SCC，HDL030/031，从 L13 cxt.rs 原样移植） |
+| `parser/` | lexer / 语法 / macro_rules 引擎 / `#[derive(Bundle,HdlEnum,Show)]` 与 `IMasterSlave` 展开 / 运算符与数字脱糖（`ops.rs`） |
+| `prelude.rs` | core ⇒ hdl ⇒ show 的 prelude 文件清单与装载器；声明期模块自检；观察面 prelude 入口；示例矩阵探针 |
+| `bump_spine_iter/` + `bump_spine_iter.rs` | 同语义的极致性能孪生（`l12-twin` 门控，默认不编译） |
+| `tests.rs` / `lsp_tests.rs` | 主回归套件 / LSP 观察面回归（17 条） |
 
-**现状：本章不再有 `Tm::Call` / `Val::Call`。** 历史与理由：
+## 2. 正确性机制（摘要）
 
-- 2026-11-17 重建（`73d68cf2`）时引入，作为「供 L13 产品层使用」的值层透明外衣
-  （`force` 推进体、`v_app` 穿透、`quote`/`rename` 还原、`unify` 只比体）。
-- 同一次提交即写明 **「自动创建已停用」**：本章从不构造这两个节点，孪生侧也没有，
-  自动包会造成 ref/twin 显示分叉。⇒ 它们在本章**只被处理、从不被产生**，是死代码。
-- 2026-12-08 清理：整章移除（枚举变体 + 各走查臂）。清理后本章值与 L11 同构，
-  于是 L07 的「同名全局调用先比实参」捷径可直接生效——`mul_succ_left` 由 Err 转 Ok。
-  回归：`cargo test --lib L12_canonical`（89）、`--features l12-twin`
-  `l12_fast_parity`（137）、`l12_blackbox`（67 + 1 ignored）全绿。
-- L13 仍有自己的 `Val::Call(SmolStr, Spine, Rc<Val>)`（**不同表示**：Spine 而非
-  `Vec`，且**会被创建**——函数体卡在 `Match` 时包一层），不受本清理影响。
+- **σ 显式替换**：模式精化写成 `Val::VSub(Rc<Val>, Rc<Subst>)`；`frcs` 只在被解变量的读点
+  展开，spine / 构造子槽只包裹不物化（槽位引用是作用域事实）。`Subst::compose(outer, inner)`
+  的语义是 `frcs(outer, VSub(v, inner)) = frcs(compose(outer, inner), v)`。
+- **occurs 检查**：浅层 `mentions_level` + 传递 `occurs_transitive`（跟随已解层级，含
+  `VSub` 组合 σ 的多层查找，outer 先于 inner = `compose` 的查找序）；结果分
+  `Found / NotFound / Exhausted` 三档，预算耗尽记 `UnifyKind::Fuel` 并按「无法判定」拒绝，
+  不再当成「无环」接受（2026-12-17）。
+- **递归定义保持中性调用**：`force` 展开自引用 def 后若仍是卡住的 `Match`，返回
+  `Val::Decl(name, spine)`，使同一值的表示不依赖求值路径；只在转换模式（`spec=None`）下
+  按需做一步 δ 展开（`Decl × Match`）。
+- **模式特化不可逆函数头**：`spec=Some` 时同名递归 `Decl` 只按转换比较参，不把参数解进
+  `spec.acc`；`Match × Match` 的子比较不传 `spec`；常量 case 树用两套**独立** fresh rigid
+  判等，永不把不等判成相等。
+- **meta 类型只对 Binder 闭合**（`close_meta_ty`）：局部 `Define`（let）不进入量化，值不再
+  被重新执行；超出表示能力时回退旧 `close_ty`。
+- **有界与分档**：`unify_fuel` 与 `MATCH_CMP_BUDGET`（256）耗尽报「无法判定」`Undecided`，
+  绝不伪装成相等或矛盾（`Absurd < Undecided < Fuel` 排序）。
+- **替换组合 σ（2026-12-17）**：`occurs_transitive` 的 `VSub` 臂改为组合外层 σ 的查找，
+  修复嵌套 `VSub` 下漏检两跳环的 R2 已知限制（见 `docs/l13a-correctness-2026-12-17.md`）。
 
-## 3. 未继承的旧 L12 增量（偏差登记）
+## 3. 表面与 prelude
 
-- **canonical 搜索（`canonical.rs` 的 iddfs/search）不移植**：旧 L12 只在 Err
-  路径的重试闭包（`Error` 携带 `retry: Box<dyn Fn()->Option<String>>`）里调用；
-  新链（L08 血统）没有 retry-closure 错误基础设施，`run`/`run_fast` 从不经此
-  路径，故本轮以“无消费点”为理由不移植（旧 L12 孪生同样不含 canonical）。
-- **SmolStr 化不采用**：参考版保持 `String` 名字（L09–L12 重建链的统一表示）；
-  SmolStr 是参考版内部表示优化，不改变语言行为，留待全链统一治理。
-- **算符方法/中缀 desugar 不继承**：旧 L12 的 `def +`、`x + y` 依赖旧 L11
-  parser 的手写优先级/中缀面（属于旧血统偷带面，本链 L11 重建时未继承）；
-  本章已用命名方法（`x.add y`）覆盖 trait 求解语义。
-- **`Cxt.namespace` inherent 方法分发不继承**：旧 L11/L12 血统的面，新链未承接；
-  trait 方法分发（trait_wrap）不受影响。
+- **全量 prelude**：core（15 文件）⇒ hdl（19 文件）⇒ show；`prelude::prelude_files(include_hdl)`
+  与 L13 的装载顺序逐一对应，`load_prelude_state(include_hdl)` 做线程本地两档缓存，LSP 每文件
+  克隆一份 `Infer`/`Cxt` 状态。
+- **运算符 / 字面量脱糖**：`parser/ops.rs` 把中缀算符按结合力脱糖成方法调用（`a + b` → `a.+ b`），
+  数字脱糖为 `Nat.zero` / `Nat.succ` 链（限定名，不会被局部 binder 捕获）。
+- **derive 展开**：`parser/derive.rs` 移植 L13 的 Bundle / IMasterSlave / HdlEnum / Show 展开；
+  `expand_derives` 接在 macro 展开之后、精化之前。
+- **HDL**：HDL 是纯 typort 预置库（`src/prelude/hdl/`，`module` / `when` / `switch` / `reg` /
+  `Mem` / `Stream` / `FSM` / `blackbox` / self-check HDL0xx 规则等）。L13a 侧补齐了 L13 口径：
+  声明期模块自检（`checkModuleTree` / CheckIssues 排水）、`comb_cycles` 内建、`vconnT` 命名端口连接、
+  构造子显示 / warning 顺序对齐。全量 A 组 32 个示例与 L13 输出逐行一致（31/32 完全一致，余下
+  `typeclass_complex` 第一行 L13a 更正确，见 `docs/L13a-parity-2026-12-16.md`）。
+- **LSP 观察面**：hover（模式构造子/变量、限定构造子、成员字段、trait/impl 方法、let 绑定名、
+  元组元素、声明类型中缀回写）、completion（字段 / 方法 / 限定构造子）、inlay（无注解 let / 洞）、
+  goto / references / rename / expandMacro 均经 `Engine::L13a` 接入；公开入口 `lsp_hover` /
+  `lsp_completion` / `lsp_inlay` / `lsp_surface` / `set_surface_query` / `println_spans` /
+  `clear_observation_tables`。
 
-## 4. 测试
+## 4. 测试与验证
 
-- `cargo test --release --lib L12_canonical::`：**88**（L11 套件继承）。
-- `cargo test --release --test l12_fast_parity`：**136**（L11 双 oracle 套件
-  继承 + 3 个 Val 级 trait parity：ToString 投影 / 毛毯 Say / outParam Add）。
-- `cargo test --release --test l12_blackbox`：**67 + 1 ignored**（L11 黑盒基线
-  含 5 个 trait 用例）。
-- 跨层门禁（含 L12）：`gadt_refine_cross_layer_tests` 265、
-  `prim_identity_cross_layer` 258、`implicit_comma_args` 521、
-  `audit_crosslayer_probe` 258、`backport3_pretty_l0910` 174，全绿。
-- 基准自检：`l12bench --workload all`（church/natadd/strchain/match/enum/
-  struct/traitchain/universe/macro）参考版↔孪生互检通过；`realbench --layer L12`
-  common 语料 pass=6。
+```powershell
+$env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
+cargo test --features l13a --lib            # 1512 passed / 0 failed / 19 ignored（2026-12-17 集成后）
+cargo test --lib                            # 默认特性同一套：1512 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
+cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（17 条）
+cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
+cargo test --features l13a --test hdl_completion_tests    # 8 条（含 Verilator 数值仿真）
+cargo test --test chain_inheritance                        # 4 条
+cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --nocapture  # A 组 32 例
+```
 
-## 5. 参考资料
+- 全量示例判定矩阵：`probe_all_examples_full_prelude`（ignored 探针）32/32；
+  `docs/L13a-parity-2026-12-16.md` 记录逐行对比口径。
+- L07–L12 回灌后的逐层测试 / twin parity 结果见 `docs/l07-l12-backport-2026-12-17.md`；
+  L13a 的 `--features twins,l13a` 全量本轮未重跑（只做 `l12-twin` 编译检查与镜像 occurs 修复）。
+- 性能：第二轮基线见 `docs/l13a-perf-round2-2026-12-16.md`（release，全量 prelude）：
+  prelude-only 0.487 s / 173.3 MB。第三轮（`docs/l13a-perf-round3-2026-12-17.md`）：
+  7 个代表负载峰值工作集一致 **下降约 24 MB**（如 18-utils 184.3→159.7 MB、adder_proof 227.0→201.0 MB），
+  同树 A/B 的 env 读取消热路径在 5/7 负载上再省 13–37 ms；7 个负载 stdout 逐字节一致。
 
-- `../L11_macro/README.md`：本层核心机（含宏）的全部出处；
-- 旧 L12 文档在 git 标签 `pre-rearch-20261117` 可查。
+## 5. 已知边界（诚实清单）
 
-## 增补（2026-11-25）：继承 L11 观察面（三方合并 + Call 适配）
+- **没有 package / import 命名空间**：跨文件 references/rename/goto 与 namespace 补全依赖 L13
+  的 package/import，L13a 不支持（选 l13a 引擎时这类文件按解析诊断报错，不静默回退）。
+- **无 canonical iddfs/search**（L12 旧链的 retry-closure 未继承），无 `Cxt.namespace` inherent
+  方法分发（trait 方法分发不受影响）。
+- **有界预算**：极深卡住 match 比较 / 深展开超过 `MATCH_CMP_BUDGET` / fuel 时按 `Undecided` 失败，
+  不伪装成证明；`occurs_transitive` 的预算耗尽记 `Fuel` 并拒绝该解（不伪装成无环），
+  typeclass 求解超过 1000 步报「求解超出预算」而不是 panic 或「没有实例」。
+- **孪生同步**：`bump_spine_iter`（`l12-twin` 门控）与参考版在最近的语义修复上并非全部
+  逐步同构；`--features twins,l13a` 能编译/通过测试不等于构造规则一致。
+- LSP 面板层（doc comment、quickfix/canonical、formatting、跨文件宏导出）仍在 `src/lib.rs` /
+  L13_namespace 的 decl 表上，L13a 侧没有对应接线。
+- 更细的边界见 `docs/l13a-lsp-surface-2026-12-15.md` §4、`docs/L13a-status-2026-12-15.md` §5、
+  `docs/L13a-parity-2026-12-16.md`「已知边界」。
 
-以 "上一章完整继承" 口径补齐继承面（`observe.rs` / `prof` / 新 `run_surface_impl` 管线）：
+## 6. 相关文档
 
-- 三方合并（base = 旧链 L11、ours = 新 L11、theirs = 本层），32/35 文件零冲突；
-- 新增 `observe.rs`，并为本章新特性 `Tm::Call` **补一个走查臂**（`tm_has_unsolved_meta` 必须覆盖新变体）；
-- `use` 去掉 `typeclass::Typ`（本章已用 Val 级求解替换 Typ 桥接）；
-- `L11_DEBUG_ON`/`L11_LOOP` → `L12_*`；crate 路径改 `L12_canonical`。
-
-账本：identical 835→**866**；8 项非孪生 missing 全部是本章**主动替换**的 Typ 桥接设施
-（`to_typ`/`match_typ`/`apply_subst_to_*`/`Typ`/`Subst`/`Val`），按 D1 记为 Replaced。
-门禁：lib 88、l12_blackbox 67+1 ignored、l12_lsp_surface 91，全绿。
-对账见 `docs/inheritance/L12-triage.md`。
-
-
-## 增补（2026-12-15）：LSP 观察面对齐 L13
-
-引擎侧 LSP 观察面已补齐到 L13 口径（并新增 prelude 观察入口）：
-
-- hover：模式构造子/模式变量、限定构造子、成员字段（Sum 参数 / struct/class
-  单构造子字段 / SumCase 字段）、trait 方法、impl 方法名、let 绑定名、元组元素；
-- completion：struct/class 字段、trait/inherent 方法、限定构造子成员名去前缀；
-- inlay：无注解 let 的类型（def 返回类型 / 洞沿用）；
-- 公开 API：`lsp_hover` / `lsp_completion` / `lsp_inlay` / `lsp_surface` /
-  `set_surface_query` / `println_spans` / `clear_observation_tables` /
-  `hover_entry_at`；
-- prelude 观察入口：`prelude::run_with_core_prelude_surface` /
-  `run_with_full_prelude_surface` / `check_with_core_prelude_surface` /
-  `check_with_full_prelude_surface`。
-
-门禁：`cargo test --features l13a --lib` 全绿；新增
-`L13a_hybrid::lsp_tests` 14 条。完整审计、边界与未接线项见
-[`docs/l13a-lsp-surface-2026-12-15.md`](../../docs/l13a-lsp-surface-2026-12-15.md)。
-
-
-## 增补（2026-12-15）：L13a 作为可选 LSP 引擎
-
-`L13a_hybrid` 已随 lib 默认编译并接入 `src/lib.rs`：`Engine::L13a` 由
-`TYPORT_LSP_ENGINE=l13a` / 扩展设置 `typort-hdl.cli-server.engine = "l13a"`
-选择（默认仍为 twin/reference）。常驻 prelude 状态 + 每文件克隆，诊断 / hover /
-completion / inlay / goto / references / rename / expandMacro 均走 L13a；详细
-接线与已知边界见 [`docs/l13a-lsp-surface-2026-12-15.md`](../../docs/l13a-lsp-surface-2026-12-15.md)。
-L07–L12 的观察面回灌见 [`docs/l07-l12-lsp-surface-upgrade-2026-12-15.md`](../../docs/l07-l12-lsp-surface-upgrade-2026-12-15.md)。
+- `docs/L13a-move-2026-12-13.md` — 重定位与逐项机制修复的完整记录；
+- `docs/L13a-status-2026-12-15.md` — 现状与正确性设计（32/32）；
+- `docs/L13a-parity-2026-12-16.md` — 与 L13 输出对齐修复；
+- `docs/l13a-perf-round2-2026-12-16.md` / `docs/bench-and-memory-2026-12-16.md` — 性能与内存；
+- `docs/l13a-lsp-surface-2026-12-15.md` — LSP 观察面与 `Engine::L13a` 接线；
+- `docs/l13a-correctness-2026-12-17.md` / `docs/l13a-perf-round3-2026-12-17.md` /
+  `docs/l13a-simplicity-2026-12-17.md` — 本轮质量轮（正确性 / 性能 / 简洁性）；
+- `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。
