@@ -109,6 +109,34 @@ fn uncons<T: Clone>(xs: &List<T>) -> Option<(T, List<T>)> {
     xs.head().map(|x| (x.clone(), xs.tail()))
 }
 
+/// [`Synth::synth`] 的完整结果：把「搜索穷尽仍无实例」与「预算截断 / 内部
+/// 不变量破坏」分开——它们都不产出实例，但诊断含义不同（后两者不能报成
+/// "no matching instance"）。`Option` 形态的入口留给只关心"有无解"的既有
+/// 调用方；需要诚实区分原因的调用方（`Infer::solve_trait`）走
+/// [`Synth::synth_goal_outcome`]。
+#[derive(Debug, Clone)]
+pub enum SynthOutcome {
+    /// 找到根目标的答案（实例名）。
+    Solved(Span<SmolStr>),
+    Failed(SynthFailure),
+}
+
+/// 求解失败的**原因分档**：`NoSolution` 是"搜索穷尽、确实没有实例"，
+/// 另两档是"没能把搜索走完"——调用方必须区分（否则会把"算不完"报成
+/// "没有匹配实例"）。`SynthOutcome` 用 `Solved | Failed` 两态包装，让
+/// 处理失败原因的 `match` 对成功臂保持穷尽性、无需 `unreachable!`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynthFailure {
+    /// 搜索穷尽（generator / resume 栈都空）仍无解：确实没有可用实例。
+    NoSolution,
+    /// effort 上限（1000 步）触顶：循环实例链或超大搜索树，搜索树没走完，
+    /// 结果不可信——不能报成"没有实例"，更不能 panic（LSP 常驻进程）。
+    BudgetExhausted,
+    /// 求解器内部不变量破坏（resume 项没有待解子目标）。显式上报，不 panic，
+    /// 也不冒充"没有实例"。
+    InvariantBroken,
+}
+
 impl Synth {
     pub fn new() -> Self {
         Self::default()
@@ -246,8 +274,21 @@ impl Synth {
 
     /// 带期望类型过滤的求解入口：只对**根目标**的实例集合做 out 位过滤。
     pub fn synth_hinted(&mut self, assertion: Assertion, out_mask: &[bool], expected: &Val) -> Option<Span<SmolStr>> {
+        match self.synth_hinted_outcome(assertion, out_mask, expected) {
+            SynthOutcome::Solved(a) => Some(a),
+            SynthOutcome::Failed(_) => None,
+        }
+    }
+    /// 与 `synth_hinted` 同一 out-hint 过滤，但保留失败原因（`trait_wrap`
+    /// 用它把预算耗尽报成诚实的求解失败，而不是"has no object"）。
+    pub fn synth_hinted_outcome(
+        &mut self,
+        assertion: Assertion,
+        out_mask: &[bool],
+        expected: &Val,
+    ) -> SynthOutcome {
         self.out_hint = Some((out_mask.to_vec(), expected.clone()));
-        let r = self.synth(assertion);
+        let r = self.synth_outcome(assertion);
         self.out_hint = None;
         r
     }
@@ -256,8 +297,22 @@ impl Synth {
     /// val_match；这样 `Into[UInt[8]] for MuxExpr[UInt[8]]` 不会被恒等毯式
     /// 实例（O=Self）误选，`Add[Nat, UInt]` 也能按 T 实参区分。
     pub fn synth_goal(&mut self, assertion: Assertion, full_args: Vec<Val>, out_mask: &[bool]) -> Option<Span<SmolStr>> {
+        match self.synth_goal_outcome(assertion, full_args, out_mask) {
+            SynthOutcome::Solved(a) => Some(a),
+            SynthOutcome::Failed(_) => None,
+        }
+    }
+    /// 与 `synth_goal` 同一候选过滤，但保留完整结果（`NoSolution` /
+    /// `BudgetExhausted` / `InvariantBroken`）。`Infer::solve_trait` 用它
+    /// 把预算耗尽报成"`求解超出预算`"而不是"没有匹配实例"。
+    pub fn synth_goal_outcome(
+        &mut self,
+        assertion: Assertion,
+        full_args: Vec<Val>,
+        out_mask: &[bool],
+    ) -> SynthOutcome {
         self.goal_filter = Some((full_args, out_mask.to_vec()));
-        let r = self.synth(assertion);
+        let r = self.synth_outcome(assertion);
         self.goal_filter = None;
         r
     }
@@ -490,23 +545,34 @@ impl Synth {
         })
     }
 
-    /// The entry point for the algorithm.
+    /// The entry point for the algorithm (option form: only "has answer").
     pub fn synth(&mut self, assertion: Assertion) -> Option<Span<SmolStr>> {
+        match self.synth_outcome(assertion) {
+            SynthOutcome::Solved(a) => Some(a),
+            SynthOutcome::Failed(_) => None,
+        }
+    }
 
+    /// 完整版入口：保留「无解」「预算耗尽」「内部不变量破坏」的分档。
+    /// 旧 `Option` 入口只区分"有解/没解"，调用方若把预算耗尽当成无实例会
+    /// 给出错误诊断；`Infer::solve_trait` 用本函数取真实原因。
+    pub fn synth_outcome(&mut self, assertion: Assertion) -> SynthOutcome {
         // Insert the "root" goal to be solved.
         self.new_subgoal(&assertion, &Waiter::Root);
 
         // Viciously terminate on cycles.
         let mut effort = 0;
         loop {
+            // Terminate once we find an answer for the root goal（先于预算判：
+            // 到达上限的同一步若已拿到答案，应返回答案而不是报预算耗尽）。
+            if let Some(root_answer) = &self.root_answer {
+                break SynthOutcome::Solved(root_answer.clone());
+            }
             effort += 1;
             if effort > 1000 {
-                panic!("Too much effort :(");
-            }
-
-            // Terminate once we find an answer for the root goal.
-            if let Some(root_answer) = &self.root_answer {
-                break Some(root_answer.clone());
+                // 预算触顶 = 判不出来（不是"无实例"）。显式分档返回，由调用
+                // 方报"求解超出预算"——不再 panic（LSP 常驻进程）。
+                break SynthOutcome::Failed(SynthFailure::BudgetExhausted);
             }
 
             if let Some((consumer_node, answer)) = self.resume_stack.pop() {
@@ -522,7 +588,13 @@ impl Synth {
                             continue;
                         }
                     }
-                    None => panic!("Cannot resume with empty subgoals."),
+                    None => {
+                        // 不变量：resume 项只由 `consume` 在为某个**非空**头
+                        // subgoal 登记 waiter / 压栈时产生，其 subgoals 必非空。
+                        // 走到这里说明求解器状态坏了：显式上报，不 panic，
+                        // 也不冒充"没有实例"。
+                        break SynthOutcome::Failed(SynthFailure::InvariantBroken);
+                    }
                 }
             } else if let Some(generator_node) = self.generator_stack.last_mut() {
                 if generator_node.index >= generator_node.instances.len() {
@@ -536,7 +608,7 @@ impl Synth {
                     }
                 }
             } else {
-                break None;
+                break SynthOutcome::Failed(SynthFailure::NoSolution);
             }
         }
     }
@@ -550,8 +622,15 @@ impl Synth {
                 answers: vec![],
             },
         ));
-        // Find instances to try for this subgoal.
-        let mut instances = self.class_instances.get(&subgoal.name).unwrap().clone();
+        // Find instances to try for this subgoal. 未知 trait 名按"无候选实例"
+        // 处理（与 `receiver_match_count` / `instantiate_for` / `goal_candidate_count`
+        // 同口径）：这是查表缺失而非不变式，不该 panic；后续 generator 空转
+        // 后返回 `NoSolution`，由调用方给出正常诊断。
+        let mut instances = self
+            .class_instances
+            .get(&subgoal.name)
+            .cloned()
+            .unwrap_or_default();
         // 根目标的实参过滤（全参数候选过滤优先于旧的 out-hint 过滤）。
         if self.generator_stack.is_empty() {
             if let Some((full, mask)) = self.goal_filter.clone() {

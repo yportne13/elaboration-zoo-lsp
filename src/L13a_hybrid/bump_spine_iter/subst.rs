@@ -244,16 +244,55 @@ pub(super) fn mentions_level(spine: &Spine, defs: &[V], v: V, sub: &SubstV) -> b
     }
 }
 
+/// 组合替换的查找视图：等价于参考版 `occurs_transitive` 的
+/// `Vec<Rc<Subst>>`——`outer` 链优先于本层（与 `compose` 把 outer 条目
+/// 接到链头的查找序一致；同键 outer 覆盖 inner）。持久化链让显式工作栈的
+/// 每一项 O(1) 共享同一个组合视图，无需物化 `compose`。
+#[derive(Clone)]
+struct OccSubView {
+    sub: Rc<SubstV>,
+    outer: Option<Rc<OccSubView>>,
+}
+
+impl OccSubView {
+    fn root(sub: &Rc<SubstV>) -> Rc<OccSubView> {
+        Rc::new(OccSubView { sub: sub.clone(), outer: None })
+    }
+    /// 在外层视图之后再追加一层内层 σ：inner 优先级最低（outer 先查）。
+    fn push_inner(outer: &Rc<OccSubView>, inner: &Rc<SubstV>) -> Rc<OccSubView> {
+        Rc::new(OccSubView { sub: inner.clone(), outer: Some(outer.clone()) })
+    }
+    /// 组合视图下查找：先 outer（更高优先级）再本层；层内链头 = 最新。
+    /// 返回解值**原值**，由调用方在同一个组合视图下继续（与参考版同构）。
+    fn lookup(&self, lvl: u32) -> Option<V> {
+        if let Some(o) = &self.outer {
+            if let Some(v) = o.lookup(lvl) {
+                return Some(v);
+            }
+        }
+        let mut cur = self.sub.head.as_ref();
+        while let Some(e) = cur {
+            if e.lvl == lvl {
+                return Some(e.val);
+            }
+            cur = e.next.as_ref();
+        }
+        None
+    }
+}
+
 /// 传递 occurs：`v` 在 σ 之下是否**经已解层级**提到 `target`（参考版
 /// `Subst::occurs_transitive` 同款；L07 P1 的 L08 孪生移植）。
 ///
 /// 与 [`mentions_level`] 同一遍历面（含闭包 env 槽 / Match 的 scrutinee+env+
 /// pending；不含闭包体与分支体），区别只在前者遇已解 rigid 就返回 true，
 /// 这里则**跟随解值**继续扫——这正是 `x := a`、`a := succ x` 两跳环的
-/// 检测点。带 2048 步预算，耗尽按「未出现」（宁漏不误杀：误杀会把合法
-/// 分支判成不可达）。`VSub` 跟随内层 σ（外层 σ 对该值不再适用）。
+/// 检测点。带 2048 步预算，耗尽按「未出现」。`VSub` 臂按 `frcs` 的组合
+/// 语义 `frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)` 把内层 σ
+/// 压进**同一组合查找视图**（2026-12-17 同步参考版修复：旧实现只跟内层 σ，
+/// 丢外层 σ 会漏掉外层才能看见的环）。
 pub(super) fn occurs_transitive(
-    bump: &Bump,
+    _bump: &Bump,
     spine: &Spine,
     defs: &[V],
     v: V,
@@ -262,49 +301,47 @@ pub(super) fn occurs_transitive(
 ) -> bool {
     const BUDGET: u32 = 2048;
     let mut budget = BUDGET;
-    let mut stack: Vec<(V, Rc<SubstV>)> = vec![(v, sub.clone())];
+    let mut stack: Vec<(V, Rc<OccSubView>)> = vec![(v, OccSubView::root(sub))];
     let mut args: Vec<(V, Icit)> = Vec::new();
 
-    fn push_env(defs: &[V], stack: &mut Vec<(V, Rc<SubstV>)>, env: Env<'_>, sub: &Rc<SubstV>) {
+    fn push_env(defs: &[V], stack: &mut Vec<(V, Rc<OccSubView>)>, env: Env<'_>, view: &Rc<OccSubView>) {
         let mut n = env.binds;
         while let Some(e) = n {
-            stack.push((e.val, sub.clone()));
+            stack.push((e.val, view.clone()));
             n = e.next;
         }
         for k in 0..env.flat_len {
-            stack.push((defs[(env.flat_base + env.flat_len - 1 - k) as usize], sub.clone()));
+            stack.push((defs[(env.flat_base + env.flat_len - 1 - k) as usize], view.clone()));
         }
     }
 
-    /// 已解 rigid / 裸头：命中 target ⇒ true；有解 ⇒ 把解值压栈跟随。
+    /// 已解 rigid / 裸头：命中 target ⇒ true；有解 ⇒ 把解值压栈跟随
+    /// （同一个组合视图——不能再只传单层 σ）。
     fn visit_rigid(
-        bump: &Bump,
         spine: &Spine,
         defs: &[V],
-        stack: &mut Vec<(V, Rc<SubstV>)>,
-        sub: &Rc<SubstV>,
+        stack: &mut Vec<(V, Rc<OccSubView>)>,
+        view: &Rc<OccSubView>,
         lvl: u32,
         target: u32,
     ) -> bool {
         if lvl == target {
             return true;
         }
-        if sub.has(lvl) {
-            if let Some(hit) = SubstV::lookup_hit(bump, spine, defs, sub, lvl) {
-                stack.push((hit, sub.clone()));
-            }
+        if let Some(hit) = view.lookup(lvl) {
+            stack.push((hit, view.clone()));
         }
         false
     }
 
-    while let Some((v, sub)) = stack.pop() {
+    while let Some((v, view)) = stack.pop() {
         if budget == 0 {
             return false;
         }
         budget -= 1;
         match v_tag(v) {
             0 => {
-                if visit_rigid(bump, spine, defs, &mut stack, &sub, v_lvl_of(v), target) {
+                if visit_rigid(spine, defs, &mut stack, &view, v_lvl_of(v), target) {
                     return true;
                 }
             }
@@ -313,13 +350,13 @@ pub(super) fn occurs_transitive(
                 let hd = spine.spine_head(h);
                 match v_tag(hd) {
                     0 => {
-                        if visit_rigid(bump, spine, defs, &mut stack, &sub, v_lvl_of(hd), target) {
+                        if visit_rigid(spine, defs, &mut stack, &view, v_lvl_of(hd), target) {
                             return true;
                         }
                     }
                     7 => {
                         if let XCell::Obj { val, .. } = v_xcell_of(hd) {
-                            stack.push((*val, sub.clone()));
+                            stack.push((*val, view.clone()));
                         }
                     }
                     _ => {}
@@ -327,30 +364,34 @@ pub(super) fn occurs_transitive(
                 args.clear();
                 spine.collect_args(h, &mut args);
                 for (a, _) in args.iter() {
-                    stack.push((*a, sub.clone()));
+                    stack.push((*a, view.clone()));
                 }
             }
             5 | 3 | 6 => {}
-            1 => push_env(defs, &mut stack, v_clo_of(v).env, &sub),
+            1 => push_env(defs, &mut stack, v_clo_of(v).env, &view),
             4 => {
                 let p = v_pi_of(v);
-                stack.push((p.dom, sub.clone()));
-                push_env(defs, &mut stack, p.env, &sub);
+                stack.push((p.dom, view.clone()));
+                push_env(defs, &mut stack, p.env, &view);
             }
             7 => match v_xcell_of(v) {
-                XCell::VSub { val, sub: s2 } => stack.push((*val, s2.clone())),
+                // 组合语义：内层 s2 接到当前组合视图之后（outer 优先）。
+                XCell::VSub { val, sub: s2 } => {
+                    let inner_view = OccSubView::push_inner(&view, s2);
+                    stack.push((*val, inner_view));
+                }
                 XCell::Lit(_) | XCell::Decl(_) | XCell::Prim(_) => {}
-                XCell::Obj { val, .. } => stack.push((*val, sub.clone())),
+                XCell::Obj { val, .. } => stack.push((*val, view.clone())),
                 XCell::Sum { params, .. } => {
                     for p in params.iter() {
-                        stack.push((p.val, sub.clone()));
-                        stack.push((p.ty, sub.clone()));
+                        stack.push((p.val, view.clone()));
+                        stack.push((p.ty, view.clone()));
                     }
                 }
                 XCell::SumCase { typ, datas, .. } => {
-                    stack.push((*typ, sub.clone()));
+                    stack.push((*typ, view.clone()));
                     for d in datas.iter() {
-                        stack.push((d.val, sub.clone()));
+                        stack.push((d.val, view.clone()));
                     }
                 }
                 XCell::Match {
@@ -359,10 +400,10 @@ pub(super) fn occurs_transitive(
                     pending,
                     ..
                 } => {
-                    stack.push((*scrutinee, sub.clone()));
-                    push_env(defs, &mut stack, *env, &sub);
+                    stack.push((*scrutinee, view.clone()));
+                    push_env(defs, &mut stack, *env, &view);
                     for (a, _) in pending.iter() {
-                        stack.push((*a, sub.clone()));
+                        stack.push((*a, view.clone()));
                     }
                 }
             },

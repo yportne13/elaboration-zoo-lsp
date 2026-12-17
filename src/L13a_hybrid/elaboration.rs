@@ -14,7 +14,7 @@ use super::{
     pattern_match::Compiler,
     pretty::pretty_tm,
     surface,
-    typeclass::{Assertion, Instance},
+    typeclass::{Assertion, Instance, SynthFailure, SynthOutcome},
     unification::PartialRenaming,
 };
 
@@ -2293,12 +2293,36 @@ impl Infer {
                 name: trait_name.clone(),
                 arguments: args.clone(),
             };
-            let synth_ok = match &hint {
+            let synth_outcome = match &hint {
                 Some(exp) if out_param.iter().filter(|x| **x).count() == 1 => self
                     .trait_solver
-                    .synth_hinted(assertion, out_param, exp)
-                    .is_some(),
-                _ => self.trait_solver.synth(assertion).is_some(),
+                    .synth_hinted_outcome(assertion, out_param, exp),
+                _ => self.trait_solver.synth_outcome(assertion),
+            };
+            // 求解器分档直接消费：只有 NoSolution 才落到后面的"has no object"；
+            // 预算耗尽 / 内部不变量破坏是"判不出来"，必须返回诚实错误（不能
+            // 伪装成没有实例，也不能 panic——LSP 常驻进程）。
+            let synth_ok = match &synth_outcome {
+                SynthOutcome::Solved(_) => true,
+                SynthOutcome::Failed(SynthFailure::NoSolution) => false,
+                SynthOutcome::Failed(SynthFailure::BudgetExhausted) => {
+                    self.note_unify_kind(super::UnifyKind::Fuel);
+                    let recv_disp =
+                        pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, recv_typ.clone()));
+                    return Err(Error::new(format!(
+                        "typeclass solving exceeded the effort budget (1000 steps) while resolving method `{}` of trait `{}` on `{}` (the instance search may be cyclic or too large)",
+                        t.data, trait_name, recv_disp
+                    )));
+                }
+                SynthOutcome::Failed(SynthFailure::InvariantBroken) => {
+                    self.note_unify_kind(super::UnifyKind::Undecided);
+                    let recv_disp =
+                        pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, recv_typ.clone()));
+                    return Err(Error::new(format!(
+                        "typeclass solver aborted while resolving method `{}` of trait `{}` on `{}`: internal invariant violated (resume with empty subgoals)",
+                        t.data, trait_name, recv_disp
+                    )));
+                }
             };
             if *TW_DBG_ON {
                 eprintln!("[trait_wrap] method={} trait={} synth={} args={:?}", t.data, trait_name, synth_ok, args);

@@ -137,20 +137,18 @@ println "done"
     assert_eq!(out, "done\n");
 }
 
-/// R2 回归钉（2026-11-08 review R2，**当前已知限制**，不是缺陷修复）：
-/// `occurs_transitive` 的 `VSub` 臂只把**内层** σ 传给递归（`go(inner, s2, …)`），
-/// 外层 σ 的后续解在 VSub 内部不可见。按 force/frcs 的组合语义
-/// （`frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)`）本用例的值应
-/// 归约到 `Rigid(9)`，但传递 occurs 在 VSub 臂改用内层空 σ，查不到
-/// `0 ↦ 7 ↦ 9` 的两跳链 ⇒ 返回 false（漏检）。
+/// R2 回归钉（review R2，2026-12-17 已修）：`occurs_transitive` 的 `VSub` 臂
+/// 必须按 `frcs` 的组合语义 `frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)`
+/// 查找——同一层级 **outer 先于 inner**（compose 把 outer 条目接到链头）。
+/// 旧实现只把**内层** σ 传给递归（`go(inner, s2, …)`），外层 σ 的后续解在
+/// VSub 内部不可见 ⇒ 下面的嵌套包裹漏检两跳环。修法：非物化多 σ 栈
+/// （`subs = [outer, …, inner]`，lookup 逐层扫描），VSub 臂把内层 σ 压栈；
+/// 与 compose 的链序按构造一致，不物化链（无 O(n²) 分配/栈爆）。
 ///
-/// σ = {0↦7, 7↦9}；`nested = VSub(VSub(Rigid(0), ∅), σ)`。
-/// **若未来实现「不物化 compose 的多 σ 查找」**（让 VSub 臂同时携带/组合
-/// 外层 σ，见 review R2 建议），本断言应改为 `true`——那是修复而非回归，
-/// 届时同步更新 README/设计稿的已知限制记录。单层 `VSub(Rigid(0), σ)` 的
-/// 对照表明：同一 σ 直接作用时两跳链能被正常检出（漏检只发生在嵌套包裹）。
+/// σ = {0↦7, 7↦9}；`nested = VSub(VSub(Rigid(0), ∅), σ)` 语义上归约到
+/// `Rigid(9)`，必须判 true。单层对照同样 true。
 #[test]
-fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
+fn test_occurs_transitive_vsub_nested_follows_outer_sigma() {
     let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
     // 链头最新：σ = {0↦7, 7↦9}（先 extend 0↦7，再把 7↦9 cons 到链头）
     let sigma = Subst::extend(
@@ -161,12 +159,14 @@ fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
 
     // 对照：同一 σ 直接包裹一层 ⇒ 0 ↦ 7 ↦ 9 的两跳链被检出
     let single = Val::VSub(Rc::new(Val::vvar(Lvl(0))), sigma.clone());
-    assert!(
+    assert_eq!(
         sigma.occurs_transitive(&single, Lvl(9)),
-        "单层 VSub 下 σ 的两跳链应被检出（occurs_transitive 返回 true）"
+        OccursOutcome::Found,
+        "单层 VSub 下 σ 的两跳链应被检出"
     );
 
-    // 已知限制：嵌套 VSub 的外层 σ 在 VSub 臂被丢弃 ⇒ 漏检（当前期望 false）
+    // 修复前此处为 false（外层 σ 被丢）；修复后嵌套 VSub 的组合视图
+    // `[σ, ∅]` 仍能走完 0 ↦ 7 ↦ 9 ⇒ Found。
     let nested = Val::VSub(
         Rc::new(Val::VSub(
             Rc::new(Val::vvar(Lvl(0))),
@@ -174,13 +174,60 @@ fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
         )),
         sigma.clone(),
     );
-    assert!(
-        !sigma.occurs_transitive(&nested, Lvl(9)),
-        "R2 已知限制被改变：嵌套 VSub 现在能检出外层 σ 的两跳链。\
-         若这是修复（多 σ 查找落地），请把本断言改为 true 并更新 README/设计稿；\
-         若是意外回归，请检查 VSub 臂的 σ 传递"
+    assert_eq!(
+        sigma.occurs_transitive(&nested, Lvl(9)),
+        OccursOutcome::Found,
+        "嵌套 VSub 必须按 compose(outer, inner) 的组合视图跟随外层 σ 的两跳链"
+    );
+    // 反向对照：同一组合视图下，未出现的层级仍是 NotFound（不能一律 true）。
+    assert_eq!(
+        sigma.occurs_transitive(&nested, Lvl(10)),
+        OccursOutcome::NotFound,
+        "嵌套 VSub 不得把未出现的层级报成环"
     );
 }
+
+/// R2 第二半：组合查找的**优先级**必须与 `compose`/`frcs` 一致——同键时
+/// outer 覆盖 inner。旧实现用内层 σ 查找（会选到 inner 的 0↦9）双重错误。
+#[test]
+fn test_occurs_transitive_vsub_outer_sigma_shadows_inner() {
+    let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
+    let outer = Subst::extend(&empty, Lvl(0), Val::vvar(Lvl(7)));
+    let inner = Subst::extend(&empty, Lvl(0), Val::vvar(Lvl(9)));
+    let nested = Val::VSub(
+        Rc::new(Val::VSub(Rc::new(Val::vvar(Lvl(0))), inner)),
+        outer.clone(),
+    );
+    assert_eq!(
+        outer.occurs_transitive(&nested, Lvl(7)),
+        OccursOutcome::Found,
+        "同键 outer 胜出：0 ↦ 7（与 frcs(compose(outer, inner), v) 一致）"
+    );
+    assert_eq!(
+        outer.occurs_transitive(&nested, Lvl(9)),
+        OccursOutcome::NotFound,
+        "inner 的 0 ↦ 9 被 outer 遮蔽，不能当成本值的归约结果"
+    );
+}
+
+/// occurs 预算耗尽必须显式分档（不可当作 NotFound）：调用方按 Fuel 记档，
+/// 既不接受可能循环的解，也不报成确定矛盾。这里 70000 个 spine 实参超过
+/// 65536 步预算。
+#[test]
+fn test_occurs_transitive_budget_exhaustion_is_explicit() {
+    let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
+    let mut sp: Spine = List::new();
+    for k in 0..70_000u32 {
+        sp = sp.prepend((Val::vvar(Lvl(100_000 + k)), Icit::Expl));
+    }
+    let v = Val::Decl(SmolStr::new("big"), sp);
+    assert_eq!(
+        empty.occurs_transitive(&v, Lvl(0)),
+        OccursOutcome::Exhausted,
+        "预算耗尽必须报告 Exhausted，而不是伪装成无环"
+    );
+}
+
 
 /// S1 回归钉（FINDING-struct-eq-pending）：`struct_eq` 的卡住 match 臂
 /// 必须比较 pending **值**，不能只比长度/icit。否则「scrutinee 本身是另一个
@@ -4110,4 +4157,177 @@ fn test_pretty_nat_application_chain() {
         );
     }
     assert_eq!(pretty::pretty_tm(0, List::new(), &v), "3");
+}
+
+
+// ── typeclass 求解器：预算耗尽 / 未知 trait 不 panic，诚实分档 ──────────────
+
+/// 求解器 effort 上限（1000 步）触顶时，旧实现 `panic!("Too much effort :(")`。
+/// 现在 `synth_outcome` 返回 `Failed(BudgetExhausted)`——不是 `NoSolution`：
+/// 调用方（`Infer::solve_trait`）报"求解超出预算"而不是"没有匹配实例"。
+/// 这里直接驱动 `Synth`：1200 个互异具体实例全不匹配 goal，generator 会烧穿
+/// 1000 步。
+#[test]
+fn test_synth_budget_exhaustion_is_reported_not_panicked() {
+    use super::typeclass::{Assertion, Instance, Synth, SynthFailure, SynthOutcome};
+    let span = crate::parser_lib::Span {
+        data: SmolStr::new("inst"),
+        start_offset: 0,
+        end_offset: 0,
+        path_id: 0,
+    };
+    let mut solver = Synth::new();
+    solver.new_trait("Loop".to_string());
+    for k in 0..1200u32 {
+        solver.impl_trait_for(
+            "Loop".to_string(),
+            Instance {
+                assertion: Assertion {
+                    name: "Loop".to_string(),
+                    arguments: vec![Val::U(k)],
+                },
+                full_arguments: vec![Val::U(k)],
+                dependencies: List::new(),
+                lvl: span.clone(),
+            },
+        );
+    }
+    let goal = || Assertion {
+        name: "Loop".to_string(),
+        arguments: vec![Val::U(9999)],
+    };
+    match solver.synth_outcome(goal()) {
+        SynthOutcome::Failed(SynthFailure::BudgetExhausted) => {}
+        other => panic!("expected BudgetExhausted, got {other:?}"),
+    }
+    // 旧 Option 入口保留兼容：预算耗尽仍只是"没解出"（None），不 panic。
+    solver.clean();
+    assert!(
+        solver.synth(goal()).is_none(),
+        "legacy Option API must return None (not panic) on budget exhaustion"
+    );
+}
+
+/// 正常成功路径的对照：一个匹配的实例仍报 Solved。
+#[test]
+fn test_synth_success_outcome_is_solved() {
+    use super::typeclass::{Assertion, Instance, Synth, SynthOutcome};
+    let mut solver = Synth::new();
+    solver.new_trait("Loop".to_string());
+    solver.impl_trait_for(
+        "Loop".to_string(),
+        Instance {
+            assertion: Assertion {
+                name: "Loop".to_string(),
+                arguments: vec![Val::U(3)],
+            },
+            full_arguments: vec![Val::U(3)],
+            dependencies: List::new(),
+            lvl: crate::parser_lib::Span {
+                data: SmolStr::new("inst"),
+                start_offset: 0,
+                end_offset: 0,
+                path_id: 0,
+            },
+        },
+    );
+    assert!(
+        matches!(
+            solver.synth_outcome(Assertion {
+                name: "Loop".to_string(),
+                arguments: vec![Val::U(3)],
+            }),
+            SynthOutcome::Solved(_)
+        ),
+        "a matching instance must yield Solved"
+    );
+}
+
+/// 未知 trait 名（查表缺失，不是不变式）不得 panic：按"无候选实例"处理并
+/// 报 `NoSolution`（与 receiver_match_count / goal_candidate_count 同口径）。
+#[test]
+fn test_synth_unknown_class_is_no_solution_not_panic() {
+    use super::typeclass::{Assertion, Synth, SynthFailure, SynthOutcome};
+    let mut solver = Synth::new();
+    let out = solver.synth_outcome(Assertion {
+        name: "Nope".to_string(),
+        arguments: vec![],
+    });
+    assert!(
+        matches!(out, SynthOutcome::Failed(SynthFailure::NoSolution)),
+        "unknown trait name must degrade to NoSolution, got {out:?}"
+    );
+}
+
+
+// ── 实例类型必须与目标合一（2026-12-09 修复，2026-12-17 回接回归钉）──────────────
+//
+// 历史：solve_trait 曾在选出实例后 `let _ = self.unify(实例类型, 目标类型)`，
+// 忽略失败。期望类型定向派发把断言 out 位钉死之后，兜底实例
+// `impl[T] Into[T] for T` 会顶替具体实例，让 `def u(a: Nat): Option[Nat] = a.into`
+// 静默通过。现在失败即视为所选实例不满足目标，如实报错（trait_error =
+// "selected instance does not match the goal type ..."）。
+
+const INTO_DISPATCH_PRE: &str = r#"
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+}
+
+enum Option[A] {
+    none
+    some(x: A)
+}
+
+trait Into[O: outParam(Type 0)] {
+    def into: O
+}
+
+impl[T] Into[T] for T {
+    def into: T = this
+}
+
+struct Q[T] {
+    v: T
+}
+
+impl[T] Into[Option[T]] for Q[T] {
+    def into: Option[T] = none
+}
+"#;
+
+/// 具体实例的 out 位（`Option[T]`）与期望一致 ⇒ 选中它，而不是兜底（Self）。
+#[test]
+fn test_into_dispatch_selects_specific_instance() {
+    let src = format!("{INTO_DISPATCH_PRE}
+def u(a: Q[Nat]): Option[Nat] = a.into
+");
+    let _ = check(&src);
+}
+
+/// 期望类型 = 接收者类型时，**兜底实例**仍然是正确选择（不能被过滤掉）。
+#[test]
+fn test_into_dispatch_blanket_still_selected_when_expected_is_self() {
+    let src = format!("{INTO_DISPATCH_PRE}
+def u(a: Nat): Nat = a.into
+");
+    let _ = check(&src);
+}
+
+/// **健全性**：`Nat` 没有 `Into[Option[Nat]]` 实例，必须明确报错；不能拿
+/// 兜底实例把结果当成 `Nat` 再硬凑到 `Option[Nat]`（那正是忽略 unify 失败
+/// 时的静默错误接受）。
+#[test]
+fn test_into_dispatch_without_matching_instance_is_rejected() {
+    let src = format!("{INTO_DISPATCH_PRE}
+def u(a: Nat): Option[Nat] = a.into
+");
+    let msg = check_err(&src);
+    assert!(
+        msg.contains("selected instance does not match the goal type")
+            || msg.contains("no matching instance")
+            || msg.contains("can't unify"),
+        "must reject the mismatched instance with an honest error, got: {msg}"
+    );
 }

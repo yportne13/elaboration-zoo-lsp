@@ -25,13 +25,13 @@ use crate::{list::List, parser_lib::Span};
 
 use super::{
     pretty::pretty_tm,
-    v_applicable, wrap_sub, val_mentions_lvl, Infer, Lvl, MetaEntry, MetaVar, PatternDetail, Spine,
-    Subst, Tm, UnifyError, Val, VTy,
+    v_applicable, wrap_sub, val_mentions_lvl, Infer, Lvl, MetaEntry, MetaVar, OccursOutcome,
+    PatternDetail, Spine, Subst, Tm, UnifyError, Val, VTy,
     cxt::{Cxt, Decls},
     lvl2ix,
     parser::syntax::{Icit, Raw},
     syntax::Pruning,
-    typeclass::Assertion,
+    typeclass::{Assertion, SynthFailure, SynthOutcome},
     Ix,
 };
 
@@ -885,7 +885,7 @@ impl Infer {
                 return Ok(None);
             }
             self.trait_solver.clean();
-            let hinted = self.trait_solver.synth_goal(
+            let outcome = self.trait_solver.synth_goal_outcome(
                 Assertion {
                     name: name.data.to_string(),
                     arguments: args.clone(),
@@ -893,49 +893,89 @@ impl Infer {
                 full_args.clone(),
                 &out_param,
             );
-            if let Some(instance_name) = hinted {
-                let ret = self.infer_expr(cxt, Raw::Var(instance_name));
-                let (tm, _) = match self.insert(cxt, ret) {
-                    Ok(x) => x,
-                    Err(e) => {
-                        self.trait_error.replace(Some(e.0.clone()));
-                        return Err(UnifyError);
+            match outcome {
+                SynthOutcome::Solved(instance_name) => {
+                    let ret = self.infer_expr(cxt, Raw::Var(instance_name));
+                    let (tm, _) = match self.insert(cxt, ret) {
+                        Ok(x) => x,
+                        Err(e) => {
+                            self.trait_error.replace(Some(e.0.clone()));
+                            return Err(UnifyError);
+                        }
+                    };
+                    let val = self.eval(decl, &cxt.env, &tm);
+                    let mut val = val;
+                    if let Val::SumCase { typ, .. } = &val {
+                        // 实例的隐式参数（width 等）在本轮 unify 中才被目标钉住：
+                        // 成功后**重新求值**实例项，让方法闭包捕获刚解出的宽度
+                        // 等实参（否则闭包环境里留下旧的未解 meta/错误形状，
+                        // 打印时出现游离 Rigid level）。对齐 L13 reference solve_trait
+                        // 的二次求值。
+                        //
+                        // **这个 unify 的结果有意按 best-effort 忽略**（2026-12-17
+                        // 复核）：它返回的 `UnifyError` 并不只表示"实例类型与目标
+                        // 不符"——`unify` 还因共享的 `unify_fuel` 耗尽 / 判不出来
+                        // 而 Err（此处未重置 fuel，也可能残留上一次尝试的
+                        // `unify_kind`）。尝试照 L13b 改成失败即 `?Err` 后，prelude
+                        // hdl-ops 装载即挂：`selected instance does not match the goal
+                        // type Into[Nat; UInt[width]]`（合法形状，out 位由期望类型
+                        // 定向派发钉住，实例的 width meta 此刻未必可解）。因此这里
+                        // 只把 unify 当作"用目标钉住实例隐式参数"的尽力而为：真正的
+                        // 目标一致性由调用方的期望类型检查（check 的 (Raw::Obj,
+                        // expected) 分支的 unify_catch）与 out 位定向派发承担。
+                        // 残余风险：实例确实不匹配、且外层的最终检查也放过时，
+                        // 可能返回类型不对的字典——见 docs/l13a-correctness-2026-12-17.md
+                        // §2.5 / §5。
+                        let typ = (**typ).clone();
+                        let _ = self.unify(decl, cxt.lvl, cxt, typ, x.clone(), None);
+                        val = self.eval(decl, &cxt.env, &tm);
                     }
-                };
-                let val = self.eval(decl, &cxt.env, &tm);
-                let mut val = val;
-                if let Val::SumCase { typ, .. } = &val {
-                    // 实例的隐式参数（width 等）在本轮 unify 中才被目标钉住：
-                    // unify 失败说明选出的实例与目标的 out 位不符，必须报错，
-                    // 不能忽略后返回一个类型不对的字典；成功后**重新求值**
-                    // 实例项，让方法闭包捕获刚解出的宽度等实参（否则闭包
-                    // 环境里留下旧的未解 meta/错误形状，打印时出现游离 Rigid
-                    // level）。对齐 L13 reference solve_trait 的二次求值。
-                    let typ = (**typ).clone();
-                    let _ = self.unify(decl, cxt.lvl, cxt, typ, x.clone(), None);
-                    val = self.eval(decl, &cxt.env, &tm);
+                    Ok(Some((tm, val)))
                 }
-                Ok(Some((tm, val)))
-            } else {
-                // 诊断不要打 Val 的 Debug（会把 UInt[10] 展开成整棵
-                // SumCase/Record 树，连带 Nat.succ 长链）；用 quote+pretty
-                // 打源码形态的类型，Nat 链由 pretty 压成十进制。
-                let goal = pretty_tm(
-                    0,
-                    cxt.names(),
-                    &self.quote(decl, cxt.lvl, x.clone()),
-                );
-                let msg = if name.data == "Into" && params.len() >= 2 {
-                    let src = self.force_deep(decl, (*params[0].1).clone());
-                    let dst = self.force_deep(decl, (*params[1].1).clone());
-                    let src = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, src));
-                    let dst = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, dst));
-                    format!("cannot convert `{src}` to `{dst}` (no `Into` instance)")
-                } else {
-                    format!("no matching instance of typeclass `{goal}`")
-                };
-                self.trait_error.replace(Some(msg));
-                Err(UnifyError)
+                SynthOutcome::Failed(failure) => {
+                    // 诊断不要打 Val 的 Debug（会把 UInt[10] 展开成整棵
+                    // SumCase/Record 树，连带 Nat.succ 长链）；用 quote+pretty
+                    // 打源码形态的类型，Nat 链由 pretty 压成十进制。
+                    let goal = pretty_tm(
+                        0,
+                        cxt.names(),
+                        &self.quote(decl, cxt.lvl, x.clone()),
+                    );
+                    let (msg, kind) = match failure {
+                        SynthFailure::NoSolution => {
+                            let msg = if name.data == "Into" && params.len() >= 2 {
+                                let src = self.force_deep(decl, (*params[0].1).clone());
+                                let dst = self.force_deep(decl, (*params[1].1).clone());
+                                let src = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, src));
+                                let dst = pretty_tm(0, cxt.names(), &self.quote(decl, cxt.lvl, dst));
+                                format!("cannot convert `{src}` to `{dst}` (no `Into` instance)")
+                            } else {
+                                format!("no matching instance of typeclass `{goal}`")
+                            };
+                            (msg, None)
+                        }
+                        // 预算触顶 = 判不出来，不是"没有实例"：文案如实说
+                        // 搜索被截断；分档记 Fuel，让模式编译走 Undecided
+                        // （不把仍可能可达的分支判成"分支不可达"）。
+                        SynthFailure::BudgetExhausted => (
+                            format!(
+                                "typeclass solving exceeded the effort budget (1000 steps) for `{goal}` (the instance search may be cyclic or too large)"
+                            ),
+                            Some(super::UnifyKind::Fuel),
+                        ),
+                        SynthFailure::InvariantBroken => (
+                            format!(
+                                "typeclass solver aborted while solving `{goal}`: internal invariant violated (resume with empty subgoals)"
+                            ),
+                            Some(super::UnifyKind::Undecided),
+                        ),
+                    };
+                    if let Some(k) = kind {
+                        self.note_unify_kind(k);
+                    }
+                    self.trait_error.replace(Some(msg));
+                    Err(UnifyError)
+                }
             }
         } else {
             Ok(None)
@@ -1102,6 +1142,34 @@ impl Infer {
         }
     }
 
+    /// 解 x := v 前的传递 occurs 守卫（见 `Subst::occurs_transitive`）。
+    ///
+    /// `NotFound` 放行；`Found` 是环（Err，默认 Absurd 档）；`Exhausted`
+    /// 是预算耗尽的"判不出来"——记 `UnifyKind::Fuel` 后 Err，模式编译据此
+    /// 走 `Walk::Undecided`：既不把循环解当无环接受，也不把仍可能可达的
+    /// 分支误判成"分支不可达"。
+    /// 只要 `acc` 非空或 v 自带 VSub（mentions_any_solved 对 VSub 保守 true）
+    /// 就扫——不再把 `!acc.is_empty()` 当作前置：自带 VSub 的值也可能在
+    /// 空 acc 下出现，其内部 σ 的解同样必须参与 occurs。
+    fn check_transitive_occurs(
+        &mut self,
+        acc: &Rc<Subst>,
+        v: &Val,
+        x: Lvl,
+    ) -> Result<(), UnifyError> {
+        if !acc.mentions_any_solved(v) {
+            return Ok(());
+        }
+        match acc.occurs_transitive(v, x) {
+            OccursOutcome::NotFound => Ok(()),
+            OccursOutcome::Found => Err(UnifyError),
+            OccursOutcome::Exhausted => {
+                self.note_unify_kind(super::UnifyKind::Fuel);
+                Err(UnifyError)
+            }
+        }
+    }
+
     pub fn unify(
         &mut self,
         decl: &Decls,
@@ -1263,12 +1331,7 @@ impl Infer {
                 // 无环，组合出的 σ 却是循环的。解值若挂在既有解链上，先置于
                 // acc 之下 force 一次再查；干净解不付这次 force。
                 if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
-                    if !acc.is_empty()
-                        && acc.mentions_any_solved(v)
-                        && acc.occurs_transitive(v, *x)
-                    {
-                        return Err(UnifyError);
-                    }
+                    self.check_transitive_occurs(&acc, v, *x)?;
                 }
 
                 let s = spec.as_deref_mut().unwrap();
@@ -1286,12 +1349,7 @@ impl Infer {
                     return Err(UnifyError);
                 }
                 if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
-                    if !acc.is_empty()
-                        && acc.mentions_any_solved(v)
-                        && acc.occurs_transitive(v, *x)
-                    {
-                        return Err(UnifyError);
-                    }
+                    self.check_transitive_occurs(&acc, v, *x)?;
                 }
 
                 let s = spec.as_deref_mut().unwrap();
