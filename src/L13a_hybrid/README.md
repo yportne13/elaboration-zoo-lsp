@@ -19,6 +19,7 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 | `mod.rs` | `Infer`、值/项表示（`Val` / `Tm`）、`eval`、`force`/`frcs`、`quote`、`Subst`（σ）与 occurs 检查 |
 | `elaboration.rs` | 双向类型检查（`check` / `infer_expr`）、`Raw` → `Tm`、class/create 精化、trait 派发入口 |
 | `unification.rs` | 转换检查与元变量求解（invert / prune / rename / solve / intersect）、模式特化 `SpecSolve`、`MATCH_CMP_BUDGET` |
+| `termination.rs` | 终止性检查：模式节点/父链 + 构造子重建锚点 + 调用矩阵 SCT 闭包 |
 | `pattern_match.rs` | 依赖模式匹配编译：特化方程 + 覆盖性 / 可达性检查 |
 | `typeclass.rs` | 表驱动 Prolog 求解器 `Synth`（Val 级断言 / 实例，out 位提示与根目标候选过滤） |
 | `cxt.rs` | 检查上下文 `Cxt`、decl 表（`DeclEntry` / `Decls`）、builtin 注册 |
@@ -30,7 +31,7 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 | `parser/` | lexer / 语法 / macro_rules 引擎 / `#[derive(Bundle,HdlEnum,Show)]` 与 `IMasterSlave` 展开 / 运算符与数字脱糖（`ops.rs`） |
 | `prelude.rs` | core ⇒ hdl ⇒ show 的 prelude 文件清单与装载器；声明期模块自检；观察面 prelude 入口；示例矩阵探针 |
 | `bump_spine_iter/` + `bump_spine_iter.rs` | 同语义的极致性能孪生（`l12-twin` 门控，默认不编译） |
-| `tests.rs` / `lsp_tests.rs` | 主回归套件 / LSP 观察面回归（21 条） |
+| `tests.rs` / `lsp_tests.rs` / `termination_tests.rs` | 主回归套件 / LSP 观察面回归（21 条）/ 终止性检查回归（15 条） |
 
 ## 2. 正确性机制（摘要）
 
@@ -68,6 +69,16 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   （`val` 存 `Val::Decl` 占位），body 存 `Infer.def_replay_body`，每次 `Tm::Decl`
   lookup 重放（env 置空）；`def_effectful` 集合供传递查表。无 per-name memo。
   详见 `docs/l13a-def-replay-2026-12-18.md`。
+- **终止性检查（2026-12-18）**：`termination.rs`，Def 臂 `check` 后、trait 求解/求值前。
+  模式节点父链（字段边 cost 1 / 同值重锚 cost 0）+ 构造子按字段重建（不要求同名，
+  tuple 等构造子 scrutinee 的字段直接锚回实参）+ `let` 别名传播；每个自调用建
+  n×n 大小关系矩阵（`≤`/`<`/未知），SCT 组合闭包中每个幂等矩阵须有严格对角线
+  （`MAX_MATRICES=4096` 上限）。这修掉了 L13 Level A 的 `bad (succ k)` 假放行与
+  allowlist 全局豁免：`weird b k` 由两步矩阵组合真证明，`gcd` 形状保持拒绝；非递归
+  def 先走 `tm_refs_decl` 快路径零节点分配。无法用结构 SCT 证明的少数 prelude/示例
+  定义用声明级注释指令 `//#[trusted]` 标注（L13a `preprocess` 等长替换成 `#[trusted]`
+  属性，span 不变；L13 只当普通注释）；合成 trait 字典记录 def 标 trusted。详见
+  `docs/l13a-termination-2026-12-18.md`。
 
 ## 3. 表面与 prelude
 
@@ -93,10 +104,11 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1520 passed / 0 failed / 19 ignored（2026-12-18 集成后）
-cargo test --lib                            # 默认特性同一套：1520 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib            # 1535 passed / 0 failed / 19 ignored（2026-12-18 终止性检查后）
+cargo test --lib                            # 默认特性同一套：1535 passed / 0 failed / 19 ignored
 cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
+cargo test --features l13a --lib L13a_hybrid::termination_tests  # 终止性检查（15 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
 cargo test --features l13a --test hdl_completion_tests    # 8 条（含 Verilator 数值仿真）
 cargo test --test chain_inheritance                        # 4 条
@@ -111,6 +123,10 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
   prelude-only 0.487 s / 173.3 MB。第三轮（`docs/l13a-perf-round3-2026-12-17.md`）：
   7 个代表负载峰值工作集一致 **下降约 24 MB**（如 18-utils 184.3→159.7 MB、adder_proof 227.0→201.0 MB），
   同树 A/B 的 env 读取消热路径在 5/7 负载上再省 13–37 ms；7 个负载 stdout 逐字节一致。
+  终止性检查（2026-12-18）release 改前/改后 A/B（5 轮交错 min，9 个负载，stdout SHA-256
+  全同）：全量 prelude 空源（8 轮）0.496→0.502 s、core 空源 0.060→0.059 s，端到端
+  0.5–1.0 s 负载差值 −17..+28 ms 噪声内，峰值工作集不变；明细见
+  `docs/l13a-termination-2026-12-18.md` §6。
 
 ## 5. 已知边界（诚实清单）
 
@@ -128,6 +144,11 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - **未求解 hole 检查只认源码 `_` 来源的 meta**（不是 L13 `no_metas` 的全量未解 meta）：
   best-effort 实例 unify 遗留的隐参 meta 仍不报（待 §2.5 修）；`def bad : Nat = _` 等
   源码洞未求解则报错。
+- **终止性检查边界**：`Tm::Obj` 投影无大小锚点（同一 `Obj` 无法区分数据字段与类型索引投影，
+  `NonEmpty.last/reverse` 因此在源码里显式 `//#[trusted]`）；trait 字典方法递归不单独检查
+  （合成字典记录 def 标 trusted；inherent impl 的限定方法 def 正常检查）；SCT 闭包超过
+  4096 矩阵按无法证明拒绝；`walk_inner` 递归走项（极深项可能栈溢出）；`//#[trusted]`
+  是显式逃生口（标错责任在使用者）。源码零语义改动，prelude 仅新增理由注释。
 - 更细的边界见 `docs/l13a-lsp-surface-2026-12-15.md` §4、`docs/L13a-status-2026-12-15.md` §5、
   `docs/L13a-parity-2026-12-16.md`「已知边界」。
 
@@ -143,4 +164,5 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-hole-inlay-2026-12-17.md` — 未求解 hole 检查 + calc/重复 inlay 修复；
 - `docs/l13a-match-multi-error-2026-12-17.md` — match 分支体多错误汇总；
 - `docs/l13a-def-replay-2026-12-18.md` — 0 参 def 的 def-replay 设计与实现；
+- `docs/l13a-termination-2026-12-18.md` — 终止性检查设计 / 信任指令 / 性能与边界；
 - `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。
