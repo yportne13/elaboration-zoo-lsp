@@ -123,7 +123,7 @@
 | 2 Stream/Flow/Fragment（hdl-stream.typort） | ✅ | L1/L2 通过；L3 12/12（m2s/fifo/mux/arb/fork + counter 家族） |
 | 3 CrossClock（hdl-crossclock.typort） | ✅ BufferCC；真跨时钟待语言扩展 | L1/L2 通过 |
 | 4 Bus（hdl-bus-proto.typort） | ✅ APB3/AxiLite4/Axi4Stream/Wishbone/AvalonST + 寄存器组 | L1/L2 通过（APB3 读写行为人工核验） |
-| 5 io/math/logic/fsm（hdl-misc-io.typort） | ✅ TriState/Gpio/Decoder/Masked/StateMachine；⚠ Bcd **部分**：`bcdAddDigit` 真实（+6 修正），`bcdAdd`（整宽级联）仍为存根 `= a`（`hdl-misc-io.typort:166`） | L1/L2 通过；L3 7/7（bcd/maskedEq/decoder + prescaler/timer/intr/watchdog） |
+| 5 io/math/logic/fsm（hdl-misc-io.typort） | ✅ TriState/Gpio/Decoder/Masked/StateMachine；✅ Bcd：`bcdAddDigit`（+6 修正）与 **`bcdAdd`（多位波纹进位，2026-12-17 补齐，不再是 `= a` 存根）** | L1/L2 通过；L3 7/7（bcd/maskedEq/decoder + prescaler/timer/intr/watchdog）；`bcdAdd` 另由 `tests/hdl_completion_tests.rs` Verilator 数值仿真（2 位/4 位）覆盖 |
 | 6 misc（hdl-misc.typort） | ✅ Prescaler/Timer/InterruptCtrl/Watchdog；Plru 本轮由**存根升级为树形 PLRU**（`plruUpdate`/`plruEvict`/`plruEvictGo`/`plruPathSetMask`/`plruPathClrMask`，2026-10） | 同上 |
 | 7 B 级扩展 | ✅ 每寄存器时钟域已在 .typort 层实现（Expr 加 createRegWidthCd/regAssignCd 构造器，多 always 块按 cd 分组 + 额外时钟自动端口）→ PulseCCByToggle/CCByToggle/BufferCC-cd/readSyncCC/StreamFifoCC 全部落地；✅ Vec 硬件索引（vecAtUInt 平衡 mux 树）；✅ StreamWidthAdapter-lite（字节收集重排，22-widthadapter.typort） | L3 双时钟 51/51（含 vPulseCC/vFifoCC） |
 

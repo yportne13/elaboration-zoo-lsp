@@ -56,6 +56,17 @@ impl[width: Nat] Mul[Nat, SInt[width]] for SInt[width] {
         SInt.mk(None, binary(this.expr, "*", literal(that)))
 }
 
+// Signed × signed multiplication: width is the sum of the operand widths, the
+// same rule as `UInt * UInt` (and SpinalHDL: SInt(w1) * SInt(w2) → SInt(w1+w2)).
+// Both operands are signed (`reg signed` / `wire signed` / a signed Expr), so
+// Verilog performs a signed multiply; the declared result width is w1 + w2 so
+// the product is not truncated when it lands in a wide enough context (e.g.
+// `assign p = (a * b)` with p: SInt[w1+w2]).
+impl[width1: Nat, width2: Nat] Mul[SInt[width1], SInt[width1 + width2]] for SInt[width2] {
+    def *(that: SInt[width1]): SInt[width1 + width2] =
+        SInt.mk(None, binary(this.expr, "*", that.expr))
+}
+
 impl[width: Nat] Sub[SInt[width], SInt[width]] for SInt[width] {
     def -(that: SInt[width]): SInt[width] =
         SInt.mk(None, binary(this.expr, "-", that.expr))

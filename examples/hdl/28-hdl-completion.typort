@@ -1,0 +1,45 @@
+// ============================================================
+// HDL Example 28: 2026-12-17 补齐（SInt*SInt / 多位 BCD / Vec fill）
+//
+//  28a  SInt * SInt：有符号乘，结果宽 w1+w2（与 UInt 同规则）
+//  28b  bcdAdd：多位 BCD 波纹进位加法（bcdAddDigits 结构递归）
+//       每 digit 一个 4-bit wire（let 绑定名 + _bcd<k>），再拼接输出
+//  28c  Vec (HVec)：vecFillUInt 工厂 + 批量赋值（v := value / vecAssignUInt）
+//
+// 三个特性都写在新 tests/hdl_completion_tests.rs 的回归测试里，
+// 说明见 docs/hdl-completion-2026-12-17.md。
+// ============================================================
+
+// 28a: SInt[4] * SInt[4] -> SInt[8]（unsigned 的 w1+w2 规则搬到 signed）
+module sintMulDemo {
+    input a = SInt[4]
+    input b = SInt[4]
+    output p = SInt[8]
+    p := a * b
+}
+println("=== 28a: SInt * SInt ===")
+println(moduleTreeVL(sintMulDemo.create.tree))
+
+// 28b: 两位 BCD（packed nibbles，低位 digit 0）波纹进位加法
+module bcdAdd2Demo {
+    input a = Bits[8]
+    input b = Bits[8]
+    output s = Bits[8]
+    let sum = bcdAdd(Bcd.mk[2](a), Bcd.mk[2](b))
+    s := sum.digits
+}
+println("=== 28b: 两位 BCD 加法 ===")
+println(moduleTreeVL(bcdAdd2Demo.create.tree))
+
+// 28c: Vec[UInt[8]] 3 的 fill 工厂、`v := value` 填充、vecAssignUInt 逐元素赋值
+module vecFillDemo {
+    input a = UInt[8]
+    output s = UInt[8]
+    let v = vecFillUInt[8](3)
+    v := a
+    let w = vecFillUInt[8](3)
+    vecAssignUInt(w, v)
+    s := w.at(1, a)
+}
+println("=== 28c: Vec fill 工厂 + 批量赋值 ===")
+println(moduleTreeVL(vecFillDemo.create.tree))

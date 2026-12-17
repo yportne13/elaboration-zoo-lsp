@@ -162,7 +162,7 @@ def bcdAddDigit(a: UInt[4], b: UInt[4], carryIn: Bool): BcdAddResult =
 /// A `d`-digit BCD value: `d` four-bit digits packed into one `Bits[d * 4]`
 /// vector, digit 0 in the low nibble (the layout `bcdAddDigit` cascades over).
 /// Pure value — it emits no hardware; `bcdIsZero` and `bcdAddDigit` do the
-/// checking/arithmetic.
+/// checking/arithmetic, and `bcdAdd` derives the sum from the packed digits.
 struct Bcd[d: Nat] {
     /// Packed decimal digits, 4 bits each, LSB digit first.
     digits: Bits[d * 4]
@@ -173,15 +173,77 @@ struct Bcd[d: Nat] {
 def bcdIsZero[d: Nat](b: Bcd[d]): Bool =
     Bool.mk(None, binary(b.digits.zz_expr, "==", literal(0)))
 
-/// **Stub — not a multi-digit adder**: returns `a` unchanged, ignoring `b`.
-/// Only the single-digit `bcdAddDigit` (above) is a working BCD adder; a
-/// generic `d`-digit ripple cannot be written here because a helper whose
-/// result width grows with the digit index (`Bits[i * 4]`) needs reducible
-/// type-level arithmetic on a rigid `Nat` parameter, which the elaborator does
-/// not support (docs/spinalhdl-lib-replication.md §3 known limitation 5).
-/// Callers needing multi-digit BCD addition must cascade `bcdAddDigit` per
-/// digit themselves and propagate `carry`.
-def bcdAdd[d: Nat](a: Bcd[d], b: Bcd[d]): Bcd[d] = a
+/// Result of a multi-digit ripple-carry BCD addition: `digits` is the packed
+/// `d`-digit sum (digit 0 in the low nibble, same layout as `Bcd`) and `carry`
+/// is the decimal carry out of the top digit (the `10^d` overflow that does not
+/// fit in `digits`). Return type of the `bcdAddDigits` helper.
+struct BcdSum[d: Nat] {
+    /// Packed decimal digits of the sum, 4 bits each, LSB digit first.
+    digits: Bits[d * 4]
+    /// Decimal carry out of the most significant digit.
+    carry: Bool
+}
+
+/// Ripple-carry core of `bcdAdd`: adds the `d` digits at digit positions
+/// `i .. i + d - 1` of the packed operands `a` / `b` (digit `k` is
+/// `Bits[k*4+3 : k*4]`), starting with `carryIn` into digit `i`, and returns
+/// the `d`-digit sum plus the carry out of the top digit.
+///
+/// Recursion is structural on `d` (a `Nat`), so no type-level width arithmetic
+/// is needed: each step calls `bcdAddDigit` on one nibble selected from the
+/// ORIGINAL operands by the absolute digit index `i` (`partsel` on `a`/`b`,
+/// never a nested part-select), then puts the higher digits returned by the
+/// recursive call in front of this digit. Carries thread through
+/// `bcdAddDigit(...).carry`.
+///
+/// The corrected `sum` of `bcdAddDigit` is typed `UInt[4]` but its Expr is the
+/// raw 5-bit correction arithmetic: fine in an assignment (the LHS width
+/// truncates it) but NOT inside a concatenation, whose elements are all
+/// self-determined — the extra bit would shift the higher digits. So every
+/// digit is first bound to a fresh 4-bit wire (`prefix + "_bcd" + i`) by an
+/// assignment, which is the one place where the truncation is expressed; the
+/// wire (a 4-bit primary) is what goes into the concatenation. The wires are
+/// named from the caller's let-binding (`bn` of `bcdAdd`), so a module should
+/// bind each call with `let`.
+def bcdAddDigits[total: Nat, d: Nat](a: Bits[total * 4], b: Bits[total * 4], i: Nat, carryIn: Bool, prefix: String): BcdSum[d] =
+    match d {
+        case zero => BcdSum.mk[zero](Bits.mk(None, literal(0)), carryIn)
+        case succ(t) =>
+            let lo = i * 4;
+            let alo: Bits[4] = Bits.mk(None, partsel(a.zz_expr, literal(lo + 3), literal(lo)));
+            let blo: Bits[4] = Bits.mk(None, partsel(b.zz_expr, literal(lo + 3), literal(lo)));
+            let r = bcdAddDigit(UInt.mk(None, alo.zz_expr), UInt.mk(None, blo.zz_expr), carryIn);
+            let digitWire = newUIntNamed(prefix + "_bcd" + nat_to_dec(i), 4);
+            let _ = digitWire := r.sum;
+            match t {
+                case zero => BcdSum.mk[succ zero](Bits.mk(None, digitWire.zz_expr), r.carry)
+                case succ(u) =>
+                    let hi = bcdAddDigits[total, succ u](a, b, i + 1, r.carry, prefix);
+                    BcdSum.mk[succ (succ u)](Bits.mk(None, binary(hi.digits.zz_expr, "##", digitWire.zz_expr)), hi.carry)
+            }
+    }
+
+/// Multi-digit BCD addition: adds the two `d`-digit BCD values digit by digit
+/// (ripple carry from digit 0, carry-in 0, `bcdAddDigit` at every position) and
+/// returns the low `d` digits of the sum. The decimal carry out of the top
+/// digit is dropped (addition modulo `10^d`, the same truncation as
+/// `UInt + UInt`); call `bcdAddDigits` directly if that carry is needed.
+///
+/// Combinational expression builder: it emits one 4-bit wire per digit (named
+/// `<let>_bcd0`, `<let>_bcd1`, ... from the let binding) holding the corrected
+/// digit, then concatenates them in digit order (`{digit_{d-1}, ..., digit_0}`).
+/// Call it from a module body through a `let` binding, e.g.
+/// `let sum = bcdAdd(Bcd.mk[4](a), Bcd.mk[4](b))`, so those wires get unique
+/// names: the implicit `bn: BindingName` carries the binding's name.
+///
+/// Semantic reference: each digit is `bcdAddDigit(a_k, b_k, carry_{k-1})`, so by
+/// induction on `d` the packed `digits` is `(a + b) mod 10^d` and `carry` is
+/// the `10^d` overflow (the all-512-inputs `vBcdAdd` reference in
+/// tools/spinalhdl-verify/verify.py pins the one-digit step;
+/// tests/hdl_completion_tests.rs pins 1, 2, 3, 4-digit sums against a decimal
+/// reference model).
+def bcdAdd[d: Nat][bn: BindingName](a: Bcd[d], b: Bcd[d]): Bcd[d] =
+    Bcd.mk[d](bcdAddDigits[d, d](a.digits, b.digits, 0, Bool.mk(None, literal(0)), bn.name).digits)
 
 // ============================================================
 //  math/Divider —— 恢复除法（UnsignedDivider 简化版）

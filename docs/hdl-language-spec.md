@@ -254,7 +254,8 @@ let myInput = newUIntInput(8)   // 同理（legacy 名 new* 与 auto* 行为一�
 
 - 静态构造/访问：`cons a0 (cons a1 nil)` + match / `::`。
 - 硬件动态索引：`vecAtUInt(vec, idx, dflt)`（`hdl-ops.typort`）——`idx: UInt[log2Up n]`，展开为平衡 mux 链；`vecAtUIntHelp` 递归线性 mux。
-- 无 fill 工厂、无批量 `:=`（`docs/spinalhdl-gap.md` §7 的 HVec 条目仅部分落地，见 §12）。
+- fill 工厂（2026-12-17 补齐，`hdl-utils.typort`）：`let v = vecFillUInt[w](n)` / `vecFillBits[w](n)` / `vecFillBool(n)` 建 `n` 根新命名 wire（`v_0 .. v_{n-1}`，Vec 下标 k 即 `v_k`）。
+- 批量赋值（2026-12-17 补齐）：`vecAssignUInt(dst, src)` / `vecAssignBits` / `vecAssignBool` 逐元素 `dst[k] := src[k]`（等长 `Vec`，递归沿长度索引）；`vecSetUInt(dst, x)` / `vecSetBits` / `vecSetBool` 全填同一个值；`Vec[UInt[w]] n` 还提供方法形态 `v := value`（全填，SpinalHDL `Vec := Data` 的 fill 臂）。**方法名 `:=` 按 receiver 类型注册、不可重载**，所以向量到向量的 `:=` 不存在，用 `vecAssignUInt(w, v)`；见 `docs/hdl-completion-2026-12-17.md`。
 
 ### 3.7 ClockDomain（类型形态）
 
@@ -433,7 +434,8 @@ let g = Area { let x = UInt[8]; x := a }   // 恒等分组：body(unit)，无命
 | `+^` | `T[w] +^ T[w]` | `w + 1` | `{1'b0, a} + b` | 进位保留；SInt 双符号扩展 `{a[w-1],a} + {b[w-1],b}`（嵌套安全，不靠上下文宽度） |
 | `-^` | `T[w] -^ T[w]` | `w + 1` | `{1'b0, a} - b` | 借位保留，同上 |
 | `*` | `UInt[w1] * UInt[w2]` | `w1 + w2` | `*` | 不丢精度；`u * nat` 字面量乘（结果同宽） |
-| `*` | `SInt[w] * nat` | `w` | `*` | **`SInt * SInt` 未实现**（旧 gap 文档"SInt 同宽乘法"已过时） |
+| `*` | `SInt[w1] * SInt[w2]` | `w1 + w2` | `*` | 2026-12-17 补齐（`hdl-ops.typort`）；与 `UInt * UInt` 同规则，signed × signed |
+| `*` | `SInt[w] * nat` | `w` | `*` | 字面量乘（结果同宽） |
 | `/` | `T[w] / T[w]`、`u / nat` | `w`（= w(x)） | `/` | SpinalHDL 语义；可综合 |
 | `%` | `T[w] % T[w]` | `w` | `%` | 等宽操作数下即 SpinalHDL 的 `min(w(x), w(y))` |
 | `.neg` | `SInt[w].neg` | `w` | `-a` | 取负 |
@@ -750,7 +752,7 @@ println(moduleTreeVL(foo.create[myCd].tree))
 | `cast` 证明形式 | **Eq 证明等宽 cast**（core/eq.typort `Cast` trait）；hdl-design 的"`Le` 证明 cast"已删除 |
 | 字面量宽度检查 | **仍开放**：`natFitsIn` 已定义但 `Into` impl 未接入；推荐在 `Into[UInt[w]] for Nat` 走 typeclass 约束时补 `natFitsIn` 检查（需编译器支持编译期 Nat 谓词） |
 | switch 穷尽性 | **已放宽 + 显式检查**（2026-09-26）：no-default switch 合法（纯 when 链）；枚举选择子经 `switchFinalEnum` 显式调用报 HDL040 WARNING（hdl-enum.typort，`docs/hdl-enum-design.md` §4.7）；`is Enum.ELEM { }` 形态的自动记录未接线（`$val:raw` matcher 把点分 is 值当 apply-block 捕获），自动检查留二期 |
-| Vec（HVec） | 动态索引 `vecAtUInt` 已实现；fill 工厂/批量 `:=` 未实现，归入二期 Stream/FSM 波次评估 |
+| Vec（HVec） | 动态索引 `vecAtUInt` 已实现；fill 工厂 `vecFillUInt/Bits/Bool` 与批量赋值 `vecAssign*`/`vecSet*`（UInt 另有 `v := value`）2026-12-17 补齐；无独立 HVec 类型，仍复用 `Vec[A] n` |
 | `assert` 断言 | **已实现**（2026-09-27）：`assert` / `assertInfo` / `assertWarning` / `assertFatal` / `assertCd`（`hdl-macros.typort`）；产码为 `translate_off` 包裹的 `TYPORT_ASSERT_<SEV> %0t %m` 标记行，fatal 附 `$finish`；`typort test`（`cli.rs run_test`）捕获标记失败即非零退出 |
 | `ClockArea` | **未实现**；模块级域 + 每寄存器域工厂已覆盖现有多时钟需求 |
 | `moduleVL` | 不存在；验收 API 为 `moduleTreeVL` / `allModulesVL` / `designVL` / `designManifestVL` |
@@ -841,7 +843,7 @@ println(moduleTreeVL(name.create[8].tree))
 | 偏差 | 本语言 | SpinalHDL | 处置 |
 |------|--------|-----------|------|
 | 常量移位宽度 | `<<`/`>>`（Nat）保持宽度 | `<<(Int)` 变宽 | 记录偏差，不迁移（§11 #6） |
-| SInt 乘法 | 未实现（仅 `SInt * Nat`） | `w1 + w2` | 二期随运算符补齐评估 |
+| SInt 乘法 | ~~未实现（仅 `SInt * Nat`）~~ **已实现**：`SInt[w1] * SInt[w2] : SInt[w1 + w2]` | `w1 + w2` | 2026-12-17 关闭（`hdl-ops.typort`，见 `docs/hdl-completion-2026-12-17.md`） |
 | 拼接组合 | UInt/SInt 交叉组合缺 impl | 全组合 | 先 `.asBits`/`.asUInt` |
 | RegInit | 无函数式 API | `RegInit(t)` | 决策不做（§11 #5） |
 | pull | 无 | —（Spinal 无此概念，本语言自拟） | 挂起（§11 #4） |

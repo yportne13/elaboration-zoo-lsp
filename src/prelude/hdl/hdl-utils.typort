@@ -1353,3 +1353,124 @@ def johnsonCounterInc[bn: BindingName](width: Nat, inc: Bool): JohnsonCounter[wi
     let _ = createSignalExpr("", regAssign(v.zz_expr, binary(partsel(v.zz_expr, literal(pred (pred width)), literal(0)), "##", unary("!", bitsel(v.zz_expr, literal(pred width))))));
     let _ = whenEnd(unit);
     JohnsonCounter.mk(v, Bool.mk(None, binary(inc.zz_expr, "&&", top2)))
+
+// ============================================================
+//  Vec (HVec) —— 同宽信号集合的 fill 工厂 / 批量赋值
+// ============================================================
+
+/// Recursive core of `vecFillUInt`: build `count` fresh `UInt[w]` wires named
+/// `prefix_<k>` .. `prefix_<k+count-1>`. Element at Vec index `j` carries the
+/// name `prefix_<k+j>`.
+def vecFillUIntFrom[w: Nat](prefix: String, k: Nat, count: Nat): Vec[UInt[w]] count =
+    match count {
+        case zero => nil
+        case succ(t) => cons(newUIntNamed(prefix + "_" + nat_to_dec(k), w), vecFillUIntFrom(prefix, k + 1, t))
+    }
+
+/// HVec-style fill factory for UInt: `let v = vecFillUInt[8](4)` builds a
+/// `Vec[UInt[8]] 4` of four fresh wires `v_0 .. v_3` (Vec index k reads
+/// `v_k`). `n = 0` is `nil` and emits nothing. The names come from the
+/// caller's let binding (`bn: BindingName`), so bind the result with `let`.
+def vecFillUInt[w: Nat][bn: BindingName](n: Nat): Vec[UInt[w]] n =
+    vecFillUIntFrom(bn.name, 0, n)
+
+/// Recursive core of `vecFillBits` (same naming contract as `vecFillUIntFrom`).
+def vecFillBitsFrom[w: Nat](prefix: String, k: Nat, count: Nat): Vec[Bits[w]] count =
+    match count {
+        case zero => nil
+        case succ(t) => cons(newBitsNamed(prefix + "_" + nat_to_dec(k), w), vecFillBitsFrom(prefix, k + 1, t))
+    }
+
+/// HVec-style fill factory for Bits: `let v = vecFillBits[4](8)` creates
+/// `v_0 .. v_7` as fresh `Bits[4]` wires.
+def vecFillBits[w: Nat][bn: BindingName](n: Nat): Vec[Bits[w]] n =
+    vecFillBitsFrom(bn.name, 0, n)
+
+/// Recursive core of `vecFillBool` (same naming contract as `vecFillUIntFrom`).
+def vecFillBoolFrom(prefix: String, k: Nat, count: Nat): Vec[Bool] count =
+    match count {
+        case zero => nil
+        case succ(t) => cons(newBoolNamed(prefix + "_" + nat_to_dec(k)), vecFillBoolFrom(prefix, k + 1, t))
+    }
+
+/// HVec-style fill factory for Bool: `let v = vecFillBool(4)` creates
+/// `v_0 .. v_3` as fresh 1-bit wires.
+def vecFillBool[bn: BindingName](n: Nat): Vec[Bool] n =
+    vecFillBoolFrom(bn.name, 0, n)
+
+/// Element-wise bulk assignment of two equal-length `Vec[UInt[w]]`:
+/// `dst[k] := src[k]` for every k. Structural recursion on the proved-equal
+/// length: the `nil` case has `src : Vec[UInt[w]] 0`, and after `cons` both
+/// tails keep the same residual index (the second match is exhaustive because
+/// the outer `cons` refined the shared length to `succ t`).
+def vecAssignUInt[w: Nat, n: Nat](dst: Vec[UInt[w]] n, src: Vec[UInt[w]] n): Unit =
+    match dst {
+        case nil => unit
+        case cons(dh, dt) =>
+            match src {
+                case cons(sh, st) =>
+                    let _ = dh := sh;
+                    vecAssignUInt(dt, st)
+            }
+    }
+
+/// Fill a `Vec[UInt[w]]` with one value: `dst[k] := value` for every k.
+def vecSetUInt[w: Nat, n: Nat](dst: Vec[UInt[w]] n, value: UInt[w]): Unit =
+    match dst {
+        case nil => unit
+        case cons(h, t) =>
+            let _ = h := value;
+            vecSetUInt(t, value)
+    }
+
+/// Element-wise bulk assignment of two equal-length `Vec[Bits[w]]`
+/// (`dst[k] := src[k]`).
+def vecAssignBits[w: Nat, n: Nat](dst: Vec[Bits[w]] n, src: Vec[Bits[w]] n): Unit =
+    match dst {
+        case nil => unit
+        case cons(dh, dt) =>
+            match src {
+                case cons(sh, st) =>
+                    let _ = dh := sh;
+                    vecAssignBits(dt, st)
+            }
+    }
+
+/// Fill a `Vec[Bits[w]]` with one value: `dst[k] := value` for every k.
+def vecSetBits[w: Nat, n: Nat](dst: Vec[Bits[w]] n, value: Bits[w]): Unit =
+    match dst {
+        case nil => unit
+        case cons(h, t) =>
+            let _ = h := value;
+            vecSetBits(t, value)
+    }
+
+/// Element-wise bulk assignment of two equal-length `Vec[Bool]`.
+def vecAssignBool[n: Nat](dst: Vec[Bool] n, src: Vec[Bool] n): Unit =
+    match dst {
+        case nil => unit
+        case cons(dh, dt) =>
+            match src {
+                case cons(sh, st) =>
+                    let _ = dh := sh;
+                    vecAssignBool(dt, st)
+            }
+    }
+
+/// Fill a `Vec[Bool]` with one value.
+def vecSetBool[n: Nat](dst: Vec[Bool] n, value: Bool): Unit =
+    match dst {
+        case nil => unit
+        case cons(h, t) =>
+            let _ = h := value;
+            vecSetBool(t, value)
+    }
+
+impl[w: Nat, n: Nat] Vec[UInt[w]] n {
+    /// Bulk assignment `v := value`: drive every element of the vector from
+    /// `value` (the SpinalHDL `Vec := Data` fill arm). Vector-to-vector copy is
+    /// `vecAssignUInt(dst, src)`: methods are registered by receiver type name,
+    /// so a second `:=` taking a `Vec` would be "redefine Vec.:=" and is not
+    /// expressible here.
+    def :=(that: UInt[w]): Unit = vecSetUInt(this, that)
+}
