@@ -1024,6 +1024,10 @@ pub struct Infer {
     issue_drained: usize,
     /// 本轮失败的 decl 名字（opt-in 继续驱动填充）。
     pub(crate) failed_decls: Vec<String>,
+    /// match 分支体等收集到的「首条以外的」错误（L13 `accumulated_errors` 同款）。
+    /// `Compiler::compile` 在返回 Err(first) 前把其余错误推进来，由 LSP 文件轮
+    /// 逐 decl drain 成独立诊断。
+    pub(crate) accumulated_errors: Vec<Error>,
     /// 按偏移采集：Some(off) 时只渲染命中该偏移的悬停条目。
     pub(crate) hover_query: Option<usize>,
     /// inlay 可见区：Some((lo,hi)) 时只渲染锚点落在区间内的 inlay。
@@ -1309,6 +1313,7 @@ impl Infer {
             check_issue_lines: Vec::new(),
             issue_drained: 0,
             failed_decls: Vec::new(),
+            accumulated_errors: Vec::new(),
             hover_query: None,
             inlay_query: None,
             decl_spans: FxHashMap::default(),
@@ -1358,6 +1363,7 @@ impl Clone for Infer {
             check_issue_lines: Vec::new(),
             issue_drained: self.issue_drained,
             failed_decls: Vec::new(),
+            accumulated_errors: Vec::new(),
             hover_query: self.hover_query,
             inlay_query: self.inlay_query,
             decl_spans: self.decl_spans.clone(),

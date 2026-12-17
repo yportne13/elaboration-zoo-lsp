@@ -4343,3 +4343,41 @@ fn test_lvl2ix_out_of_range_panics() {
     let r = std::panic::catch_unwind(|| super::lvl2ix(Lvl(0), Lvl(0)));
     assert!(r.is_err(), "lvl2ix 0 层越界也必须 panic");
 }
+
+/// match 各分支体的类型错误要**一次报全**（L13 `accumulated_errors` 同口径）：
+/// 首条仍由 Err 返回，其余进 `Infer::accumulated_errors`（LSP 文件轮逐条落诊断）。
+#[test]
+fn test_match_branch_body_errors_are_accumulated() {
+    let src = r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def bad(n: Nat): Nat =
+    match n {
+        case zero => "zero"
+        case succ(k) => "succ"
+    }
+"#;
+    let ast = parser::parser_with_span(&preprocess(src), 0).expect("parse");
+    let mut infer = Infer::new();
+    infer.source_path_id = Some(0);
+    let mut cxt = Cxt::new(&infer);
+    let mut first = None;
+    for d in ast {
+        match infer.infer_owned(cxt, d) {
+            Ok((_, _, nc)) => cxt = nc,
+            Err(e) => { first = Some(e); break; }
+        }
+    }
+    let e = first.expect("应当报分支体类型错误");
+    assert!(e.0.contains("can't unify"), "first: {}", e.0);
+    let extras = std::mem::take(&mut infer.accumulated_errors);
+    assert_eq!(extras.len(), 1, "另一条分支的错误也应在 accumulated_errors");
+    assert!(extras[0].0.contains("can't unify"), "extra: {}", extras[0].0);
+    let key = |s: Option<Span<()>>| s.map(|x| (x.start_offset, x.end_offset));
+    assert!(e.1.is_some(), "首条错误应有 span");
+    assert!(extras[0].1.is_some(), "额外错误应有 span");
+    assert_ne!(key(e.1), key(extras[0].1), "两条错误应分别指向各自的分支体");
+}

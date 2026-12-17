@@ -47,6 +47,9 @@ use super::{
 pub struct Compiler {
     /// 收集所有错误（覆盖缺失 / 分支不可达），一次报全。
     pub errors: Vec<String>,
+    /// 臂级错误（走查/特化 / 分支体检查）一次报全（L13 `Compiler::errors` 同口径）。
+    /// 首条仍由 compile 的 Err 返回，其余进 `Infer::accumulated_errors` 成独立诊断。
+    arm_errors: Vec<Error>,
     pub pats: Vec<(PatternDetail, Tm)>,
     /// 当前精化替换（dpm-nbe 的 explicit substitution）：特化方程的解在
     /// 此累积；"解前构建、解后消费"的值在读点用 `wrap_sub` 包裹，force
@@ -138,6 +141,7 @@ impl Compiler {
     pub fn new() -> Self {
         Compiler {
             errors: Vec::new(),
+            arm_errors: Vec::new(),
             pats: Vec::new(),
             sub: Rc::new(Subst::default()),
             solvable: Vec::new(),
@@ -225,8 +229,13 @@ impl Compiler {
             let g_walk = super::phases::enter(&super::phases::WALK_NS);
             let walked = self.walk(infer, pat.clone(), scrut_ty.clone(), head_val.clone(), cxt);
             drop(g_walk);
-            match walked? {
-                Walk::Matched(detail, cxt_arm) => {
+            match walked {
+                Err(e) => {
+                    // 走查/特化失败：记入臂级错误集合，继续下一条臂（一次报全）。
+                    self.pending_pos.clear();
+                    self.arm_errors.push(e);
+                }
+                Ok(Walk::Matched(detail, cxt_arm)) => {
                     // 嵌套位置结算：此刻本臂全部特化方程已解出、σ 为终态，
                     // 字段 Sum 置于 σ 之下再探测才能看到索引精化（如
                     // `Vec[A] (succ n)` 的尾部上 `nil` 不可达）。
@@ -266,13 +275,21 @@ impl Compiler {
                     let g_body = super::phases::enter(&super::phases::BODY_NS);
                     let tm = infer.check(&cxt_arm, body.clone(), ret_type);
                     drop(g_body);
-                    let tm = tm?;
-                    self.pats.push((detail, tm));
-                    if is_catch_all(pat, &ctor_names) {
-                        shadowed = true;
+                    match tm {
+                        Ok(tm) => {
+                            self.pats.push((detail, tm));
+                            if is_catch_all(pat, &ctor_names) {
+                                shadowed = true;
+                            }
+                        }
+                        Err(e) => {
+                            // 分支体错误：记入臂级错误集合，继续检查后续臂
+                            // （不再 `?` 早退——多错一次报全）。
+                            self.arm_errors.push(e);
+                        }
                     }
                 }
-                Walk::Unreachable => {
+                Ok(Walk::Unreachable) => {
                     // 荒谬臂的嵌套位置不产生覆盖义务：臂本身的"分支不可达"
                     // 报错已承担语义（v3_absurd_nested_pattern_both_errors 钉）
                     self.pending_pos.clear();
@@ -282,7 +299,7 @@ impl Compiler {
                     self.errors
                         .push(format!("分支不可达：模式 {} 与被匹配类型不相容", pat.pretty()));
                 }
-                Walk::Undecided => {
+                Ok(Walk::Undecided) => {
                     // P3：判不出可达性 ≠ 不可达。不产生覆盖义务，但文案必须
                     // 区分"矛盾"与"算不出来"——对齐 dpm 的 `UnifyRes::UIDK`
                     // 与 Agda 的 "I am not sure if there should be a pattern …"。
@@ -310,6 +327,16 @@ impl Compiler {
             self.cur_path.clear();
         }
         drop(_g_arms);
+        // 臂级错误（走查 / 特化 / 分支体）一次性报全：首条照常 Err 返回，其余进
+        // `infer.accumulated_errors`，由 LSP 文件轮 drain 成独立诊断（L13
+        // `Compiler::compile` + caller 的同一分工）。有臂级错误时不再做嵌套
+        // 覆盖探测（错误优先，与 L13 一致）。
+        if !self.arm_errors.is_empty() {
+            let mut errs = std::mem::take(&mut self.arm_errors).into_iter();
+            let first = errs.next().expect("arm_errors nonempty");
+            infer.accumulated_errors.extend(errs);
+            return Err(first);
+        }
         let _g_nest = super::phases::enter(&super::phases::NEST_NS);
         // 嵌套位置的覆盖检查（沿模式下钻逐节点）：每条记账在记录臂的
         // 实例化（σ/solvable/lvl 快照）下探测字段 Sum 的可达构造子；

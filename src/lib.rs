@@ -1757,6 +1757,10 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                     break;
                 }
             }
+            // match 分支体等收集的「首条以外」错误：每条独立诊断（L13 同款）。
+            for e in infer.accumulated_errors.drain(..) {
+                err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR));
+            }
             infer.drain_check_issues(idx);
         }
         let surf = infer.lsp_surface();

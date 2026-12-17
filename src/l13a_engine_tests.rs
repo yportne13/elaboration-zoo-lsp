@@ -166,3 +166,36 @@ fn l13a_engine_full_prelude_supports_hdl_types() {
     let def_uri = b.document_id.iter().find(|e| *e.value() == entry.1.path_id).map(|e| e.key().clone());
     assert!(def_uri.map_or(false, |u| u.starts_with("builtin:///")), "def should point into builtin prelude");
 }
+
+/// match 分支体多错误汇总：两个分支体都类型错时，两条都要成为独立 ERROR
+/// 诊断（首条经 Err、其余经 accumulated_errors），且各自指向自己的分支体 span。
+#[test]
+fn l13a_engine_match_branch_errors_are_all_reported() {
+    let b = new_l13a_backend();
+    let uri = Url::parse("file:///l13a_match_branch_multi_err.typort").unwrap();
+    let src = concat!(
+        "def bad(n: Nat): Nat =\n",
+        "    match n {\n",
+        "        case zero => \"zero\"\n",
+        "        case succ(k) => \"succ\"\n",
+        "    }\n",
+    );
+    b.process_file(&uri, src, Some(1));
+    let diags = latest_diags(&b, &uri);
+    let errs: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| {
+            d.severity == Some(DiagnosticSeverity::ERROR) && d.message.contains("can't unify")
+        })
+        .collect();
+    assert_eq!(
+        errs.len(),
+        2,
+        "两个分支体的类型错误都应发布独立诊断: {:?}",
+        diags
+            .iter()
+            .map(|d| (&d.message, d.severity, &d.range))
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(errs[0].range, errs[1].range, "两条诊断应分别指向各自的分支体");
+}

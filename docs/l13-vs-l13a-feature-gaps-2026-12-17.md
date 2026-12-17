@@ -15,7 +15,7 @@
 | 3 | eval 时间预算 / 超时 / DanglingLevel 诊断 | 无（没有 deadline、没有 checkpoint、没有 `--max-infer-ms` 生效） | LSP 遇到循环求值整个 worker 卡死 | M |
 | 4 | 0 参 def 的 def-replay（副作用体重放） | 无（声明期求值一次并缓存）；prelude 靠加 Unit 参数绕过 | 无参全局副作用 def 的语义不同 | M–L |
 | 5 | canonical iddfs 搜索 + 错误里的 search 闭包 + quickfix | 无（Error 只有 String+Span，code_action 空） | 没有「Canonical Quick Fix / 寻找解」；洞报告不附候选 | L |
-| 6 | match 分支体**多错一次性收集**（accumulated_errors） | 无：`Compiler::compile -> Result<(), Error>`，首错即停 | 一个 match 只看到第一条分支错误 | M |
+| 6 | ~~match 分支体**多错一次性收集**（accumulated_errors）~~ **已补 2026-12-17** | 已实现：臂级错误收集 → 首条 Err，其余 `accumulated_errors` → LSP 独立诊断 | 一个 match 多个分支同时标红 | 已完成 |
 | 7 | defer_println / 两阶段诊断（先 tyck 后 nf） | 无：println 当场 nf | 只影响诊断到达时序（慢 nf 挡 tyck 错误） | S–M |
 | 8 | 生产级 twin engine（bump_spine_iter + 观察面 + 常驻检查点） | L13a 孪生 10k 行未接线（l12-twin 门控，无调用点、无 parity） | 无 L13a 性能版可选引擎 | **XL** |
 
@@ -128,7 +128,7 @@ L13 的 Nat defaulting 未搬）。
   迁移大：canonical 与 L13 的 update_cxt/Error 结构耦合；L13a 要改 Error
   类型形状并移植搜索（或另写穷举候选）。不影响判定正确性。
 
-## 6. match 分支体多错误收集（accumulated_errors）
+## 6. match 分支体多错误收集（accumulated_errors）【2026-12-17 已补】
 
 - L13：`Compiler::compile` 返回 `Result<Vec<Warning>, Vec<Error>>`，
   `elaboration.rs:1286-1289` 把其余错误塞 `infer.accumulated_errors`；
@@ -138,6 +138,12 @@ L13 的 Nat defaulting 未搬）。
   `elaboration.rs:447` 直接 `?`；无 `accumulated_errors` 字段。
 - 影响：只有第一条臂错误。成本：中（要改 compile 的返回/逐臂错误聚合 +
   观察面/诊断排水）；需注意「第一个错误」也参与 Err 返回的现有测试/文案。
+- **已补（2026-12-17）**：`Compiler.arm_errors: Vec<Error>` 收集走查/特化/分支体
+  错误并继续扫后续臂；`compile` 末尾首条 `Err` 返回、其余 `infer.accumulated_errors`；
+  `elaborate_l13a` 逐 decl drain 成独立 Diagnostic。回归：
+  `test_match_branch_body_errors_are_accumulated`、
+  `l13a_engine_match_branch_errors_are_all_reported`；lib 1519 passed。详见
+  `docs/l13a-match-multi-error-2026-12-17.md`。
 
 ## 7. defer_println / 两阶段类型检查
 

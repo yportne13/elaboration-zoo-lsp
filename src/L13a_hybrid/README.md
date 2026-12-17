@@ -59,6 +59,10 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   实例 unify 遗留的非洞未解 meta（docs §2.5），全量扫会拦下 hdl-ops prelude。
   inlay：宏模板 let（calc 的 `_c`）不再落锚到整个宏调用区间；同一 `(offset,label)` 去重。
   详见 `docs/l13a-hole-inlay-2026-12-17.md`。
+- **match 分支体多错汇总（2026-12-17）**：`Compiler::compile` 收集臂级错误（走查/特化/
+  分支体检查），首条照常 `Err` 返回，其余进 `Infer::accumulated_errors`（L13
+  `Compiler::errors` 同口径）；`elaborate_l13a` 逐 decl drain 成独立诊断。
+  有臂级错误时不再补嵌套覆盖诊断（L13 同排序）。
 
 ## 3. 表面与 prelude
 
@@ -84,8 +88,8 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1516 passed / 0 failed / 19 ignored（2026-12-17 集成后）
-cargo test --lib                            # 默认特性同一套：1516 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib            # 1519 passed / 0 failed / 19 ignored（2026-12-17 集成后）
+cargo test --lib                            # 默认特性同一套：1519 passed / 0 failed / 19 ignored
 cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
