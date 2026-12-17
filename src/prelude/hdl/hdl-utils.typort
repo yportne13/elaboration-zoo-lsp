@@ -1355,7 +1355,7 @@ def johnsonCounterInc[bn: BindingName](width: Nat, inc: Bool): JohnsonCounter[wi
     JohnsonCounter.mk(v, Bool.mk(None, binary(inc.zz_expr, "&&", top2)))
 
 // ============================================================
-//  Vec (HVec) —— 同宽信号集合的 fill 工厂 / 批量赋值
+//  Vec (HVec) —— 同规格向量赋值 + fill 工厂
 // ============================================================
 
 /// Recursive core of `vecFillUInt`: build `count` fresh `UInt[w]` wires named
@@ -1398,79 +1398,45 @@ def vecFillBoolFrom(prefix: String, k: Nat, count: Nat): Vec[Bool] count =
 def vecFillBool[bn: BindingName](n: Nat): Vec[Bool] n =
     vecFillBoolFrom(bn.name, 0, n)
 
-/// Element-wise bulk assignment of two equal-length `Vec[UInt[w]]`:
-/// `dst[k] := src[k]` for every k. Structural recursion on the proved-equal
-/// length: the `nil` case has `src : Vec[UInt[w]] 0`, and after `cons` both
-/// tails keep the same residual index (the second match is exhaustive because
-/// the outer `cons` refined the shared length to `succ t`).
-def vecAssignUInt[w: Nat, n: Nat](dst: Vec[UInt[w]] n, src: Vec[UInt[w]] n): Unit =
+/// Element-wise driving core shared by the `VecAssign` instances: calls
+/// `assign dst_k src_k` for every position. Structural recursion on the shared
+/// length: the `nil` case has `src : Vec[T] 0`, and after `cons` both tails
+/// keep the same residual index (the second match is exhaustive because the
+/// outer `cons` refined the shared length to `succ t`).
+def vecAssignWith[T, n: Nat](dst: Vec[T] n, src: Vec[T] n, assign: T -> T -> Unit): Unit =
     match dst {
         case nil => unit
         case cons(dh, dt) =>
             match src {
                 case cons(sh, st) =>
-                    let _ = dh := sh;
-                    vecAssignUInt(dt, st)
+                    let _ = assign dh sh;
+                    vecAssignWith(dt, st, assign)
             }
     }
 
-/// Fill a `Vec[UInt[w]]` with one value: `dst[k] := value` for every k.
-def vecSetUInt[w: Nat, n: Nat](dst: Vec[UInt[w]] n, value: UInt[w]): Unit =
-    match dst {
-        case nil => unit
-        case cons(h, t) =>
-            let _ = h := value;
-            vecSetUInt(t, value)
-    }
+/// Same-spec vector assignment typeclass: `dst := src` drives every element
+/// of `dst : Vec[T] n` from the same-index element of `src : Vec[T] n`.
+/// Both sides must have exactly the same `Vec` type (same length, element
+/// kind and width): this is a vec-to-vec assignment, not an `Into` conversion
+/// and never a width-changing fill. To drive every element from one scalar,
+/// use `foreach`: `dst.foreach(x => x := value)`.
+trait VecAssign {
+    /// Drive each element of the receiver from the same-index element of `that`.
+    def :=(that: Self): Unit
+}
 
-/// Element-wise bulk assignment of two equal-length `Vec[Bits[w]]`
-/// (`dst[k] := src[k]`).
-def vecAssignBits[w: Nat, n: Nat](dst: Vec[Bits[w]] n, src: Vec[Bits[w]] n): Unit =
-    match dst {
-        case nil => unit
-        case cons(dh, dt) =>
-            match src {
-                case cons(sh, st) =>
-                    let _ = dh := sh;
-                    vecAssignBits(dt, st)
-            }
-    }
+impl[w: Nat, n: Nat] VecAssign for Vec[UInt[w]] n {
+    def :=(that: Vec[UInt[w]] n): Unit = vecAssignWith(this, that, x => y => x := y)
+}
 
-/// Fill a `Vec[Bits[w]]` with one value: `dst[k] := value` for every k.
-def vecSetBits[w: Nat, n: Nat](dst: Vec[Bits[w]] n, value: Bits[w]): Unit =
-    match dst {
-        case nil => unit
-        case cons(h, t) =>
-            let _ = h := value;
-            vecSetBits(t, value)
-    }
+impl[w: Nat, n: Nat] VecAssign for Vec[Bits[w]] n {
+    def :=(that: Vec[Bits[w]] n): Unit = vecAssignWith(this, that, x => y => x := y)
+}
 
-/// Element-wise bulk assignment of two equal-length `Vec[Bool]`.
-def vecAssignBool[n: Nat](dst: Vec[Bool] n, src: Vec[Bool] n): Unit =
-    match dst {
-        case nil => unit
-        case cons(dh, dt) =>
-            match src {
-                case cons(sh, st) =>
-                    let _ = dh := sh;
-                    vecAssignBool(dt, st)
-            }
-    }
+impl[w: Nat, n: Nat] VecAssign for Vec[SInt[w]] n {
+    def :=(that: Vec[SInt[w]] n): Unit = vecAssignWith(this, that, x => y => x := y)
+}
 
-/// Fill a `Vec[Bool]` with one value.
-def vecSetBool[n: Nat](dst: Vec[Bool] n, value: Bool): Unit =
-    match dst {
-        case nil => unit
-        case cons(h, t) =>
-            let _ = h := value;
-            vecSetBool(t, value)
-    }
-
-impl[w: Nat, n: Nat] Vec[UInt[w]] n {
-    /// Bulk assignment `v := value`: drive every element of the vector from
-    /// `value` (the SpinalHDL `Vec := Data` fill arm). Vector-to-vector copy is
-    /// `vecAssignUInt(dst, src)`: methods are registered by receiver type name,
-    /// so a second `:=` taking a `Vec` would be "redefine Vec.:=" and is not
-    /// expressible here.
-    def :=(that: UInt[w]): Unit = vecSetUInt(this, that)
+impl[n: Nat] VecAssign for Vec[Bool] n {
+    def :=(that: Vec[Bool] n): Unit = vecAssignWith(this, that, x => y => x := y)
 }

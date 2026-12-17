@@ -27,7 +27,7 @@
 | 11 | UFix/SFix 定点数 | **远期（三期）**，排在硬件 Enum、Stream/FSM、BlackBox 之后 | 开放（推荐排期） |
 | 12 | 拼接/切片运算符终态 | 拼接唯一记号 `##`；切片用 `slice[hi, lo]` + 糖 `a[hi:lo]` / `a[N]`；不再引入独立 Verilog 风格运算符 | 已定（实现先于文档） |
 
-实现过程中隐性定案、但旧文档仍标"待定/缺失"的其他项（详见 §7/§9/§10）：SInt `abs`、`expand`、宽度保持变量移位 `|<<`/`|>>`、inout 端口、Counter、BufferCC/真跨时钟域、Verilog 兼容层 M1-M3 **均已实现**；`cast` 的 `Le` 证明版本**已删除**，统一走 Eq 证明的等宽 `Cast`（§7.9）；`assert` 断言**已实现**（2026-09-27，§11 补充记录）；HVec 填充工厂仍**未实现**（§12）。
+实现过程中隐性定案、但旧文档仍标"待定/缺失"的其他项（详见 §7/§9/§10）：SInt `abs`、`expand`、宽度保持变量移位 `|<<`/`|>>`、inout 端口、Counter、BufferCC/真跨时钟域、Verilog 兼容层 M1-M3 **均已实现**；`cast` 的 `Le` 证明版本**已删除**，统一走 Eq 证明的等宽 `Cast`（§7.9）；`assert` 断言**已实现**（2026-09-27，§11 补充记录）；HVec 填充工厂、同规格 `Vec := Vec` 赋值与 `Vec.foreach` **已实现**（2026-12-17，§3.6）。
 
 ---
 
@@ -255,7 +255,8 @@ let myInput = newUIntInput(8)   // 同理（legacy 名 new* 与 auto* 行为一�
 - 静态构造/访问：`cons a0 (cons a1 nil)` + match / `::`。
 - 硬件动态索引：`vecAtUInt(vec, idx, dflt)`（`hdl-ops.typort`）——`idx: UInt[log2Up n]`，展开为平衡 mux 链；`vecAtUIntHelp` 递归线性 mux。
 - fill 工厂（2026-12-17 补齐，`hdl-utils.typort`）：`let v = vecFillUInt[w](n)` / `vecFillBits[w](n)` / `vecFillBool(n)` 建 `n` 根新命名 wire（`v_0 .. v_{n-1}`，Vec 下标 k 即 `v_k`）。
-- 批量赋值（2026-12-17 补齐）：`vecAssignUInt(dst, src)` / `vecAssignBits` / `vecAssignBool` 逐元素 `dst[k] := src[k]`（等长 `Vec`，递归沿长度索引）；`vecSetUInt(dst, x)` / `vecSetBits` / `vecSetBool` 全填同一个值；`Vec[UInt[w]] n` 还提供方法形态 `v := value`（全填，SpinalHDL `Vec := Data` 的 fill 臂）。**方法名 `:=` 按 receiver 类型注册、不可重载**，所以向量到向量的 `:=` 不存在，用 `vecAssignUInt(w, v)`；见 `docs/hdl-completion-2026-12-17.md`。
+- 同规格向量赋值（2026-12-17）：`trait VecAssign { def :=(that: Self): Unit }`，实例为 `Vec[UInt[w]] n` / `Vec[Bits[w]] n` / `Vec[SInt[w]] n` / `Vec[Bool] n`：`a := b` 逐元素 `a[k] := b[k]`，**两侧必须同长度、同元素种类、同宽度**（不同规格是类型错误，不做 `Into` 转换或截断）。
+- `foreach`（`vec.typort` 的通用 `Vec` 方法，2026-12-17）：`a.foreach(f)` 按索引顺序在 elaboration 期展开 `f` 于每个元素。`a: Vec` 的每个元素都赋同一个 `UInt` `b` 要写 `a.foreach(x => x := b)`，**不是** `a := b`；见 `docs/hdl-completion-2026-12-17.md`。
 
 ### 3.7 ClockDomain（类型形态）
 
@@ -303,6 +304,7 @@ trait Data {
 3. when 栈内自动条件化（§5.3）。
 4. LHS 支持位选：`t[0] := x`（`bitsel` 基）；部分选 LHS 在 Verilog 兼容层支持（`a[7:4] = x`），typort 风格以 `slice` 表达式 + 中间信号惯用。
 5. Bundle `:=`：derive 生成的逐字段批量赋值，自动跳过 input/inout 端口 LHS（方向互补的 master/slave 可双向对连）。
+6. `Vec := Vec`：`VecAssign` typeclass 的同规格向量赋值（UInt/Bits/SInt/Bool），两侧同长度/同元素种类/同宽度，逐元素 `a[k] := b[k]`。标量填满所有元素写 `a.foreach(x => x := value)`，不是 `a := value`。
 
 约束（自检强制，全部 warning 级）：
 
@@ -752,7 +754,7 @@ println(moduleTreeVL(foo.create[myCd].tree))
 | `cast` 证明形式 | **Eq 证明等宽 cast**（core/eq.typort `Cast` trait）；hdl-design 的"`Le` 证明 cast"已删除 |
 | 字面量宽度检查 | **仍开放**：`natFitsIn` 已定义但 `Into` impl 未接入；推荐在 `Into[UInt[w]] for Nat` 走 typeclass 约束时补 `natFitsIn` 检查（需编译器支持编译期 Nat 谓词） |
 | switch 穷尽性 | **已放宽 + 显式检查**（2026-09-26）：no-default switch 合法（纯 when 链）；枚举选择子经 `switchFinalEnum` 显式调用报 HDL040 WARNING（hdl-enum.typort，`docs/hdl-enum-design.md` §4.7）；`is Enum.ELEM { }` 形态的自动记录未接线（`$val:raw` matcher 把点分 is 值当 apply-block 捕获），自动检查留二期 |
-| Vec（HVec） | 动态索引 `vecAtUInt` 已实现；fill 工厂 `vecFillUInt/Bits/Bool` 与批量赋值 `vecAssign*`/`vecSet*`（UInt 另有 `v := value`）2026-12-17 补齐；无独立 HVec 类型，仍复用 `Vec[A] n` |
+| Vec（HVec） | 动态索引 `vecAtUInt` 已实现；fill 工厂 `vecFillUInt/Bits/Bool`、`VecAssign` 同规格 `:=`（UInt/Bits/SInt/Bool）与 `Vec.foreach` 2026-12-17 补齐；无独立 HVec 类型，仍复用 `Vec[A] n` |
 | `assert` 断言 | **已实现**（2026-09-27）：`assert` / `assertInfo` / `assertWarning` / `assertFatal` / `assertCd`（`hdl-macros.typort`）；产码为 `translate_off` 包裹的 `TYPORT_ASSERT_<SEV> %0t %m` 标记行，fatal 附 `$finish`；`typort test`（`cli.rs run_test`）捕获标记失败即非零退出 |
 | `ClockArea` | **未实现**；模块级域 + 每寄存器域工厂已覆盖现有多时钟需求 |
 | `moduleVL` | 不存在；验收 API 为 `moduleTreeVL` / `allModulesVL` / `designVL` / `designManifestVL` |

@@ -11,7 +11,7 @@ copy-forward 不适用（纯 prelude + 测试/文档）。
 |---|---|---|
 | `bcdAdd[d](a: Bcd[d], b: Bcd[d]) = a` 是 stub（忽略 `b`），注释称「刚性 Nat 下 `Bits[i*4]` 宽度依赖写不了」 | `hdl-misc-io.typort` | 本轮实现真正的 `d` 位波纹进位 BCD 加法 |
 | `SInt * SInt` 无 `Mul` impl（只有 `SInt * Nat`） | `hdl-ops.typort` | 本轮实现，`w1 + w2` |
-| Vec(HVec) 无 fill 工厂、无批量赋值 | `hdl-utils.typort` | 本轮实现 `vecFill*` / `vecAssign*` / `vecSet*` / `v := value`（UInt） |
+| Vec(HVec) 无 fill 工厂、无批量赋值 | `hdl-utils.typort` | 本轮实现 `vecFill*`、同规格 `:=`（`VecAssign`）、`Vec.foreach`（标量 fill 用 foreach） |
 
 ## 1. `SInt[w1] * SInt[w2] : SInt[w1 + w2]`
 
@@ -64,29 +64,39 @@ def bcdAdd[d: Nat][bn: BindingName](a: Bcd[d], b: Bcd[d]): Bcd[d]
   （d=1 退化为单 wire，d=4 四位全序，`sum_bcd0` 在拼接 LSB 端）；
   `bcd_add_wire_names_come_from_distinct_let_bindings`（两次调用不撞名）。
 
-## 3. Vec (HVec) fill 工厂与批量赋值
+## 3. Vec (HVec) fill 工厂、同规格向量赋值与 `foreach`
 
-`hdl-utils.typort` 末尾新增：
+`hdl-utils.typort` 末尾新增；`vec.typort` 的 `Vec` 通用 impl 补 `foreach`：
 
 - `vecFillUInt[w][bn](n): Vec[UInt[w]] n` / `vecFillBits[w][bn](n)` / `vecFillBool[bn](n)`：
   递归建 `n` 根新 wire（`<let>_0 .. <let>_{n-1}`，Vec 下标 k 即 `<let>_k`）。
-- `vecAssignUInt/Bits/Bool(dst, src)`：等长 `Vec` 逐元素 `dst[k] := src[k]`（结构递归，nil 分支
-  `src : Vec ... 0` 不可能是 cons——与 `vec.typort` 的 `map2` 同款 refinement）。
-- `vecSetUInt/Bits/Bool(dst, value)`：所有元素驱动同一个值。
-- `impl[w: Nat, n: Nat] Vec[UInt[w]] n { def :=(that: UInt[w]): Unit = vecSetUInt(this, that) }`：
-  `v := value` 的 fill 语法。**方法名 `:=` 按 receiver 类型名注册、不能重载**（同时写两个 `:=`
-  会报 `redefine Vec.:=`），所以没有 `vec := otherVec` 的方法语法，向量到向量请用
-  `vecAssignUInt(w, v)`。
+- `def foreach(f: T -> Unit): Unit`（`vec.typort`）：按索引顺序在 elaboration 期展开 `f`
+  于 Vec 的每个元素（`let _ = f x; xs.foreach f`）。对「把 `a: Vec` 的每个元素都赋值成
+  同一个 `UInt` `b`」的写法是 `a.foreach(x => x := b)`。`foreach` 是通用 Vec 方法，
+  不限于 HDL 元素类型。
+- 同规格向量赋值：`trait VecAssign { def :=(that: Self): Unit }`，实例覆盖
+  `Vec[UInt[w]] n` / `Vec[Bits[w]] n` / `Vec[SInt[w]] n` / `Vec[Bool] n`。它们都走
+  `vecAssignWith`（沿共享长度结构递归，`dst[k] := src[k]`），所以 **`a := b` 两侧必须
+  同长度、同元素种类、同宽度**；长度/宽度/种类不同是类型错误（不做 `Into` 转换或截断）。
 
-测试 `vec_fill_and_bulk_assign` 断言 wire 名、`assign v_k = a`、`vecAssignUInt(w,v)` →
-`assign w_1 = v_1;`、`s := w_1`、Bits/Bool 的 fill/set 路径。
+**语义修正（上一版错了）**：上一版把 `impl[w, n] Vec[UInt[w]] n { def :=(that: UInt[w]) … }`
+定义成「整向量 fill」——`a := b` 被写成标量填满 Vec，这不对。`:=` 是两侧同规格的 vec 赋值；
+标量填满每个元素用 `foreach`。已删除上一版的 `vecAssignUInt/Bits/Bool`、
+`vecSetUInt/Bits/Bool` 顶层函数与那个 `Vec[UInt[w]] n := UInt[w]` inherent impl。
+（inherent 方法按 receiver 类型名注册、同名只能有一个；`VecAssign` 用的是 trait 实例，
+由 typeclass 派发按元素类型分开，不再有 `redefine Vec.:=` 的障碍。）
+
+测试 `vec_fill_same_spec_assignment_and_foreach` 断言 wire 名、`foreach` 的 `assign v_k = a`、
+同规格 `w := v` → `assign w_k = v_k;`、以及 Bits/Bool 路径。`vec_scalar_fill_is_not_an_assignment`
+钉住 `v := a`（UInt 标量）必须是类型错误；`vec_assign_requires_the_same_spec_on_both_sides`
+钉住长度/宽度/元素种类不一致被拒；`vec_sint_assigns_elementwise` 覆盖 SInt 实例。
 
 ## 4. 示例与测试入口
 
-- `examples/hdl/28-hdl-completion.typort`：28a SInt*SInt、28b 两位 bcdAdd、28c Vec fill+批量赋值；
+- `examples/hdl/28-hdl-completion.typort`：28a SInt*SInt、28b 两位 bcdAdd、28c Vec fill + 同规格赋值 + foreach；
   它的源文本同时是 `hdl_completion_features_on_l13a_full_prelude` 的输入（`Engine::Reference`
   与 `Engine::L13a` 都 `load_prelude()` 全量 HDL prelude 后处理，0 error diagnostic）。
-- `tests/hdl_completion_tests.rs`（8 个测试）：
+- `tests/hdl_completion_tests.rs`（11 个测试）：
   - 结构断言（`L13_namespace::run_with_prelude`，全量 HDL prelude）；
   - `hdl_completion_features_on_l13a_full_prelude`：**L13a 全量 prelude**（同时 Reference）；
   - `bcd_add_and_sint_mul_are_numerically_correct_in_simulation`：Verilator 真实仿真（找不到
@@ -97,7 +107,7 @@ def bcdAdd[d: Nat][bn: BindingName](a: Bcd[d], b: Bcd[d]): Bcd[d]
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'
 cargo test --features l13a --test hdl_completion_tests
-# test result: ok. 8 passed; 0 failed; 0 ignored (33.68s)
+# test result: ok. 11 passed; 0 failed; 0 ignored
 ```
 
 回归（既有示例/引擎门禁）：见文末「本轮实际运行的回归」。
@@ -121,21 +131,26 @@ cargo test --features l13a --test hdl_completion_tests
   无 let）时名字退化为 `_bcd0…`，同模块多次调用会撞名；文档要求 `let sum = bcdAdd(...)` 使用。
 - `bcdAdd` 不提供十进制溢出 carry 的公开 API（`bcdAddDigits` 可拿，但它的 `total/i/prefix`
   参数是对外的）；需要溢出请直接从 `bcdAddDigits(...).carry` 取。
-- 没有为 `vecFillSInt`/`SInt` 的 Vec 批量赋值加函数（UInt/Bits/Bool 三种已覆盖；SInt 可用
-  `vecFillUInt` 的 wire 以 `asSInt` 复用，unchecked）。
+- 没有 `vecFillSInt`（UInt/Bits/Bool 三种 fill 工厂已覆盖；SInt 可用 `vecFillUInt` 的 wire
+  以 `asSInt` 复用，unchecked）。`VecAssign` 的 `:=` 已覆盖 SInt。
+- 同规格 `:=` 目前只给 UInt/Bits/SInt/Bool 四种元素类型的 `Vec` 实例；`Vec[Bundle]` 等
+  其它元素类型没有通用逐元素赋值实例（语言的泛型条件实例还不支持）——可写
+  `v.foreach(x => x := value)` 或逐元素赋值。
 
 ## 6. 本轮实际运行的回归
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'
 cargo test --features l13a --test hdl_completion_tests
-#   ok. 8 passed; 0 failed  （含 Engine::Reference + Engine::L13a 全量 prelude、Verilator 数值仿真）
+#   ok. 11 passed; 0 failed  （含 Engine::Reference + Engine::L13a 全量 prelude、Verilator 数值仿真）
 cargo test --features l13a --lib test_examples_hdl_dir
 #   ok. 1 passed; 0 failed  （全部既有 examples/hdl 的 L2 断言，证明 prelude 改动未破示例输出）
 cargo test --features l13a --lib hdl
 #   ok. 203 passed; 0 failed; 6 ignored
 cargo test --features l13a --test l13_twin_examples_gate twin_and_reference_agree_on_hdl_example_verdicts
 #   ok. 1 passed; 0 failed  （既有 24 个 examples/hdl 在 Reference 与 Twin 的 error 判定一致）
+cargo test --features l13a --lib
+#   ok. 1512 passed; 0 failed; 19 ignored  （Vec 语义修正后的全量 lib 回归）
 ```
 
 说明：`--features l13a` 只为统一构建口径（`l13a` feature 本身仅打开 bench 入口；HDL LSP 引擎

@@ -19,6 +19,16 @@ impl[T, len: Nat] Vec[T] len {
     /// Map `f` over the vector, preserving its length.
     def map[U](f: T -> U): Vec[U] len =
         vecmap this f
+    /// Run `f` on every element, in index order, for its side effect.
+    /// Elaboration-time unrolling (not a hardware loop): e.g.
+    /// `v.foreach(x => x := value)` drives every element of `v` from `value`.
+    def foreach(f: T -> Unit): Unit =
+        match this {
+            case nil => unit
+            case cons(x, xs) =>
+                let _ = f x;
+                xs.foreach f
+        }
     /// Left fold: `f (... (f (f z x1) x2) ...) xn` — accumulates from the head.
     /// For `[1, 2, 3]` and `f = a => x => a * 10 + x` the result is `123`.
     def foldl[U](z: U, f: U -> T -> U): U =

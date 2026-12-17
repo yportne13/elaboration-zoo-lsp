@@ -4,7 +4,7 @@
 //  28a  SInt * SInt：有符号乘，结果宽 w1+w2（与 UInt 同规则）
 //  28b  bcdAdd：多位 BCD 波纹进位加法（bcdAddDigits 结构递归）
 //       每 digit 一个 4-bit wire（let 绑定名 + _bcd<k>），再拼接输出
-//  28c  Vec (HVec)：vecFillUInt 工厂 + 批量赋值（v := value / vecAssignUInt）
+//  28c  Vec (HVec)：vecFillUInt 工厂 + foreach 逐元素填充 + 同规格 vec 赋值 w := v
 //
 // 三个特性都写在新 tests/hdl_completion_tests.rs 的回归测试里，
 // 说明见 docs/hdl-completion-2026-12-17.md。
@@ -31,14 +31,15 @@ module bcdAdd2Demo {
 println("=== 28b: 两位 BCD 加法 ===")
 println(moduleTreeVL(bcdAdd2Demo.create.tree))
 
-// 28c: Vec[UInt[8]] 3 的 fill 工厂、`v := value` 填充、vecAssignUInt 逐元素赋值
+// 28c: Vec[UInt[8]] 3 的 fill 工厂、`foreach` 逐元素填充、同规格 `w := v` 赋值
+//      （`:=` 只用于两侧同规格的 Vec；对单个 UInt 的逐元素赋值写 foreach）
 module vecFillDemo {
     input a = UInt[8]
     output s = UInt[8]
     let v = vecFillUInt[8](3)
-    v := a
+    v.foreach(x => x := a)
     let w = vecFillUInt[8](3)
-    vecAssignUInt(w, v)
+    w := v
     s := w.at(1, a)
 }
 println("=== 28c: Vec fill 工厂 + 批量赋值 ===")

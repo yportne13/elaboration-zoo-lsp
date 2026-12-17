@@ -5,8 +5,9 @@
 //!   * multi-digit `bcdAdd` (hdl-misc-io.typort) — structurally recursive on
 //!     `d: Nat`, one `bcdAddDigit` per nibble with a ripple carry (it used to be
 //!     the stub `= a`);
-//!   * Vec (HVec) fill factories + bulk assignment (hdl-utils.typort) —
-//!     `vecFillUInt/Bits/Bool`, `vecAssign*`, `vecSet*`, and `v := value`.
+//!   * Vec (HVec) fill factories + same-spec assignment (hdl-utils.typort) —
+//!     `vecFillUInt/Bits/Bool`, `VecAssign` (`w := v`, same Vec spec), and
+//!     `Vec.foreach` (`v.foreach(x => x := value)` for a scalar fill).
 //!
 //! The structure tests drive the reference prelude path (`run_with_prelude`,
 //! full HDL prelude). `hdl_completion_features_on_l13a_full_prelude` drives the
@@ -165,35 +166,35 @@ println(moduleTreeVL(bcdTwoCalls.create.tree))
 }
 
 // ---------------------------------------------------------------------------
-// Vec (HVec): fill factories, bulk assignment, `v := value`
+// Vec (HVec): fill factories, same-spec `:=`, `foreach`
 // ---------------------------------------------------------------------------
 
 #[test]
-fn vec_fill_and_bulk_assign() {
+fn vec_fill_same_spec_assignment_and_foreach() {
     let out = run(r####"
 module vecTop {
     input a = UInt[8]
     output s = UInt[8]
     output t = UInt[8]
     let v = vecFillUInt[8](3)
-    v := a
+    v.foreach(x => x := a)
     t := v.at(2, a)
     let w = vecFillUInt[8](3)
-    vecAssignUInt(w, v)
+    w := v
     s := w.at(1, a)
 }
 module vecBitsTop {
     input a = Bits[4]
     output s = Bits[4]
     let v = vecFillBits[4](2)
-    vecSetBits(v, a)
+    v.foreach(x => x := a)
     s := v.at(1, a)
 }
 module vecBoolTop {
     input a = Bool
     output s = Bool
     let v = vecFillBool(2)
-    vecSetBool(v, a)
+    v.foreach(x => x := a)
     s := v.at(0, a)
 }
 println(moduleTreeVL(vecTop.create.tree))
@@ -203,13 +204,79 @@ println(moduleTreeVL(vecBoolTop.create.tree))
     for n in 0..3 {
         assert!(out.contains(&format!("wire [7:0] v_{n};")), "missing v_{n}:\n{out}");
         assert!(out.contains(&format!("wire [7:0] w_{n};")), "missing w_{n}:\n{out}");
-        assert!(out.contains(&format!("assign v_{n} = a;")), "v := a must drive v_{n}:\n{out}");
+        assert!(out.contains(&format!("assign v_{n} = a;")), "foreach fill must drive v_{n}:\n{out}");
+        assert!(out.contains(&format!("assign w_{n} = v_{n};")), "same-spec w := v must drive w_{n}:\n{out}");
     }
-    assert!(out.contains("assign w_1 = v_1;"), "vecAssignUInt(w, v):\n{out}");
     assert!(out.contains("assign s = w_1;"), "{out}");
     assert!(out.contains("assign t = v_2;"), "{out}");
     assert!(out.contains("wire [3:0] v_0;"), "vecFillBits:\n{out}");
-    assert!(out.contains("assign v_1 = a;"), "vecFillBits v := a:\n{out}");
+    assert!(out.contains("assign v_1 = a;"), "vecFillBits foreach fill:\n{out}");
+    assert!(out.contains("assign s = v_1;") || out.contains("assign s = v_0;"), "{out}");
+}
+
+#[test]
+fn vec_scalar_fill_is_not_an_assignment() {
+    // `a := b` is the same-spec vec assignment. Driving every element from a
+    // scalar is not Vec's `:=`: it must be written with foreach.
+    let bad = r####"
+module scalarFill {
+    input a = UInt[8]
+    let v = vecFillUInt[8](2)
+    v := a
+}
+"####;
+    assert!(
+        run_with_prelude(bad).is_err(),
+        "v := a (scalar fill) must not type-check; use v.foreach(x => x := a)"
+    );
+}
+
+#[test]
+fn vec_assign_requires_the_same_spec_on_both_sides() {
+    for bad in [
+        r####"
+module badLen {
+    let v = vecFillUInt[8](3)
+    let w = vecFillUInt[8](2)
+    w := v
+}
+"####,
+        r####"
+module badWidth {
+    let v = vecFillUInt[8](3)
+    let w = vecFillUInt[16](3)
+    w := v
+}
+"####,
+        r####"
+module badKind {
+    let v = vecFillUInt[8](3)
+    let w = vecFillBits[8](3)
+    w := v
+}
+"####,
+    ] {
+        assert!(
+            run_with_prelude(bad).is_err(),
+            "a Vec := Vec assignment with different spec must be rejected: {bad}"
+        );
+    }
+}
+
+#[test]
+fn vec_sint_assigns_elementwise() {
+    let out = run(r####"
+module sintVec {
+    input a = SInt[4]
+    output s = SInt[4]
+    let v = cons a (cons a nil)
+    let w = vecFillUInt[4](2).map(x => x.asSInt)
+    w := v
+    s := w.at(1, a)
+}
+println(moduleTreeVL(sintVec.create.tree))
+"####);
+    assert!(out.contains("assign w_1 = a;"), "SInt vec := SInt vec:\n{out}");
 }
 
 // ---------------------------------------------------------------------------
