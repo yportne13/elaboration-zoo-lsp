@@ -255,6 +255,20 @@ impl Synth {
             }
             (Val::U(x1), Val::U(x2)) => x1 == x2,
             (Val::LiteralType, Val::LiteralType) => true,
+            // **字符串字面量**：实例断言里会出现（如 String 实参）——漏掉时两个
+            // 同形值掉进 `_ => false` ⇒ 判不等；val_match 的「已绑定、比结构
+            // 相等」分支随之失败（旧 L13a fb749f22 补齐，L12 Val 级求解同码）。
+            (Val::LiteralIntro(x1), Val::LiteralIntro(x2)) => x1.data == x2.data,
+            // **基元**与**投影**：同样按结构比，别让合法形态掉进兜底。
+            (Val::Prim(n1, sp1), Val::Prim(n2, sp2)) => n1 == n2 && sp1.is_empty() && sp2.is_empty(),
+            (Val::Obj(o1, f1, sp1), Val::Obj(o2, f2, sp2)) => {
+                f1.data == f2.data
+                    && Self::vals_eq_ground_impl(o1, o2, visited)
+                    && sp1.iter().count() == sp2.iter().count()
+                    && sp1.iter().zip(sp2.iter()).all(|((v1, i1), (v2, i2))| {
+                        i1 == i2 && Self::vals_eq_ground_impl(v1, v2, visited)
+                    })
+            }
             (Val::Match(a1, b1, c1, _), Val::Match(a2, b2, c2, _)) => {
                 // 分支体也必须一致（L13 同款修复，原 TODO 落地）：只比
                 // scrutinee 与 env 长度不健全——同一变量上两个不同函数的
@@ -433,5 +447,35 @@ impl Synth {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod vals_eq_ground_tests {
+    use super::*;
+    use crate::L12_canonical::VSpan;
+    use crate::parser_lib::Span;
+    use std::rc::Rc;
+
+    fn lit(s: &str) -> Val {
+        Val::LiteralIntro(Span { data: s.to_string(), start_offset: 0, end_offset: 0, path_id: 0 })
+    }
+    fn name(s: &str) -> VSpan {
+        VSpan(Rc::new(Span { data: SmolStr::new(s), start_offset: 0, end_offset: 0, path_id: 0 }))
+    }
+
+    /// 回归（旧 L13a fb749f22 修法回灌）：ground 相等必须能按结构比较字面量、
+    /// 基元与投影；否则 trait 实例断言里同形字面量会掉进兜底判不等。
+    #[test]
+    fn test_vals_eq_ground_literal_prim_obj() {
+        assert!(Synth::vals_eq_ground(&lit("a"), &lit("a")));
+        assert!(!Synth::vals_eq_ground(&lit("a"), &lit("b")));
+        let p = Val::Prim(SmolStr::new("p"), List::new());
+        assert!(Synth::vals_eq_ground(&p, &p.clone()));
+        let q = Val::Prim(SmolStr::new("q"), List::new());
+        assert!(!Synth::vals_eq_ground(&p, &q));
+        let obj = |inner: &str| Val::Obj(Rc::new(lit(inner)), name("fld"), List::new());
+        assert!(Synth::vals_eq_ground(&obj("a"), &obj("a")));
+        assert!(!Synth::vals_eq_ground(&obj("a"), &obj("b")));
     }
 }

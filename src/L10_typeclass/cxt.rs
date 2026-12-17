@@ -343,6 +343,17 @@ impl Cxt {
         self.names.borrow().map.contains_key(n)
     }
 
+    /// 用 `self` 的**层级/环境/名字表**（入口上下文）配上 `other` 的**声明表**返回。
+    ///
+    /// 声明臂（如 trait impl）在检查方法体时只**临时** bind 参数；登记表要保留，
+    /// 但层级绝不能泄进后续 decl——否则后续每个 `fresh_meta` 的 pruning spine
+    /// 越来越长（旧 L13a 已证）。`decl` 用 `other` 的，其余字段用入口快照。
+    pub fn with_decl_from(&self, other: &Cxt) -> Cxt {
+        let mut c = self.clone();
+        c.decl = other.decl.clone();
+        c
+    }
+
     pub fn decl(&self) -> &Decls {
         &self.decl
     }

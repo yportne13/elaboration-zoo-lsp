@@ -122,10 +122,22 @@ impl Infer {
                         }
                     }
                     _ => {
-                        // 不可逆的 spine（实参不是裸 rigid）：解不出来 ≠ 矛盾。
-                        // P3 第二刀：rename/invert/solve 族的失败一律 Undecided。
-                        self.note_unify_kind(super::UnifyKind::Undecided);
-                        Err(UnifyError)
+                        // 不可逆的 spine 项（不是裸 rigid）：**按剪枝处理**而不是直接失败
+                        // （旧 L13a 2026-12-09 修法回灌）。模式分支里创建的 meta 脊柱常含
+                        // 构造子值（`Val::SumCase`：`Opt::some(m)` 之类）——该 meta 仍可能
+                        // 被解成**不依赖**该槽的值（例如类型 `Nat`）。这里把它当 sentinel 级别
+                        // 记入 `nlvars`：`invert` 生成的 Pruning 在该位取 None，语义与
+                        // 「非线性（重复）rigid」同路；`solve_with_pren` 保留原 meta 类型
+                        // 的 Π 层数（= spine 长度）不变，解若真的依赖该槽，`rename` 仍会
+                        // 失败 ⇒ 不会把判不出来的当成相等。
+                        const SENTINEL: u32 = u32::MAX;
+                        nlvars.insert(SENTINEL);
+                        Ok((
+                            dom + 1,
+                            ren,
+                            nlvars,
+                            fsp.prepend((Lvl(SENTINEL), a.head().unwrap().1)),
+                        ))
                     }
                 }
             }
@@ -891,6 +903,34 @@ impl Infer {
         }
     }
 
+    /// 解 x := v 前的传递 occurs 守卫（见 `Subst::occurs_transitive`）。
+    ///
+    /// `NotFound` 放行；`Found` 是环（Err，默认 Absurd 档）；`Exhausted`
+    /// 是预算耗尽的"判不出来"——记 `UnifyKind::Fuel` 后 Err，模式编译据此
+    /// 走 `Walk::Undecided`：既不把循环解当无环接受，也不把仍可能可达的
+    /// 分支误判成"分支不可达"。
+    /// 只要 `acc` 非空或 v 自带 VSub（mentions_any_solved 对 VSub 保守 true）
+    /// 就扫——不再把 `!acc.is_empty()` 当作前置：自带 VSub 的值也可能在
+    /// 空 acc 下出现，其内部 σ 的解同样必须参与 occurs。
+    fn check_transitive_occurs(
+        &mut self,
+        acc: &Rc<Subst>,
+        v: &Val,
+        x: Lvl,
+    ) -> Result<(), UnifyError> {
+        if !acc.mentions_any_solved(v) {
+            return Ok(());
+        }
+        match acc.occurs_transitive(v, x) {
+            super::OccursOutcome::NotFound => Ok(()),
+            super::OccursOutcome::Found => Err(UnifyError),
+            super::OccursOutcome::Exhausted => {
+                self.note_unify_kind(super::UnifyKind::Fuel);
+                Err(UnifyError)
+            }
+        }
+    }
+
     pub fn unify(
         &mut self,
         decl: &Decls,
@@ -1052,12 +1092,7 @@ impl Infer {
                 // 无环，组合出的 σ 却是循环的。解值若挂在既有解链上，先置于
                 // acc 之下 force 一次再查；干净解不付这次 force。
                 if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
-                    if !acc.is_empty()
-                        && acc.mentions_any_solved(v)
-                        && acc.occurs_transitive(v, *x)
-                    {
-                        return Err(UnifyError);
-                    }
+                    self.check_transitive_occurs(&acc, v, *x)?;
                 }
                 let s = spec.as_deref_mut().unwrap();
                 s.acc = Subst::extend(&s.acc, *x, v.clone());
@@ -1074,12 +1109,7 @@ impl Infer {
                     return Err(UnifyError);
                 }
                 if let Some(acc) = spec.as_deref().map(|s| s.acc.clone()) {
-                    if !acc.is_empty()
-                        && acc.mentions_any_solved(v)
-                        && acc.occurs_transitive(v, *x)
-                    {
-                        return Err(UnifyError);
-                    }
+                    self.check_transitive_occurs(&acc, v, *x)?;
                 }
                 let s = spec.as_deref_mut().unwrap();
                 s.acc = Subst::extend(&s.acc, *x, v.clone());
@@ -1531,5 +1561,31 @@ mod deep_rename_tests {
         }
         assert_eq!(depth, N, "剥链深度应等于构造层数");
         std::mem::forget(keep); // 泄漏给进程：避开深链的递归 Drop
+    }
+}
+
+#[cfg(test)]
+mod invert_pruning_tests {
+    use super::*;
+    use crate::L08_product_type::{Cxt, Infer};
+
+    /// 回归（旧 L13a cb7b0386 修法回灌）：invert 遇到**非裸 rigid** 的脊柱项
+    /// （模式分支里 meta 的 pruning spine 可含构造子值/任意非变量值）时，
+    /// 该槽应按非线性剪枝处理（mask=None）而不是让整个 meta 不可解。
+    /// 解若真的依赖该槽，后续 rename 仍会失败——本测试只钉不误杀。
+    #[test]
+    fn test_invert_non_rigid_spine_is_pruning_not_failure() {
+        let infer = Infer::new();
+        let cxt = Cxt::new(&infer);
+        let sp = List::new().prepend((Val::U, Icit::Expl));
+        let (_pren, pruning) = infer
+            .invert(cxt.decl(), Lvl(0), sp)
+            .expect("non-rigid spine should be pruned, not rejected");
+        let pr = pruning.expect("non-rigid slot must produce a pruning mask");
+        assert_eq!(
+            pr.iter().map(|x| x.is_some()).collect::<Vec<_>>(),
+            vec![false],
+            "the non-rigid slot must be pruned (None in the mask)"
+        );
     }
 }

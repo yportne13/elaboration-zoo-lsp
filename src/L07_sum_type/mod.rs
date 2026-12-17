@@ -552,6 +552,17 @@ struct SubEntry {
     next: Option<Rc<SubEntry>>,
 }
 
+/// [`Subst::occurs_transitive`] 的三档结果（与 [`UnifyKind`] 同款诚实分档）：
+/// 确有环 / 预算内扫完确认无环 / 预算耗尽判不出来。预算耗尽不得当"无环"
+/// 接受（会放过循环解），也不得当"确定矛盾"报（会让仍可能可达的分支被
+/// 判成不可达）——调用方按 `UnifyKind::Fuel` 消费后一档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OccursOutcome {
+    Found,
+    NotFound,
+    Exhausted,
+}
+
 impl Subst {
     pub(crate) fn is_empty(&self) -> bool {
         self.head.is_none()
@@ -633,62 +644,121 @@ impl Subst {
     /// 闭包体），区别是遇到 `Rigid y` 且 σ 解出 y 时**继续扫解值**——这正是
     /// 两跳环（`x := a`、`a := succ x`）的检测点。
     ///
+    /// 读点语义与 `frcs` 逐层一致：`frcs(outer, VSub(v, inner)) =
+    /// frcs(compose(outer, inner), v)`，而 `compose` 把 outer 的条目接到
+    /// 链头 ⇒ 查同一层级时 **outer 先于 inner**。这里不物化 `compose`
+    /// （每层嵌套都 clone 整条替换链 = 深链 O(n²) 分配），改用一个**替换
+    /// 栈** `subs = [outer, …, inner]`：lookup 逐层扫描（层内仍按链头→链尾
+    /// = 最新优先），命中值在**同一个组合视图**下继续递归；`VSub` 臂把
+    /// `inner` 接到栈尾，正是 `compose(outer, inner)` 的查找序。旧实现只
+    /// 保留内层 σ（丢外层），与 `frcs` 不等价，会漏掉外层 σ 才能看见的
+    /// 环（review R2 已修）。
+    ///
     /// 不能用 `force(σ, v)` 代替：槽位纪律是"只包裹不物化"（frcs 对 spine /
     /// Sum / SumCase 槽只 `wrap_sub`），force 不会把槽里的 `Rigid x` 化成
-    /// 解值 `a`，因此 force + 浅扫描看不出链式环。预算耗尽按"未出现"处理
-    /// （宁漏不误杀：误杀会把合法分支判成不可达）。
-    pub(crate) fn occurs_transitive(self: &Rc<Self>, v: &Val, target: Lvl) -> bool {
-        const BUDGET: u32 = 2048;
-        fn go(v: &Val, sub: &Rc<Subst>, target: Lvl, budget: &mut u32) -> bool {
+    /// 解值 `a`，因此 force + 浅扫描看不出链式环。
+    ///
+    /// 预算耗尽**不是**"未出现"：返回 [`OccursOutcome::Exhausted`]，调用方
+    /// 按 `UnifyKind::Fuel` 记档并拒绝这一步解。把「算不完」当「无环」接受
+    /// 会放过循环解（健全性），不能以"宁漏不误杀"换。
+    pub(crate) fn occurs_transitive(self: &Rc<Self>, v: &Val, target: Lvl) -> OccursOutcome {
+        // 2026-12-17：2048 → 65536。修复 R2 后扫描按 `frcs` 语义真的跟随组合 σ，
+        // 深嵌套 cons 模式（d=400，既有 test_deep_pattern_fuel_budget_regression）
+        // 的结构扫描超过 2048 步（此前因丢外层 σ 少扫/误判为无环而「侥幸通过」）。
+        // 合法的 d=400 不应因预算被误报「无法判定」。仍是有界守卫；耗尽 → Exhausted。
+        const BUDGET: u32 = 65536;
+        // 组合替换的查找视图：层 0 最外层、逐层优先（同 compose 的链序）；
+        // 命中返回解值**原值**，由 go 在同一个组合视图下继续（不预包 VSub）。
+        fn lookup(subs: &[Rc<Subst>], x: Lvl) -> Option<Val> {
+            for s in subs {
+                let mut cur = s.head.as_ref();
+                while let Some(e) = cur {
+                    if e.lvl == x {
+                        return Some(e.val.clone());
+                    }
+                    cur = e.next.as_ref();
+                }
+            }
+            None
+        }
+        fn scan<'a, I: IntoIterator<Item = &'a Val>>(
+            it: I,
+            subs: &mut Vec<Rc<Subst>>,
+            target: Lvl,
+            budget: &mut u32,
+        ) -> OccursOutcome {
+            for u in it {
+                match go(u, subs, target, budget) {
+                    OccursOutcome::NotFound => {}
+                    r => return r,
+                }
+            }
+            OccursOutcome::NotFound
+        }
+        fn go(v: &Val, subs: &mut Vec<Rc<Subst>>, target: Lvl, budget: &mut u32) -> OccursOutcome {
             if *budget == 0 {
-                return false;
+                return OccursOutcome::Exhausted;
             }
             *budget -= 1;
             match v {
                 Val::Rigid(y, sp) => {
                     if *y == target {
-                        return true;
+                        return OccursOutcome::Found;
                     }
-                    if let Some(hit) = sub.lookup_hit(*y) {
-                        if go(&hit, sub, target, budget) {
-                            return true;
+                    if let Some(hit) = lookup(subs, *y) {
+                        match go(&hit, subs, target, budget) {
+                            OccursOutcome::NotFound => {}
+                            r => return r,
                         }
                     }
-                    sp.iter().any(|(u, _)| go(u, sub, target, budget))
+                    scan(sp.iter().map(|(u, _)| u), subs, target, budget)
                 }
                 Val::Flex(_, sp) | Val::Decl(_, sp) | Val::Prim(_, sp) => {
-                    sp.iter().any(|(u, _)| go(u, sub, target, budget))
+                    scan(sp.iter().map(|(u, _)| u), subs, target, budget)
                 }
-                Val::Obj(o, _, sp) => {
-                    go(o, sub, target, budget)
-                        || sp.iter().any(|(u, _)| go(u, sub, target, budget))
+                Val::Obj(o, _, sp) => match go(o, subs, target, budget) {
+                    OccursOutcome::NotFound => scan(sp.iter().map(|(u, _)| u), subs, target, budget),
+                    r => r,
+                },
+                Val::Lam(_, _, cl) => scan(cl.0.iter(), subs, target, budget),
+                Val::Pi(_, _, a, cl) => match go(a, subs, target, budget) {
+                    OccursOutcome::NotFound => scan(cl.0.iter(), subs, target, budget),
+                    r => r,
+                },
+                Val::Sum(_, params, _) => scan(
+                    params.iter().flat_map(|(_, v, t, _)| [v.as_ref(), t.as_ref()]),
+                    subs,
+                    target,
+                    budget,
+                ),
+                Val::SumCase { typ, datas, .. } => match go(typ, subs, target, budget) {
+                    OccursOutcome::NotFound => {
+                        scan(datas.iter().map(|(_, v, _)| v.as_ref()), subs, target, budget)
+                    }
+                    r => r,
+                },
+                Val::Match(s, env, _, pending) => match go(s, subs, target, budget) {
+                    OccursOutcome::NotFound => match scan(env.iter(), subs, target, budget) {
+                        OccursOutcome::NotFound => {
+                            scan(pending.iter().map(|(u, _)| u), subs, target, budget)
+                        }
+                        r => r,
+                    },
+                    r => r,
+                },
+                // 组合视图 = 当前外层栈 + 内层 s2（外层在前，同 compose）。
+                Val::VSub(inner, s2) => {
+                    subs.push(s2.clone());
+                    let r = go(inner, subs, target, budget);
+                    subs.pop();
+                    r
                 }
-                Val::Lam(_, _, cl) => cl.0.iter().any(|v| go(v, sub, target, budget)),
-                Val::Pi(_, _, a, cl) => {
-                    go(a, sub, target, budget)
-                        || cl.0.iter().any(|v| go(v, sub, target, budget))
-                }
-                Val::Sum(_, params, _) => params
-                    .iter()
-                    .any(|(_, v, t, _)| go(v, sub, target, budget) || go(t, sub, target, budget)),
-                Val::SumCase { typ, datas, .. } => {
-                    go(typ, sub, target, budget)
-                        || datas.iter().any(|(_, v, _)| go(v, sub, target, budget))
-                }
-                Val::Match(s, env, _, pending) => {
-                    go(s, sub, target, budget)
-                        || env.iter().any(|v| go(v, sub, target, budget))
-                        || pending.iter().any(|(u, _)| go(u, sub, target, budget))
-                }
-                // 内层 σ 优先：本值在 s2 之下，target 若被 s2 解出也要跟随
-                // （已知限制：外层 σ 的后续解在此处不可见——见 review R2，
-                // 修复需要"不物化 compose 的多 σ 查找"，暂记文档化缺口）
-                Val::VSub(inner, s2) => go(inner, s2, target, budget),
-                Val::U | Val::LiteralType | Val::LiteralIntro(_) => false,
+                Val::U | Val::LiteralType | Val::LiteralIntro(_) => OccursOutcome::NotFound,
             }
         }
+        let mut subs = vec![self.clone()];
         let mut budget = BUDGET;
-        go(v, self, target, &mut budget)
+        go(v, &mut subs, target, &mut budget)
     }
 
     /// x 是否已有解（旧 `pm_def(x).is_none()` 的否定形式）。
@@ -2454,6 +2524,10 @@ impl Infer {
                 } else {
                     ""
                 };
+                // **渲染前先充值**：错误文案要 quote 两侧，而 quote→force 也吃同一 fuel
+                // 池。池空时渲染出来的两侧会是「一处已 δ 展开、一处停在 Decl 应用」的
+                // 假差异；充值后两侧按同样预算归约，文案可信（fuel_note 已先读走）。
+                self.unify_fuel.set(unify_fuel_budget());
 
                 Error::new(format!(
                     "can't unify{} {} == {}",

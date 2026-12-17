@@ -273,7 +273,22 @@ impl Infer {
     /// `make_mut`（强计数恒 2 ⇒ 深拷），在 strchain/global 的 2^(k+1) 个
     /// 顶层 def 上是 O(D²)；改为所有权传递后降至 O(D)（见
     /// `docs/optimal-design/L07-upgrade-bench-2026-11-09.md`）。
-    pub fn infer_owned(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+    /// **声明精化的上下文不变量**：`infer_owned` 返回的上下文与入口**同层级**，
+    /// 只有声明表增长。
+    ///
+    /// 各臂在检查方法体/字段时只**临时** bind 参数（trait impl 参数、方法参数
+    /// 等），那些层级属于检查本身，不能泄进后续 decl：旧实现每处理一个 impl
+    /// 就 `lvl += n`，后续每个 `fresh_meta` 都带越来越长的 pruning spine，
+    /// unify/invert 随之变慢并可失败（L13a 07-registers/27-blackbox/18-utils 同源，
+    /// 旧 L13a fb749f22 修法回灌）。实现上只保留最终声明表，层级/环境/名字表
+    /// 回退到入口快照（`Cxt::with_decl_from`）。
+    pub fn infer_owned(&mut self, cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+        let entry = cxt.clone();
+        let (d, v, out) = self.infer_owned_inner(cxt, t)?;
+        Ok((d, v, entry.with_decl_from(&out)))
+    }
+
+    fn infer_owned_inner(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
         match t {
             Decl::Def {
                 name,

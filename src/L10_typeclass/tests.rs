@@ -137,20 +137,18 @@ println "done"
     assert_eq!(out, "done\n");
 }
 
-/// R2 回归钉（2026-11-08 review R2，**当前已知限制**，不是缺陷修复）：
-/// `occurs_transitive` 的 `VSub` 臂只把**内层** σ 传给递归（`go(inner, s2, …)`），
-/// 外层 σ 的后续解在 VSub 内部不可见。按 force/frcs 的组合语义
-/// （`frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)`）本用例的值应
-/// 归约到 `Rigid(9)`，但传递 occurs 在 VSub 臂改用内层空 σ，查不到
-/// `0 ↦ 7 ↦ 9` 的两跳链 ⇒ 返回 false（漏检）。
+/// R2 回归钉（review R2，2026-12-17 已修）：`occurs_transitive` 的 `VSub` 臂
+/// 必须按 `frcs` 的组合语义 `frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)`
+/// 查找——同一层级 **outer 先于 inner**（compose 把 outer 条目接到链头）。
+/// 旧实现只把**内层** σ 传给递归（`go(inner, s2, …)`），外层 σ 的后续解在
+/// VSub 内部不可见 ⇒ 下面的嵌套包裹漏检两跳环。修法：非物化多 σ 栈
+/// （`subs = [outer, …, inner]`，lookup 逐层扫描），VSub 臂把内层 σ 压栈；
+/// 与 compose 的链序按构造一致，不物化链（无 O(n²) 分配/栈爆）。
 ///
-/// σ = {0↦7, 7↦9}；`nested = VSub(VSub(Rigid(0), ∅), σ)`。
-/// **若未来实现「不物化 compose 的多 σ 查找」**（让 VSub 臂同时携带/组合
-/// 外层 σ，见 review R2 建议），本断言应改为 `true`——那是修复而非回归，
-/// 届时同步更新 README/设计稿的已知限制记录。单层 `VSub(Rigid(0), σ)` 的
-/// 对照表明：同一 σ 直接作用时两跳链能被正常检出（漏检只发生在嵌套包裹）。
+/// σ = {0↦7, 7↦9}；`nested = VSub(VSub(Rigid(0), ∅), σ)` 语义上归约到
+/// `Rigid(9)`，必须判 true。单层对照同样 true。
 #[test]
-fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
+fn test_occurs_transitive_vsub_nested_follows_outer_sigma() {
     let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
     // 链头最新：σ = {0↦7, 7↦9}（先 extend 0↦7，再把 7↦9 cons 到链头）
     let sigma = Subst::extend(
@@ -161,12 +159,14 @@ fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
 
     // 对照：同一 σ 直接包裹一层 ⇒ 0 ↦ 7 ↦ 9 的两跳链被检出
     let single = Val::VSub(Rc::new(Val::vvar(Lvl(0))), sigma.clone());
-    assert!(
+    assert_eq!(
         sigma.occurs_transitive(&single, Lvl(9)),
-        "单层 VSub 下 σ 的两跳链应被检出（occurs_transitive 返回 true）"
+        OccursOutcome::Found,
+        "单层 VSub 下 σ 的两跳链应被检出"
     );
 
-    // 已知限制：嵌套 VSub 的外层 σ 在 VSub 臂被丢弃 ⇒ 漏检（当前期望 false）
+    // 修复前此处为 false（外层 σ 被丢）；修复后嵌套 VSub 的组合视图
+    // `[σ, ∅]` 仍能走完 0 ↦ 7 ↦ 9 ⇒ Found。
     let nested = Val::VSub(
         Rc::new(Val::VSub(
             Rc::new(Val::vvar(Lvl(0))),
@@ -174,13 +174,60 @@ fn test_occurs_transitive_vsub_nested_is_documented_limitation() {
         )),
         sigma.clone(),
     );
-    assert!(
-        !sigma.occurs_transitive(&nested, Lvl(9)),
-        "R2 已知限制被改变：嵌套 VSub 现在能检出外层 σ 的两跳链。\
-         若这是修复（多 σ 查找落地），请把本断言改为 true 并更新 README/设计稿；\
-         若是意外回归，请检查 VSub 臂的 σ 传递"
+    assert_eq!(
+        sigma.occurs_transitive(&nested, Lvl(9)),
+        OccursOutcome::Found,
+        "嵌套 VSub 必须按 compose(outer, inner) 的组合视图跟随外层 σ 的两跳链"
+    );
+    // 反向对照：同一组合视图下，未出现的层级仍是 NotFound（不能一律 true）。
+    assert_eq!(
+        sigma.occurs_transitive(&nested, Lvl(10)),
+        OccursOutcome::NotFound,
+        "嵌套 VSub 不得把未出现的层级报成环"
     );
 }
+
+/// R2 第二半：组合查找的**优先级**必须与 `compose`/`frcs` 一致——同键时
+/// outer 覆盖 inner。旧实现用内层 σ 查找（会选到 inner 的 0↦9）双重错误。
+#[test]
+fn test_occurs_transitive_vsub_outer_sigma_shadows_inner() {
+    let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
+    let outer = Subst::extend(&empty, Lvl(0), Val::vvar(Lvl(7)));
+    let inner = Subst::extend(&empty, Lvl(0), Val::vvar(Lvl(9)));
+    let nested = Val::VSub(
+        Rc::new(Val::VSub(Rc::new(Val::vvar(Lvl(0))), inner)),
+        outer.clone(),
+    );
+    assert_eq!(
+        outer.occurs_transitive(&nested, Lvl(7)),
+        OccursOutcome::Found,
+        "同键 outer 胜出：0 ↦ 7（与 frcs(compose(outer, inner), v) 一致）"
+    );
+    assert_eq!(
+        outer.occurs_transitive(&nested, Lvl(9)),
+        OccursOutcome::NotFound,
+        "inner 的 0 ↦ 9 被 outer 遮蔽，不能当成本值的归约结果"
+    );
+}
+
+/// occurs 预算耗尽必须显式分档（不可当作 NotFound）：调用方按 Fuel 记档，
+/// 既不接受可能循环的解，也不报成确定矛盾。这里 70000 个 spine 实参超过
+/// 65536 步预算。
+#[test]
+fn test_occurs_transitive_budget_exhaustion_is_explicit() {
+    let empty: std::rc::Rc<Subst> = std::rc::Rc::new(Subst::default());
+    let mut sp: Spine = List::new();
+    for k in 0..70_000u32 {
+        sp = sp.prepend((Val::vvar(Lvl(100_000 + k)), Icit::Expl));
+    }
+    let v = Val::Decl(SmolStr::new("big"), sp);
+    assert_eq!(
+        empty.occurs_transitive(&v, Lvl(0)),
+        OccursOutcome::Exhausted,
+        "预算耗尽必须报告 Exhausted，而不是伪装成无环"
+    );
+}
+
 
 /// S1 回归钉（FINDING-struct-eq-pending）：`struct_eq` 的卡住 match 臂
 /// 必须比较 pending **值**，不能只比长度/icit。否则「scrutinee 本身是另一个
@@ -3002,5 +3049,96 @@ def bad: Bool = zero
         &src[sp.start_offset as usize..sp.end_offset as usize],
         "zero",
         "span 应覆盖出错表达式"
+    );
+}
+
+/// 回归（旧 L13a 82862fec 修法回灌）：unify_catch 的错误文案要 quote 两侧，
+/// 而 quote→force 共用 unify_fuel；渲染前必须先充值（fuel_note 已先读取），
+/// 否则池空时两侧渲染成不对称的半展开形态，误导诊断。
+#[test]
+fn test_unify_error_rendering_restores_fuel() {
+    let mut infer = Infer::new();
+    let cxt = Cxt::new(&infer);
+    let err = infer
+        .unify_catch(cxt.decl(), &cxt, Val::U(0), Val::LiteralType)
+        .expect_err("U vs LiteralType must fail");
+    let _ = err.0;
+    assert_eq!(
+        infer.unify_fuel.get(),
+        unify_fuel_budget(),
+        "error rendering must re-charge the shared fuel pool before quoting both sides"
+    );
+}
+
+/// 回归（旧 L13a fb749f22 修法回灌）：`infer_owned` 返回的上下文必须与入口
+/// 同层级——trait / impl 声明在检查时临时 bind 的参数不能泄漏到后续 decl，
+/// 否则每个后续 `fresh_meta` 的 pruning spine 越来越长（unify/invert 退化）。
+#[test]
+fn test_infer_owned_keeps_entry_level() {
+    let src = r#"
+trait ToString {
+    def to_string: String
+}
+
+enum Bool {
+    true
+    false
+}
+
+impl ToString for Bool {
+    def to_string: String =
+        match this {
+            case true => "true"
+            case false => "false"
+        }
+}
+"#;
+    let ast = parser::parser_with_span(&preprocess(src), 0).expect("parse");
+    let mut infer = Infer::new();
+    let mut cxt = Cxt::new(&infer);
+    let entry_lvl = cxt.lvl;
+    for d in ast {
+        let (_, _, next) = infer.infer_owned(cxt, d).expect("elaborate");
+        assert_eq!(
+            next.lvl, entry_lvl,
+            "infer_owned must not leak temporary binder levels into the next declaration"
+        );
+        cxt = next;
+    }
+}
+
+/// 回归（旧 L13a / core-correctness 2026-12-17 §2.5）：solve_trait 选中实例后
+/// 必须检查实例类型与目标类型合一；忽略失败会让兜底实例静默顶替具体实例。
+/// `Nat` 没有 `Into[Option[Nat]]` 实例，必须报错而不是接受错类型字典。
+#[test]
+fn test_into_dispatch_without_matching_instance_is_rejected() {
+    let src = r#"
+def outParam[A](a: A): A = a
+
+enum Nat {
+    zero
+}
+
+enum Option[A] {
+    none
+    some(x: A)
+}
+
+trait Into[O: outParam(Type 0)] {
+    def into: O
+}
+
+impl[T] Into[T] for T {
+    def into: T = this
+}
+
+def bad(a: Nat): Option[Nat] = a.into
+"#;
+    let msg = check_err(src);
+    assert!(
+        msg.contains("selected instance does not match the goal type")
+            || msg.contains("no matching instance")
+            || msg.contains("can't unify"),
+        "must reject the mismatched instance with an honest error, got: {msg}"
     );
 }
