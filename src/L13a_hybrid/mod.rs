@@ -995,6 +995,17 @@ pub struct Infer {
     /// 每个 meta 创建时的源码 span（与 `meta` 下标一一对齐；用于把 trait
     /// 求解失败定位到引入该约束的表达式）。
     pub(crate) meta_spans: Vec<Option<Span<()>>>,
+    /// 与 `meta` 下标对齐：该 meta 是否由源码 `_`（Raw::Hole）创建。
+    /// Def 体收尾的「未求解 hole」检查只认这些（见 observe.rs）。
+    pub(crate) meta_hole: Vec<bool>,
+    /// `meta_hole` 里 true 的个数（单调计数）。Def 臂用它判「本次 def 期间是否
+    /// 新增过 `_` 洞的 meta」——没新增就不必走整棵 t_tm 的扫描（绝大多数 def）。
+    hole_meta_count: usize,
+    /// 宏调用区间 (start_offset, end_offset)：`splice_transcriber` 把模板字面量
+    /// token 的 span 改写为整个宏调用区间（错误定位用），这类 span 不是源码
+    /// token。观察面的 inlay 锚点必须跳过它们——否则 calc 展开出的 `_c` let
+    /// 会在 calc 块末尾冒出一堆莫名其妙的 `: 类型`。
+    pub(crate) macro_invocation_spans: Vec<(u32, u32)>,
     /// 当前正在检查的 Raw 源码 span（供 fresh_meta 记录 meta_origins）。
     pub(crate) current_span: Option<Span<()>>,
     /// 当前用户源文件的 path_id（诊断 span 只取该文件的 token，避免
@@ -1271,6 +1282,9 @@ impl Infer {
             meta: vec![],
             meta_undo: vec![],
             meta_spans: vec![],
+            meta_hole: vec![],
+            hole_meta_count: 0,
+            macro_invocation_spans: vec![],
             current_span: None,
             source_path_id: None,
             mutable_map: RefCell::new(FxHashMap::default()),
@@ -1317,6 +1331,9 @@ impl Clone for Infer {
             meta: self.meta.clone(),
             meta_undo: self.meta_undo.clone(),
             meta_spans: self.meta_spans.clone(),
+            meta_hole: self.meta_hole.clone(),
+            hole_meta_count: self.hole_meta_count,
+            macro_invocation_spans: self.macro_invocation_spans.clone(),
             current_span: None,
             source_path_id: self.source_path_id,
             mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
@@ -1358,6 +1375,7 @@ impl Infer {
     fn new_meta(&mut self, a: VTy) -> MetaVar {
         self.meta.push(MetaEntry::Unsolved(a));
         self.meta_spans.push(self.current_span);
+        self.meta_hole.push(false);
         MetaVar(self.meta.len() as u32 - 1)
     }
 
@@ -1473,6 +1491,7 @@ impl Infer {
         }
         self.meta.truncate(snap.meta_len);
         self.meta_spans.truncate(snap.meta_len);
+        self.meta_hole.truncate(snap.meta_len);
     }
 
     /// 给 unify/force 的共享 fuel 池充值（外层合一入口调用）。
@@ -3261,7 +3280,10 @@ pub fn run_with_surface_query(
 
 /// 带观察面的继续型检查驱动：遇错记失败 decl 名字后继续（错误文案不变）。
 pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface::LspSurface) {
-    let ast = match parser::parser_with_span(&preprocess(input), path_id) {
+    let pre = preprocess(input);
+    let (parsed, _exports, expansions) =
+        parser::parser_with_macros_full(&pre, path_id, &Default::default());
+    let ast = match parsed {
         Ok(a) => a,
         Err((msg, span)) => {
             let e = match span {
@@ -3272,6 +3294,10 @@ pub fn check_with_surface(input: &str, path_id: u32) -> (Option<Error>, surface:
         }
     };
     let mut infer = Infer::new();
+    infer.macro_invocation_spans = expansions
+        .iter()
+        .map(|e| (e.start_offset, e.end_offset))
+        .collect();
     infer.lsp_collect = true;
     infer.source_path_id = Some(path_id);
     let mut cxt = Cxt::new(&infer);
@@ -3308,13 +3334,18 @@ fn run_surface_impl(
     collect: bool,
     q: surface::SurfaceQuery,
 ) -> Result<(String, surface::LspSurface), Error> {
-    let ast = parser::parser_with_span(&preprocess(input), path_id).map_err(|(msg, span)| {
-        match span {
-            Some(s) => Error::at(msg, s),
-            None => Error::new(msg),
-        }
+    let pre = preprocess(input);
+    let (parsed, _exports, expansions) =
+        parser::parser_with_macros_full(&pre, path_id, &Default::default());
+    let ast = parsed.map_err(|(msg, span)| match span {
+        Some(s) => Error::at(msg, s),
+        None => Error::new(msg),
     })?;
     let mut infer = Infer::new();
+    infer.macro_invocation_spans = expansions
+        .iter()
+        .map(|e| (e.start_offset, e.end_offset))
+        .collect();
     infer.lsp_collect = collect;
     infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);

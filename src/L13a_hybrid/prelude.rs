@@ -348,8 +348,13 @@ pub fn run_with_list_surface(
     infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);
     let src = &super::preprocess(src);
-    let (decls, _exports) = super::parser::parser_with_macros(src, path_id, &macros)
-        .map_err(|(m, _)| Error::new(m))?;
+    let (parsed, _exports, expansions) =
+        super::parser::parser_with_macros_full(src, path_id, &macros);
+    let decls = parsed.map_err(|(m, _)| Error::new(m))?;
+    infer.macro_invocation_spans = expansions
+        .iter()
+        .map(|e| (e.start_offset, e.end_offset))
+        .collect();
     let mut issue_cursor = {
         let map = infer.mutable_map.borrow();
         match map.get("CheckIssues") {
@@ -393,10 +398,16 @@ pub fn check_with_list_surface(
     infer.source_path_id = Some(path_id);
     infer.set_surface_query(q);
     let src = &super::preprocess(src);
-    let decls = match super::parser::parser_with_macros(src, path_id, &macros) {
-        Ok((d, _)) => d,
+    let (parsed, _exports, expansions) =
+        super::parser::parser_with_macros_full(src, path_id, &macros);
+    let decls = match parsed {
+        Ok(d) => d,
         Err((m, _)) => return (Some(Error::new(m)), super::surface::LspSurface::default()),
     };
+    infer.macro_invocation_spans = expansions
+        .iter()
+        .map(|e| (e.start_offset, e.end_offset))
+        .collect();
     let mut first_err: Option<Error> = None;
     for (idx, d) in decls.into_iter().enumerate() {
         match infer.infer_owned(cxt.clone(), d.clone()) {

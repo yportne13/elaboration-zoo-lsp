@@ -175,6 +175,170 @@ impl Infer {
         false
     }
 
+    /// 深度扫描：项（以及已解 meta 的解值）里第一个**源码 `_` 洞**创建的未解 meta。
+    ///
+    /// 与上面的 `tm_has_unsolved_meta` 不同：那个是 inlay 渲染前的快筛，只看
+    /// `Tm::Meta` 槽本身是否 Unsolved（quote 已经把 solved 展开）；这里用于
+    /// def 体检查后的「未求解 hole」判定，必须**跟随 `Solved` 的解值**——
+    /// 解值里可能还嵌着别的未解 meta（L13 的 `no_metas` 同口径）。
+    ///
+    /// 只认 `meta_hole` 标记的 meta（源码 `_` 创建）。L13 的 no_metas 扫全部
+    /// 未解 meta；L13a 的隐参/trait_wrap 路径还有历史遗留的未解 meta（被
+    /// best-effort unify 放过，见 docs/l13a-correctness-2026-12-17.md §2.5），
+    /// 直接全量扫描会把 hdl-ops prelude 的合法声明也拦下。hole 判定只针对用户
+    /// 写下的 `_`，与「未求解 hole 检查」语义一致。
+    ///
+    /// 指针去重防共享子图/间接 meta 环；迭代走查防深链爆栈。
+    pub(crate) fn first_unsolved_hole_meta_in_tm<'a>(
+        &'a self,
+        decl: &'a Decls,
+        t: &'a Tm,
+    ) -> Option<MetaVar> {
+        use rustc_hash::FxHashSet;
+        // 非空 spine 的已解 Flex 走 quote 回退（与 L13 val_no_metas 同款）；
+        // level 只影响 de Bruijn 打印，取足够大的值避免 lvl2ix 下溢。
+        const NM_QUOTE_LVL: Lvl = Lvl(u32::MAX / 2);
+        let mut seen_tm: FxHashSet<usize> = FxHashSet::default();
+        let mut seen_val: FxHashSet<usize> = FxHashSet::default();
+        let mut tm_stack: Vec<&'a Tm> = vec![t];
+        let mut val_stack: Vec<&'a Val> = Vec::new();
+        loop {
+            while let Some(x) = tm_stack.pop() {
+                if !seen_tm.insert(x as *const Tm as usize) {
+                    continue;
+                }
+                match x {
+                    Tm::Var(_)
+                    | Tm::Decl(_)
+                    | Tm::U(_)
+                    | Tm::LiteralType
+                    | Tm::LiteralIntro(_)
+                    | Tm::Prim(_) => {}
+                    Tm::Obj(h, _) | Tm::AppPruning(h, _) => tm_stack.push(h.as_ref()),
+                    Tm::Lam(_, _, b) => tm_stack.push(b.as_ref()),
+                    Tm::App(f, a, _) => {
+                        tm_stack.push(f.as_ref());
+                        tm_stack.push(a.as_ref());
+                    }
+                    Tm::Pi(_, _, a, b) => {
+                        tm_stack.push(a.as_ref());
+                        tm_stack.push(b.as_ref());
+                    }
+                    Tm::Let(_, a, b, c) => {
+                        tm_stack.push(a.as_ref());
+                        tm_stack.push(b.as_ref());
+                        tm_stack.push(c.as_ref());
+                    }
+                    Tm::Meta(m) => match self.lookup_meta(*m) {
+                        MetaEntry::Unsolved(_) => {
+                            if self.meta_hole.get(m.0 as usize).copied().unwrap_or(false) {
+                                return Some(*m);
+                            }
+                        }
+                        MetaEntry::Solved(sol, _) => val_stack.push(sol),
+                    },
+                    Tm::Sum(_, params, _) => {
+                        for (_, v, ty, _) in params.iter() {
+                            tm_stack.push(v);
+                            tm_stack.push(ty);
+                        }
+                    }
+                    Tm::SumCase { typ, datas, .. } => {
+                        tm_stack.push(typ.as_ref());
+                        for (_, v, _) in datas.iter() {
+                            tm_stack.push(v);
+                        }
+                    }
+                    Tm::Match(scrut, arms) => {
+                        tm_stack.push(scrut.as_ref());
+                        for (_, b) in arms.iter() {
+                            tm_stack.push(b);
+                        }
+                    }
+                }
+            }
+            let Some(v) = val_stack.pop() else { break };
+            if !seen_val.insert(v as *const Val as usize) {
+                continue;
+            }
+            match v {
+                Val::Flex(m, sp) => match self.lookup_meta(*m) {
+                    MetaEntry::Unsolved(_) => {
+                        if self.meta_hole.get(m.0 as usize).copied().unwrap_or(false) {
+                            return Some(*m);
+                        }
+                        // 非 hole 的未解 meta 本身不报——但它 spine 的实参里可能还
+                        // 引用了未求解的 hole meta，继续走查。
+                        for (a, _) in sp.iter() {
+                            val_stack.push(a);
+                        }
+                    }
+                    MetaEntry::Solved(sol, _) => {
+                        if sp.is_empty() {
+                            val_stack.push(sol);
+                        } else {
+                            let q = self.quote(decl, NM_QUOTE_LVL, Val::Flex(*m, sp.clone()));
+                            if let Some(r) = self.first_unsolved_hole_meta_in_tm(decl, &q) {
+                                return Some(r);
+                            }
+                        }
+                    }
+                },
+                Val::Rigid(_, sp) | Val::Decl(_, sp) | Val::Prim(_, sp) => {
+                    for (a, _) in sp.iter() {
+                        val_stack.push(a);
+                    }
+                }
+                Val::Obj(o, _, sp) => {
+                    val_stack.push(o.as_ref());
+                    for (a, _) in sp.iter() {
+                        val_stack.push(a);
+                    }
+                }
+                Val::Lam(_, _, cl) => {
+                    for e in cl.0.iter() {
+                        val_stack.push(e);
+                    }
+                    tm_stack.push(cl.1.as_ref());
+                }
+                Val::Pi(_, _, dom, cl) => {
+                    val_stack.push(dom.as_ref());
+                    for e in cl.0.iter() {
+                        val_stack.push(e);
+                    }
+                    tm_stack.push(cl.1.as_ref());
+                }
+                Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => {}
+                Val::Sum(_, params, _) => {
+                    for (_, a, ty, _) in params.iter() {
+                        val_stack.push(a.as_ref());
+                        val_stack.push(ty.as_ref());
+                    }
+                }
+                Val::SumCase { typ, datas, .. } => {
+                    val_stack.push(typ.as_ref());
+                    for (_, a, _) in datas.iter() {
+                        val_stack.push(a.as_ref());
+                    }
+                }
+                Val::Match(scrut, env, cases, pending) => {
+                    val_stack.push(scrut.as_ref());
+                    for e in env.iter() {
+                        val_stack.push(e);
+                    }
+                    for (_, b) in cases.iter() {
+                        tm_stack.push(b);
+                    }
+                    for (a, _) in pending.iter() {
+                        val_stack.push(a);
+                    }
+                }
+                Val::VSub(inner, _) => val_stack.push(inner.as_ref()),
+            }
+        }
+        None
+    }
+
     // ── 观察面 push 方法 ──────────────────────────────────────────────────
 
     /// 观察面 hover：(使用处 span, 定义处 span, 渲染串)。
@@ -234,7 +398,7 @@ impl Infer {
             return;
         }
         let label = inlay_label(&pretty_tm(0, cxt.names(), &q));
-        self.inlay_hint_table.push((offset, label));
+        self.push_inlay_label(offset, label);
     }
 
     /// 已渲染的 inlay（def 返回类型：peel/quote/names 由调用方拼好）。
@@ -242,7 +406,22 @@ impl Infer {
         if !self.inlay_wanted(offset) {
             return;
         }
+        // 同一 (offset, label) 只留一条：class 的 Phase A 校验 + create 体复检、
+        // inherent impl 的限定 def + 字典 def 会对同一源码 let 重跑 check/infer，
+        // 每次都要 push。inlay 是源码位置上的展示（同位置同文本多一条没有意义）。
+        if self.inlay_hint_table.iter().any(|(o, l)| *o == offset && l == &label) {
+            return;
+        }
         self.inlay_hint_table.push((offset, label));
+    }
+
+    /// 该名字 span 是否是宏转写器的模板字面量（= 整个宏调用区间）：splice_transcriber
+    /// 把模板 token 的 span 改写成整个调用区间（诊断锚点），它不是源码里一个
+    /// 真实的标识符 token——不能拿它的 end_offset 当 inlay 锚点。
+    pub(crate) fn is_macro_template_span(&self, span: &Span<SmolStr>) -> bool {
+        self.macro_invocation_spans
+            .iter()
+            .any(|&(s, e)| span.start_offset == s && span.end_offset == e)
     }
 
     /// println 观察条目。

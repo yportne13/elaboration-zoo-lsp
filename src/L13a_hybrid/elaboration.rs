@@ -282,6 +282,27 @@ impl Infer {
         act.and_then(|(t, va)| self.insert_until_go(cxt, name, t, va))
     }
 
+    /// 记下「这个 meta 来自源码 `_`」：`fresh_meta` 的返回值可能是
+    /// `AppPruning(Meta(m), _)`（普通路径）或 `Meta(m)`（trait 立即求解路径）。
+    fn mark_hole_meta(&mut self, t: &Tm) {
+        let mut cur = t;
+        loop {
+            match cur {
+                Tm::AppPruning(inner, _) => cur = inner,
+                Tm::Meta(m) => {
+                    if let Some(slot) = self.meta_hole.get_mut(m.0 as usize) {
+                        if !*slot {
+                            *slot = true;
+                            self.hole_meta_count += 1;
+                        }
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+    }
+
     pub fn check(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
         // 统一位置兜底：类型错误先由最内层 check/infer_expr 记下源码 span；
         // 生成/脱糖节点可能没有源码区间，此时沿用外层（例如赋值语句）的 span。
@@ -386,7 +407,7 @@ impl Infer {
                 // 观察面：let 绑定名定义处 hover；无注解 let 补推断类型 inlay
                 // （与 L13 `check` Raw::Let / `infer_expr` Raw::Let 同口径）。
                 if self.lsp_collect {
-                    if a_is_hole {
+                    if a_is_hole && !self.is_macro_template_span(&x) {
                         self.push_inlay_hint(cxt, x.to_span().end_offset, va.clone());
                     }
                     self.push_hover(cxt, x.to_span(), x.to_span(), va.clone());
@@ -416,7 +437,9 @@ impl Infer {
                     };
                     self.push_inlay_hint(cxt, pos, a.clone());
                 }
-                Ok(self.fresh_meta(decl, cxt, a))
+                let tm = self.fresh_meta(decl, cxt, a);
+                self.mark_hole_meta(&tm);
+                Ok(tm)
             }
             // match：编译 + 逐分支检查
             (Raw::Match(expr, clauses), expected) => {
@@ -949,6 +972,9 @@ impl Infer {
                 ret_type,
                 body,
             } => {
+                // 本次 def 的检查阶段是否新建过 `_` 洞的 meta（没建就跳过收尾的
+                // 深度扫描：绝大多数 def 没有洞，不必为它们走整棵 t_tm）。
+                let hole_meta_before = self.hole_meta_count;
                 let typ = params.iter().rev().fold(ret_type.clone(), |a, b| {
                     Raw::Pi(b.0.clone(), b.2, Box::new(b.1.clone()), Box::new(a))
                 });
@@ -985,6 +1011,34 @@ impl Infer {
                         span,
                     )
                 })?;
+                // 未求解 hole 检查（参考 L13 Def 臂的 `t_tm.no_metas`）：
+                // 体检查 + 本 def 的 trait 求解之后仍有源码 `_` 创建的 meta 未解
+                // ⇒ 报错（没有这一条时 `def bad : Nat = _` 会被静默接受，`?N`
+                // 变成一个永不归约的值）。
+                let unsolved = if self.hole_meta_count != hole_meta_before {
+                    self.first_unsolved_hole_meta_in_tm(cxt.decl(), &t_tm)
+                } else {
+                    None
+                };
+                if let Some(m) = unsolved {
+                    let ty = match self.lookup_meta(m) {
+                        MetaEntry::Unsolved(ty) => ty.clone(),
+                        _ => unreachable!("first_unsolved_hole_meta_in_tm 返回的必须是未解 meta"),
+                    };
+                    let q = self.quote(cxt.decl(), cxt.lvl, ty);
+                    let msg = format!(
+                        "find unsolved meta with type `{}`",
+                        pretty_tm(0, cxt.names(), &q)
+                    );
+                    let span = self
+                        .meta_spans
+                        .get(m.0 as usize)
+                        .copied()
+                        .flatten()
+                        .map(|s| s.map(|_| ()))
+                        .or_else(|| Some(name.to_span().map(|_| ())));
+                    return Err(Error(msg, span));
+                }
                 // 注册值归约到 WHNF：builtin 副作用（可变全局写 / 文件 IO）
                 // 在声明序上驱动——L06「应用时触发」的等价物（否则
                 // change_mutable 等只在别处 force 到它时才生效）。递归
@@ -2908,6 +2962,7 @@ impl Infer {
                         }
                         self.meta.truncate(meta_before);
                         self.meta_spans.truncate(meta_before);
+                        self.meta_hole.truncate(meta_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);
                         let b_closure = Closure(
@@ -2976,7 +3031,7 @@ impl Infer {
                 let t_checked = self.check(cxt, *t, va.clone())?;
                 let vt = self.eval(decl, &cxt.env, &t_checked);
                 if self.lsp_collect {
-                    if a_is_hole {
+                    if a_is_hole && !self.is_macro_template_span(&x) {
                         self.push_inlay_hint(cxt, x.to_span().end_offset, va.clone());
                     }
                     self.push_hover(cxt, x.to_span(), x.to_span(), va.clone());
@@ -3004,8 +3059,10 @@ impl Infer {
 
             Raw::Hole => {
                 let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
+                self.mark_hole_meta(&new_meta);
                 let a = self.eval(decl, &cxt.env, &new_meta);
                 let t = self.fresh_meta(decl, cxt, a.clone());
+                self.mark_hole_meta(&t);
                 Ok((t, a))
             }
 

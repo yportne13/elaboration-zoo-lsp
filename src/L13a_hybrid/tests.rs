@@ -778,7 +778,7 @@ def refl[A : Type 0, x: A]: Eq[A] x x = _ => px => px
 
 def the(A : Type 0)(x: A): A = x
 
-def m : (A : Type 0) -> (B : Type 0) -> (C : Type 0) -> (D : Type 0) -> D -> D = _
+def m : (A : Type 0) -> (B : Type 0) -> (C : Type 0) -> (D : Type 0) -> D -> D = A => B => C => D => d => d
 def test (a : Type 0)(b : Type 0)(c : Type 0) : Eq (m a a b c) (d => d) = refl
 
 def pr1 = f => x => f x
@@ -1181,10 +1181,11 @@ println bad
     assert!(msg.contains("can't unify"), "{msg}");
 }
 
-/// 回归：分支体里的洞（未解 meta）不炸 pretty（L07a 的 pretty todo!()）
+/// 回归：分支体里的洞（未解 meta）报「未求解 hole」，且报错路径的 pretty 不炸
+/// （L07a 的 pretty todo!()）。
 #[test]
 fn test_hole_in_branch() {
-    let out = check(
+    let msg = check_err(
         r#"
 enum Nat {
     zero
@@ -1223,7 +1224,7 @@ def ck(x: Nat): Eq (add x x) (mul two x) =
 println "final"
 "#,
     );
-    assert_eq!(out.trim(), "final");
+    assert!(msg.contains("find unsolved meta"), "{msg}");
 }
 
 /// 嵌套模式 + 深层绑定器的 de Bruijn 对齐

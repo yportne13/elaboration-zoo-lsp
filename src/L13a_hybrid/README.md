@@ -30,7 +30,7 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 | `parser/` | lexer / 语法 / macro_rules 引擎 / `#[derive(Bundle,HdlEnum,Show)]` 与 `IMasterSlave` 展开 / 运算符与数字脱糖（`ops.rs`） |
 | `prelude.rs` | core ⇒ hdl ⇒ show 的 prelude 文件清单与装载器；声明期模块自检；观察面 prelude 入口；示例矩阵探针 |
 | `bump_spine_iter/` + `bump_spine_iter.rs` | 同语义的极致性能孪生（`l12-twin` 门控，默认不编译） |
-| `tests.rs` / `lsp_tests.rs` | 主回归套件 / LSP 观察面回归（17 条） |
+| `tests.rs` / `lsp_tests.rs` | 主回归套件 / LSP 观察面回归（21 条） |
 
 ## 2. 正确性机制（摘要）
 
@@ -53,6 +53,12 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   绝不伪装成相等或矛盾（`Absurd < Undecided < Fuel` 排序）。
 - **替换组合 σ（2026-12-17）**：`occurs_transitive` 的 `VSub` 臂改为组合外层 σ 的查找，
   修复嵌套 `VSub` 下漏检两跳环的 R2 已知限制（见 `docs/l13a-correctness-2026-12-17.md`）。
+- **未求解 `_` 洞检查（2026-12-17）**：Def 体检查 + trait 求解后，扫描仍 Unsolved 的
+  **源码 `_`** meta（`meta_hole` 标记；深度扫描跟随已解 meta 的解值）→ `find unsolved meta
+  with type `...``。参考 L13 的 `no_metas`，但**只认 hole 来源**：L13a 还有 best-effort
+  实例 unify 遗留的非洞未解 meta（docs §2.5），全量扫会拦下 hdl-ops prelude。
+  inlay：宏模板 let（calc 的 `_c`）不再落锚到整个宏调用区间；同一 `(offset,label)` 去重。
+  详见 `docs/l13a-hole-inlay-2026-12-17.md`。
 
 ## 3. 表面与 prelude
 
@@ -78,10 +84,10 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1512 passed / 0 failed / 19 ignored（2026-12-17 集成后）
-cargo test --lib                            # 默认特性同一套：1512 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib            # 1516 passed / 0 failed / 19 ignored（2026-12-17 集成后）
+cargo test --lib                            # 默认特性同一套：1516 passed / 0 failed / 19 ignored
 cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
-cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（17 条）
+cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
 cargo test --features l13a --test hdl_completion_tests    # 8 条（含 Verilator 数值仿真）
 cargo test --test chain_inheritance                        # 4 条
@@ -110,6 +116,9 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
   逐步同构；`--features twins,l13a` 能编译/通过测试不等于构造规则一致。
 - LSP 面板层（doc comment、quickfix/canonical、formatting、跨文件宏导出）仍在 `src/lib.rs` /
   L13_namespace 的 decl 表上，L13a 侧没有对应接线。
+- **未求解 hole 检查只认源码 `_` 来源的 meta**（不是 L13 `no_metas` 的全量未解 meta）：
+  best-effort 实例 unify 遗留的隐参 meta 仍不报（待 §2.5 修）；`def bad : Nat = _` 等
+  源码洞未求解则报错。
 - 更细的边界见 `docs/l13a-lsp-surface-2026-12-15.md` §4、`docs/L13a-status-2026-12-15.md` §5、
   `docs/L13a-parity-2026-12-16.md`「已知边界」。
 
@@ -122,4 +131,5 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-lsp-surface-2026-12-15.md` — LSP 观察面与 `Engine::L13a` 接线；
 - `docs/l13a-correctness-2026-12-17.md` / `docs/l13a-perf-round3-2026-12-17.md` /
   `docs/l13a-simplicity-2026-12-17.md` — 本轮质量轮（正确性 / 性能 / 简洁性）；
+- `docs/l13a-hole-inlay-2026-12-17.md` — 未求解 hole 检查 + calc/重复 inlay 修复；
 - `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。

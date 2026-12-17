@@ -470,3 +470,75 @@ fn full_prelude_surface_hovers_hdl_prelude_type() {
         assert!(!e.2.is_empty());
     });
 }
+
+/// 未求解 `_` 洞必须报错（参考 L13 Def 臂的 `no_metas`）：`def bad : Nat = _`
+/// 不能静默接受一个永不归约的 `?N`。
+#[test]
+fn unsolved_hole_after_def_body_is_rejected() {
+    with_stack(|| {
+        let src = "enum Nat {\n    zero\n}\ndef bad : Nat = _\n";
+        let e = run_with_surface(src, 0).expect_err("未求解 hole 应报错");
+        assert!(
+            e.0.contains("find unsolved meta with type `Nat`"),
+            "got: {}",
+            e.0
+        );
+        let sp = e.1.expect("错误应带源码位置");
+        assert_eq!(&src[sp.start_offset as usize..sp.end_offset as usize], "bad");
+    });
+}
+
+/// 被后续 unify 解出的洞仍然通过：不是「见到 _ 就报错」。
+#[test]
+fn solved_hole_is_still_accepted() {
+    with_stack(|| {
+        let src = concat!(
+            "enum Nat {\n    zero\n    succ(x: Nat)\n}\n",
+            "def id[A : Type 0](x: A): A = x\n",
+            "def z : Nat = id[_] zero\n",
+        );
+        run(src, 0).expect("洞被隐式类型参数解出");
+    });
+}
+
+/// calc 宏展开出的模板 `let _c` 不该在 calc 块末尾冒 inlay。
+#[test]
+fn calc_macro_does_not_emit_template_let_inlays() {
+    with_stack(|| {
+        let src = concat!(
+            "def three(n: Nat): Eq(n + 0) (0 + n) =\n",
+            "    calc {\n",
+            "        n + 0 = n by add_zero_right(n)\n",
+            "        n = n by rfl\n",
+            "        n = 0 + n by symm(add_zero_left(n))\n",
+            "    }\n",
+        );
+        let (_, s) = prelude::run_with_core_prelude_surface(src, 0).expect("surface");
+        assert!(
+            s.inlay_hint.is_empty(),
+            "calc 的模板 let 不应产生 inlay: {:?}",
+            s.inlay_hint
+        );
+    });
+}
+
+/// 同一源码 let 被重复精化（class Phase A+create 复检、inherent impl 限定 def
+/// + 字典 def）时，同一 (offset,label) 只保留一条 inlay。
+#[test]
+fn rechecked_let_does_not_duplicate_inlay() {
+    with_stack(|| {
+        let cases = [
+            ("enum Nat {\n    zero\n}\nclass Box {\n    let x = let y = zero; y\n}\nprintln((Box.create).x)\n", 2usize),
+            ("enum Nat {\n    zero\n}\nclass Box {\n    let x: Nat = zero\n    def get(k: Nat): Nat = let z = this.x; z\n}\nprintln((Box.create).get zero)\n", 1),
+            ("enum Nat {\n    zero\n}\nimpl Nat {\n    def get(k: Nat): Nat = let z = k; z\n}\nprintln(zero.get zero)\n", 1),
+        ];
+        for (src, want) in cases {
+            let (_, s) = run_with_surface(src, 0).expect("surface");
+            let mut seen = std::collections::HashSet::new();
+            for (o, l) in s.inlay_hint.iter() {
+                assert!(seen.insert((*o, l.clone())), "重复 inlay: {o} {l:?}: {:?}", s.inlay_hint);
+            }
+            assert_eq!(s.inlay_hint.len(), want, "inlays: {:?}", s.inlay_hint);
+        }
+    });
+}

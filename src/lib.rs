@@ -1652,6 +1652,10 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         let pre = L13a_hybrid::preprocess(text);
         let (parsed, exports, expansions) =
             L13a_hybrid::parser::parser_with_macros_full(&pre, path_id, &global_macros);
+        infer.macro_invocation_spans = expansions
+            .iter()
+            .map(|e| (e.start_offset, e.end_offset))
+            .collect();
         if !exports.is_empty() {
             let mut gm = self.l13a_macros.lock().unwrap();
             for (k, v) in exports {
