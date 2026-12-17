@@ -608,6 +608,7 @@ fn derive_bundle(decl: &Decl, bundle_types: &BundleSet) -> Vec<Decl> {
                 params: vec![that_param.clone()],
                 ret_type: Raw::Var(empty_span(SmolStr::new("Unit"))),
                 body,
+                trusted: false,
             };
             let bundle_impl = Decl::ImplDecl {
                 name: self_ty.clone(),
@@ -635,6 +636,7 @@ fn derive_bundle(decl: &Decl, bundle_types: &BundleSet) -> Vec<Decl> {
                     params: vec![],
                     ret_type: self_ty.clone(),
                     body: Raw::Var(empty_span(SmolStr::new("this"))),
+                    trusted: false,
                 }],
                 need_create: false,
                 from_class: false,
@@ -671,6 +673,7 @@ fn derive_bundle(decl: &Decl, bundle_types: &BundleSet) -> Vec<Decl> {
                     params: factory_params,
                     ret_type: self_ty,
                     body: build_create_body(name, fields, CreateMode::Wire, &Vec::new(), bundle_types),
+                    trusted: false,
                 });
             }
 
@@ -912,6 +915,7 @@ pub fn derive_imasterslave(
             params: bn_param.clone(),
             ret_type: self_ty.clone(),
             body: build_create_body(struct_name, fields, mode, &spec, bundle_types),
+            trusted: false,
         }
     };
 
@@ -962,6 +966,7 @@ fn derive_show(decl: &Decl, _bundle_types: &BundleSet) -> Vec<Decl> {
                     params: vec![],
                     ret_type: Raw::Var(empty_span(SmolStr::new("String"))),
                     body,
+                    trusted: false,
                 }],
                 need_create: true,
                 from_class: false,
@@ -1015,6 +1020,7 @@ fn hdl_def(name: String, params: Vec<(Span<SmolStr>, Raw, Icit)>, ret: Raw, body
         params,
         ret_type: ret,
         body,
+        trusted: false,
     }
 }
 
@@ -1268,6 +1274,7 @@ fn hdl_into_elem_impl(enum_name: &str) -> Decl {
             hdl_app(hdl_app_impl(hdl_v("EnumCraft.mk"), hdl_v(enum_name)), hdl_v("None")),
             hdl_encoded_elem(enum_name, hdl_v("this")),
         ),
+        trusted: false,
     };
     hdl_craft_impl(
         enum_name,
@@ -1318,6 +1325,7 @@ fn hdl_into_mux_impl(enum_name: &str) -> Decl {
         params: vec![],
         ret_type: hdl_craft_ty(enum_name, hdl_v("w"), hdl_v("c")),
         body,
+        trusted: false,
     };
     hdl_craft_impl(
         enum_name,
@@ -1355,6 +1363,7 @@ fn hdl_equal_elem_impl(enum_name: &str) -> Decl {
                     hdl_encoded_elem(enum_name, hdl_v("that")),
                 ),
             ),
+            trusted: false,
         }
     };
     hdl_craft_impl(

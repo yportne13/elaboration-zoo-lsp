@@ -993,6 +993,7 @@ def combNexts(edges: List[CombEdge], from: String, visited: List[String]): List[
 }
 
 /// Flood fill from `frontier` over the edge set, returning the accumulated `visited` set; it is called with the seed as both frontier and visited, so the source is never reported as reached through itself.
+//#[trusted] worklist flood fill: visited grows, each edge destination appended at most once
 def combReach(edges: List[CombEdge], frontier: List[String], visited: List[String]): List[String] = match frontier {
     case lnil => visited
     case lcons(h, t) =>

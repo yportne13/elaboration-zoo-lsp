@@ -173,6 +173,7 @@ def bbGenValStr(v: BbGenVal): String = match v {
 /// `parameter WIDTH = 8, parameter DEPTH = 64` ("" when there are no
 /// generics).  Carried on the SELF `bbMarkerExpr` and emitted by
 /// `blackboxDefVL` as `module Name #(<this>) (...)`.
+//#[trusted] structural after list_reverse (length-preserving)
 def bbParamsDeclStr(gs: List[BbGeneric]): String = match list_reverse(gs) {
     case lnil => ""
     case lcons(g, lnil) => "parameter " + g.key + " = " + bbGenValStr(g.val)
@@ -182,6 +183,7 @@ def bbParamsDeclStr(gs: List[BbGeneric]): String = match list_reverse(gs) {
 // 实例参数项：".WIDTH(8), .DEPTH(64)"。
 /// Named instance-parameter item list, e.g. `.WIDTH(8), .DEPTH(64)`
 /// (interior of `bbInstParamsStr`).
+//#[trusted] structural after list_reverse (length-preserving)
 def bbInstItemsStr(gs: List[BbGeneric]): String = match list_reverse(gs) {
     case lnil => ""
     case lcons(g, lnil) => "." + g.key + "(" + bbGenValStr(g.val) + ")"

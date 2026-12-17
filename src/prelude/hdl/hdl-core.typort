@@ -71,6 +71,7 @@ def div2Up(x: Nat): Nat = match x {
 /// `zero`/`succ zero` are the base cases and the recursive arm is driven by `x`, halving it
 /// through `div2Up (tail + 2)` (== `div2Up x`), so it runs in O(log x). Consumers include
 /// hdl-utils' counter/`countOne` widths, hdl-stream FIFO pointers and hdl-misc-io.
+//#[trusted] halves x via div2Up (well-founded measure); must keep original unfolding for type equalities
 def log2Up(x: Nat): Nat = match x {
     case zero => 0
     case succ(zero) => 0

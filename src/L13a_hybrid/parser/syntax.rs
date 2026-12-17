@@ -127,6 +127,10 @@ pub enum Decl {
         params: Vec<(Span<SmolStr>, Raw, Icit)>,
         ret_type: Raw,
         body: Raw,
+        /// 显式 `//#[trusted]` 注释指令（L13a 预处理器转成属性）或引擎合成
+        /// 的 trait 字典记录 def：跳过终止性检查。仅用于无法用结构 SCT 证明的
+        /// 声明（理由写在指令后）；用户普通 def 恒为 false。
+        trusted: bool,
     },
     Println(Raw),
     Enum {

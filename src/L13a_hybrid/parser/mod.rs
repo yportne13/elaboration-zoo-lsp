@@ -1375,6 +1375,17 @@ fn where_to_params(
     }
 }
 fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Decl> {
+    // 终止性信任属性（L13a 预处理指令 `//#[trusted]` 转成的 `#[trusted]`；
+    // p_def 自身消费，使 impl/class/trait 方法体里的标注同样可用）。
+    let (input, trusted) = if let Ok((rest, ())) = p_trusted_attr(input) {
+        let mut rest = rest;
+        while rest.first().map(|t| t.data.1) == Some(EndLine) {
+            rest = &rest[1..];
+        }
+        (rest, true)
+    } else {
+        (input, false)
+    };
     (
         kw(DefKeyword),
         // 方法/定义名允许运算符（`def +(v: A): A`）：运算符表达式的脱糖就是
@@ -1395,7 +1406,7 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
         // 体：`{ stmt… last }` 语句块（缺口特性 #3）或普通表达式
         ops::p_def_body,
     )
-        .map(|(_, name, params, ret, where_clause, _, body)| {
+        .map(move |(_, name, params, ret, where_clause, _, body)| {
             let mut params = params;
             if let Some(items) = where_clause {
                 where_to_params(&mut params, items);
@@ -1405,6 +1416,7 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
                 params,
                 ret_type: ret.unwrap_or(Raw::Hole),
                 body,
+                trusted,
             }
         })
         .parse(input, state)
@@ -2373,6 +2385,34 @@ fn p_decl_plain<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) 
         .or_far(p_class)
         .or_far(p_impl)
         .parse(input, state)
+}
+
+/// `#[trusted]` 属性（四个 token：`#` `[` `trusted` `]`）；只由 L13a 的
+/// `preprocess` 从行首 `//#[trusted]` 注释转换成此 token 序列（保持字节偏移），
+/// L13 参考版把原行当注释忽略。
+fn p_trusted_attr<'a: 'b, 'b>(input: &'b [TokenNode<'a>]) -> IResult<'a, 'b, ()> {
+    let fail = |t: Option<&TokenNode<'a>>| IError {
+        msg: t
+            .map(|t| t.clone().map(|_| ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))))
+            .unwrap_or_else(|| empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident)))),
+    };
+    let t0 = input.first().ok_or_else(|| fail(None))?;
+    if t0.data.1 != Op || t0.data.0 != "#" {
+        return Err(fail(Some(t0)));
+    }
+    let t1 = input.get(1).ok_or_else(|| fail(None))?;
+    if t1.data.1 != LSquare {
+        return Err(fail(Some(t1)));
+    }
+    let t2 = input.get(2).ok_or_else(|| fail(None))?;
+    if t2.data.1 != Ident || t2.data.0 != "trusted" {
+        return Err(fail(Some(t2)));
+    }
+    let t3 = input.get(3).ok_or_else(|| fail(None))?;
+    if t3.data.1 != RSquare {
+        return Err(fail(Some(t3)));
+    }
+    Ok((&input[4..], ()))
 }
 
 #[test]

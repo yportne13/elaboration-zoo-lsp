@@ -2201,6 +2201,7 @@ def lookupModuleDef[n: Nat](defs: Vec[ModuleDef] n, name: String): ModuleDef = m
 /// Worklist walk from a starting queue over instance edges, returning the
 /// visited names (start first, children deduped by name, accumulating in
 /// reverse).
+//#[trusted] worklist over module graph: names enter seen once, each module expanded once
 def designVisit[n: Nat](defs: Vec[ModuleDef] n, seen: List[String], queue: List[String], acc: List[String]): List[String] = match queue {
     case lnil => acc
     case lcons(name, rest) => match chkStrIn(name, seen) {

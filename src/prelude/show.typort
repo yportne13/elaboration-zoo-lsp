@@ -45,6 +45,7 @@ def int_neg(i: Int): Int =
     }
 
 /// Add two `Int`s.
+//#[trusted] sign constructor swap (negSucc/ofNat) plus Nat structural decrement
 def int_add(x: Int, y: Int): Int =
     match x {
         case ofNat(a) =>
@@ -72,6 +73,7 @@ def int_sub(x: Int, y: Int): Int =
     int_add x ny
 
 /// Multiply two `Int`s.
+//#[trusted] sign constructor swap (negSucc->ofNat) then structural Nat recursion
 def int_mul(x: Int, y: Int): Int =
     match x {
         case ofNat(n) =>

@@ -61,6 +61,7 @@ def metaBitTest(x: Nat, i: Nat): Boolean = is_odd (metaShiftR(x, i))
 /// the extra `match` on the computed `nat_sub` sum made elaboration diverge on
 /// `endiannessSwap`'s RIGID Nat arguments (probe `hdlc_probe_endian.typort`
 /// hung with no output).  Use `nat_div` when you need a floor.
+//#[trusted] repeated subtraction on computed nat_sub; define-order preserved because HDL types depend on it
 def metaDiv(x: Nat, y: Nat): Nat = match x {
     case zero => zero
     case succ(_) =>
@@ -79,6 +80,7 @@ def metaDiv(x: Nat, y: Nat): Nat = match x {
 // catBits(idx, w, e) = {e[idx], e[idx+1], ..., e[w-1]}（MSB 在左）
 /// `{e[idx], e[idx+1], ..., e[w-1]}` — the bits from `idx` to `w-1`
 /// concatenated MSB-first.
+//#[trusted] index walks up while w stays fixed; terminates for valid idx < w (callers pass 0)
 def catBits(idx: Nat, w: Nat, e: Expr): Expr = match w {
     case zero => literal(0)
     case succ(t) =>
@@ -91,6 +93,7 @@ def catBits(idx: Nat, w: Nat, e: Expr): Expr = match w {
 
 // orFrom(idx, w, e) = e[idx] | e[idx+1] | ... | e[w-1]
 /// `e[idx] | e[idx+1] | ... | e[w-1]` (false for an empty range).
+//#[trusted] index walks up while w stays fixed; terminates for valid idx < w (callers pass 0)
 def orFrom(idx: Nat, w: Nat, e: Expr): Expr = match w {
     case zero => unary("!", literal(1))
     case succ(t) =>
@@ -257,6 +260,7 @@ impl[width: Nat] Into[SInt[width]] for PropagateOnesExpr[SInt[width], width] {
 // countOnesExpr(w, e)：w 位输入的 1 计数表达式（结果宽 log2Up(w)+1）
 /// Population count of the `w` bits starting at `off` of `base`, as an addition
 /// tree that widens each level with `{1'b0, lo} + hi`.
+//#[trusted] divide-and-conquer halves w via div2Up (well-founded measure)
 def countOnesExprAt(base: Expr, off: Nat, w: Nat): Expr = match w {
     case zero => literal(0)
     case succ(zero) => bitsel(base, literal(off))

@@ -179,6 +179,7 @@ use smol_str::SmolStr;
 
 mod cxt;
 mod struct_eq;
+mod termination;
 mod elaboration;
 mod observe;
 pub(crate) mod parser;
@@ -3674,6 +3675,9 @@ pub fn preprocess(s: &str) -> String {
     let mut chars = s.chars().peekable();
     let mut in_string = false;
     let mut escaped = false;
+    // 行首（仅空白前缀）标记：识别 L13a 专属的终止性信任注释指令
+    // `//#[trusted]`（转成 `  #[trusted]`，字节偏移不变；L13 只当普通注释）。
+    let mut line_only_ws = true;
     // 把注释字符替换为**等字节数**的空白，保持后续偏移不变。
     fn push_blank(out: &mut String, c: char) {
         for _ in 0..c.len_utf8() {
@@ -3695,15 +3699,31 @@ pub fn preprocess(s: &str) -> String {
         match c {
             '"' => {
                 in_string = true;
+                line_only_ws = false;
                 out.push(c);
             }
             '/' if chars.peek() == Some(&'/') => {
                 chars.next();
                 out.push_str("  ");
+                let trusted = if line_only_ws {
+                    let mut probe = chars.clone();
+                    let prefix: String = probe.by_ref().take(10).collect();
+                    prefix == "#[trusted]"
+                } else {
+                    false
+                };
+                if trusted {
+                    for _ in 0..10 {
+                        if let Some(ch) = chars.next() {
+                            out.push(ch);
+                        }
+                    }
+                }
                 // 行注释:换行前的内容替换为等字节空白(保留换行符)
                 for rc in chars.by_ref() {
                     if rc == '\n' {
                         out.push('\n');
+                        line_only_ws = true;
                         break;
                     }
                     push_blank(&mut out, rc);
@@ -3722,7 +3742,14 @@ pub fn preprocess(s: &str) -> String {
                     push_blank(&mut out, rc);
                 }
             }
-            _ => out.push(c),
+            _ => {
+                if c == '\n' {
+                    line_only_ws = true;
+                } else if c != ' ' && c != '\t' && c != '\r' {
+                    line_only_ws = false;
+                }
+                out.push(c);
+            }
         }
     }
     out
@@ -3735,6 +3762,8 @@ use parser::syntax::Icit;
 mod tests;
 #[cfg(test)]
 mod lsp_tests;
+#[cfg(test)]
+mod termination_tests;
 
 
 /// **向下 shift**（`amount` 个 binder 被去掉）：任何引用了被去掉 binder 的变元

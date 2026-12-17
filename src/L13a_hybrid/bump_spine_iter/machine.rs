@@ -1874,6 +1874,7 @@ impl Machine {
                 params,
                 ret_type,
                 body,
+                trusted: _,
             } => {
                 // 参数折叠：typ = Π 参数. 返回类型；bod = λ 参数. 体。
                 // 无参时零克隆（借用直用），有参才构造包装层
@@ -2340,6 +2341,7 @@ impl Machine {
                         params,
                         ret_type: _,
                         body,
+                        ..
                     } = decl
                     {
                         ret = Raw::App(
@@ -2372,6 +2374,8 @@ impl Machine {
                     params: params.clone(),
                     ret_type,
                     body: ret,
+                    // 合成 trait 字典记录（与参考版 trusted: true 同口径；孪生无终止检查）
+                    trusted: true,
                 };
                 let (_, c) = self.infer_decl(bump, base, &decl)?;
                 Ok((DeclOut::TraitImpl, c))

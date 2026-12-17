@@ -895,6 +895,7 @@ impl Infer {
                         params: create_params.clone(),
                         ret_type: self_ty.clone(),
                         body,
+                        trusted: false,
                     },
                 )
                     .map_err(|e| Error(format!("{}.create: {}", name.data, e.0), e.1))?;
@@ -971,6 +972,7 @@ impl Infer {
                 params,
                 ret_type,
                 body,
+                trusted,
             } => {
                 // 本次 def 的检查阶段是否新建过 `_` 洞的 meta（没建就跳过收尾的
                 // 深度扫描：绝大多数 def 没有洞，不必为它们走整棵 t_tm）。
@@ -1002,6 +1004,29 @@ impl Infer {
                     },
                 );
                 let t_tm = self.check(&cxt, bod, vtyp.clone())?;
+                // L13a 终止性检查（健全的 size-change 判据；见 termination.rs）。
+                // 体检查通过后、求值缓存 / 副作用重放 / trait 求解之前执行。
+                // 仅显式 `//#[trusted]` 标注的 def 或合成 trait 字典记录 def 跳过。
+                if !trusted {
+                    let term_n_params = if params.is_empty() {
+                        super::termination::leading_lam_arity(&t_tm)
+                    } else {
+                        params.len()
+                    };
+                    if super::termination::check_def_termination(
+                        cxt.decl(),
+                        &name.data,
+                        term_n_params,
+                        &t_tm,
+                    )
+                    .is_err()
+                    {
+                        return Err(Error::at(
+                            format!("cannot prove termination of recursive call to '{}'", name.data),
+                            name.to_span().map(|_| ()),
+                        ));
+                    }
+                }
                 // L10：def 体检查完后统一求解本 def 期间挂起的 trait 期望 meta。
                 self.solve_multi_trait(cxt.decl(), &cxt, MetaVar(0), true).map_err(|_| {
                     let span = self.take_trait_error_span();
@@ -1555,6 +1580,7 @@ impl Infer {
                                 params: m_params,
                                 ret_type: m_ret,
                                 body: m_body,
+                                trusted: m_trusted,
                             } = d
                             else {
                                 continue;
@@ -1576,6 +1602,7 @@ impl Infer {
                                     params: def_params,
                                     ret_type: m_ret.clone(),
                                     body: m_body.clone(),
+                                    trusted: *m_trusted,
                                 },
                             )?;
                             cr = nc;
@@ -1698,6 +1725,7 @@ impl Infer {
                                 params: tm_params,
                                 ret_type: tm_ret,
                                 body,
+                                trusted: false,
                             }),
                             (None, None) => {
                                 return Err(Error::new(format!(
@@ -1734,6 +1762,7 @@ impl Infer {
                         params,
                         ret_type: _,
                         body,
+                        ..
                     } = decl
                     {
                         ret = Raw::App(
@@ -1767,6 +1796,12 @@ impl Infer {
                         params: params.clone(),
                         ret_type,
                         body: ret,
+                        // synthesized trait dictionary record: its body is a
+                        // record literal wrapping method lambdas (methods refer
+                        // back to this dictionary via neutral Decl values). The
+                        // dictionary construction itself is non-recursive; method
+                        // dispatch recursion is outside the def self-call model.
+                        trusted: true,
                     },
                 )?;
                 // ── `static def`（缺口特性 #14）──────────────────────────
@@ -1792,6 +1827,7 @@ impl Infer {
                             params: m_params,
                             ret_type: m_ret,
                             body: m_body,
+                            trusted: m_trusted,
                         } = st
                         else {
                             continue;
@@ -1806,6 +1842,7 @@ impl Infer {
                                 params: m_params.clone(),
                                 ret_type: m_ret.clone(),
                                 body: m_body.clone(),
+                                trusted: *m_trusted,
                             },
                         )?;
                         c = nc;

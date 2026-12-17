@@ -58,6 +58,7 @@ def cast_uint[width: Nat, len: Nat](t: UInt[(width + 1) + (log2Up len)]): UInt[(
 //      嵌套公式，cast_uint 用 uint_cast_prove 把它证明成目标位宽
 //      w + log2Up (len + 1)（div2Up/log2Up 的递归定义性归约在
 //      unifier 里闭合，证明本身只负责外层加法重排）。
+//#[trusted] halves vector length via adder_tree_step (div2Up len < len+1); type-level log2Up proof
 def adder_tree[width: Nat, len: Nat](x: Vec[UInt[width]] (len + 1)): UInt[width + log2Up (len + 1)] =
     match x {
         case cons(a, nil) => a
