@@ -1039,11 +1039,25 @@ impl Infer {
                         .or_else(|| Some(name.to_span().map(|_| ())));
                     return Err(Error(msg, span));
                 }
-                // 注册值归约到 WHNF：builtin 副作用（可变全局写 / 文件 IO）
-                // 在声明序上驱动——L06「应用时触发」的等价物（否则
-                // change_mutable 等只在别处 force 到它时才生效）。递归
-                // 自引用由 force 的占位守卫兜住，不会展开。
-                let vt = self.force(cxt.decl(), self.eval(cxt.decl(), &cxt.env, &t_tm));
+                // def-replay（L13 同语义）：0 参 def 的 body 若（传递）调用
+                // effectful builtin，声明期不求值（避免在无 module 上下文时提前
+                // 跑副作用 / get_global 缺键 panic），改为存 body 并在每次 lookup
+                // 重放；非 effectful 0 参 def 与有参 def 走原来的求值缓存。
+                let has_effect = self.tm_has_effect(cxt.decl(), &t_tm);
+                if has_effect {
+                    self.def_effectful.insert(SmolStr::new(&name.data));
+                }
+                let vt = if params.is_empty() && has_effect {
+                    self.def_replay_body
+                        .insert(SmolStr::new(&name.data), Rc::new(t_tm.clone()));
+                    Val::Decl(SmolStr::new(&name.data), List::new())
+                } else {
+                    // 注册值归约到 WHNF：builtin 副作用（可变全局写 / 文件 IO）
+                    // 在声明序上驱动——L06「应用时触发」的等价物（否则
+                    // change_mutable 等只在别处 force 到它时才生效）。递归
+                    // 自引用由 force 的占位守卫兜住，不会展开。
+                    self.force(cxt.decl(), self.eval(cxt.decl(), &cxt.env, &t_tm))
+                };
                 // 观察面（def 登记处）：span 旁表 + 登记期渲染串 + def-site hover；
                 // 无显式返回类型注解时补一条 inlay（锚点 = 最后参数结束 +1）。
                 // 形状登记（方案 3）：把 def 返回类型里的 match 形状记下来，供显示层

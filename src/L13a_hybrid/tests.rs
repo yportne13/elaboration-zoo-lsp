@@ -1758,13 +1758,16 @@ a
 fn test_decl_table_and_globals() {
     let out = check(
         r#"
+// def-replay：effectful 0 参 def 声明期不求值；引用时才重放 body。
+// 所以下面用 run 的 let 链显式「调用」store/upd，再读 g1。
 def store : Type 0 = create_global "k" "v"
 def upd : Type 0 = change_mutable "k" (s => string_concat s "!")
 def g1 : String = get_global "k"
-println g1
 def g2 : String = get_global_default "k" "fb"
-println g2
 def g3 : String = get_global_default "nope" "fb"
+def run : String = let _ = store; let _ = upd; g1
+println run
+println g2
 println g3
 "#,
     );
@@ -1830,14 +1833,18 @@ fn test_file_io_builtins() {
 def p : Type 0 = file_write_all_text "l12_test_io.txt" "hello"
 def a : Type 0 = file_append_all_text "l12_test_io.txt" "!"
 def r : String = file_read_all_text "l12_test_io.txt"
-println r
-println (file_exists "l12_test_io.txt")
 def d : Type 0 = file_delete "l12_test_io.txt"
+def run : String = let _ = p; let _ = a; r
+println run
+println (file_exists "l12_test_io.txt")
+def gone : String = let _ = d; "gone"
+println gone
 println (file_exists "l12_test_io.txt")
 "#,
     );
     assert_eq!(out, "hello!
 true
+gone
 false
 ");
 }
@@ -4380,4 +4387,27 @@ def bad(n: Nat): Nat =
     assert!(e.1.is_some(), "首条错误应有 span");
     assert!(extras[0].1.is_some(), "额外错误应有 span");
     assert_ne!(key(e.1), key(extras[0].1), "两条错误应分别指向各自的分支体");
+}
+
+
+/// def-replay：0 参 def 的 body 若（传递）调用 effectful builtin，声明期不求值；
+/// 每次引用（Tm::Decl lookup）在调用点重放 body。
+/// 关键判据：read 在 create_global 之前声明——旧缓存语义会把声明期缺键的
+/// get_global 永久缓存；重放后 run 读到当前值。bump 是带参 helper：run 通过
+/// 它（间接 effect）也被标记 effectful（传递扫描）。
+#[test]
+fn test_def_replay_zero_arg_effectful_def() {
+    let out = check(
+        r#"
+def read : String = get_global "k"
+def init : Type 0 = create_global "k" "a"
+def bump(x: String): Type 0 = change_mutable "k" (s => string_concat s x)
+def run : String = let _ = init; let _ = bump "!"; read
+println run
+"#,
+    );
+    // read 在 init 之前声明：旧缓存语义会把声明期缺键的 get_global 永久缓存，
+    // 永远打不出 "a!"；replay 后 run 在引用时重放（bump 是带参 helper，
+    // 经传递扫描把 run 也标成 effectful）。
+    assert_eq!(out, "a!\n");
 }

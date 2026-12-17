@@ -365,12 +365,14 @@ fn check_issues_channel_records_decl_index_and_line() {
     with_stack(|| {
         let src = concat!(
             "def r1 : Type 0 = report_check_issue \"HDL001\" \"m\" \"sig\" \"bad\"\n",
+            // def-replay：r1 是 effectful 0 参 def，声明不求值；println r1 触发重放。
+            "println r1\n",
             "println (get_global \"CheckIssues\")\n",
         );
         let (out, s) = run_with_surface(src, 0).expect("surface");
         assert!(
-            s.check_issues.iter().any(|(d, l)| *d == 0 && l == "HDL001|m|sig|bad"),
-            "自检行应进观察通道: {:?}",
+            s.check_issues.iter().any(|(d, l)| *d == 1 && l == "HDL001|m|sig|bad"),
+            "自检行应进观察通道（触发重放的 decl 下标）: {:?}",
             s.check_issues
         );
         assert!(out.contains("HDL001|m|sig|bad"), "Ok 输出保留 CheckIssues: {out:?}");

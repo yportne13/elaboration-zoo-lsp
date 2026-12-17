@@ -13,7 +13,7 @@
 | 1 | package / import 命名空间（含五级名字解析、跨文件依赖） | 完全无：parser 无 Package/Import，`package a` → parse error | 多文件项目完全不能用 l13a；命名空间补全 / import 补全都失效 | **XL** |
 | 2 | Level A 递归终止性检查 | 无；`def loop(x: Nat): Nat = loop x` 被接受 | 明显非终止程序通过类型检查；求值可能挂死 | M |
 | 3 | eval 时间预算 / 超时 / DanglingLevel 诊断 | 无（没有 deadline、没有 checkpoint、没有 `--max-infer-ms` 生效） | LSP 遇到循环求值整个 worker 卡死 | M |
-| 4 | 0 参 def 的 def-replay（副作用体重放） | 无（声明期求值一次并缓存）；prelude 靠加 Unit 参数绕过 | 无参全局副作用 def 的语义不同 | M–L |
+| 4 | ~~0 参 def 的 def-replay（副作用体重放）~~ **已补 2026-12-18** | 已实现：声明期 effect 扫描 + 0 参 effectful def 每次 lookup 重放 body；纯 prim 白名单 | 无参全局副作用 def 语义对齐 L13 | 已完成 |
 | 5 | canonical iddfs 搜索 + 错误里的 search 闭包 + quickfix | 无（Error 只有 String+Span，code_action 空） | 没有「Canonical Quick Fix / 寻找解」；洞报告不附候选 | L |
 | 6 | ~~match 分支体**多错一次性收集**（accumulated_errors）~~ **已补 2026-12-17** | 已实现：臂级错误收集 → 首条 Err，其余 `accumulated_errors` → LSP 独立诊断 | 一个 match 多个分支同时标红 | 已完成 |
 | 7 | defer_println / 两阶段诊断（先 tyck 后 nf） | 无：println 当场 nf | 只影响诊断到达时序（慢 nf 挡 tyck 错误） | S–M |
@@ -97,7 +97,7 @@ L13 的 Nat defaulting 未搬）。
   + lib.rs on_change 路径的 scope 设置 + 超时/ dangling 分支的 catch 处理。
   `NatChainOverflow` 对 L13a 的 succ-chain 表示可能也有意义（quote 链）。
 
-## 4. def-replay（0 参、含全局副作用的 def 在引用时体重放）
+## 4. def-replay（0 参、含全局副作用的 def 在引用时体重放）【2026-12-18 已补】
 
 - L13：`def_needs_replay` / `scan_def_replay` / `REPLAY_GLOBAL_OPS`
   （src/L13_namespace/mod.rs:3944-4000 一带）、`def_replay_memo` 字段。
@@ -113,6 +113,16 @@ L13 的 Nat defaulting 未搬）。
 - 影响：语言/运行时语义差异；有副作用、无参数的工具 def 行为不同。
   迁移要动 eval 的 `Tm::Decl` 臂 + 预扫描 + 缓存；成本中到高（有递归/
   环敏感扫描，需做 memo 防炸）。还要再改回 prelude 的 dummy Unit 参数。
+- **已补（2026-12-18）**：`Infer.def_effectful: FxHashSet` + `def_replay_body:
+  FxHashMap<SmolStr, Rc<Tm>>`；`tm_has_effect` 用「prim 且不在纯白名单 ⇒
+  effectful」的保守分类（覆盖 get_global_default、report_check_issue、check_comb_cycles、
+  file_* 等；纯名单 string_concat/str_eq/str_indent2/nat_to_dec/width_range/
+  nat_is_ground）；声明期 0 参 effectful def 不 eval（存 placeholder），eval 的
+  Tm::Decl 每次重放 body。**不用 L13 的 per-name memo/递归扫描**：声明时一次
+  扫完集合，传递查表 O(1)，无 memo 失效/截断假阴性。回归
+  `test_def_replay_zero_arg_effectful_def`；3 条依赖旧「声明期副作用」的测试
+  改写（tests.rs 2 条 + lsp_tests 1 条）；lib 1520 passed、32 例 probe 32/32。
+  详见 `docs/l13a-def-replay-2026-12-18.md`。
 
 ## 5. canonical 搜索（iddfs）/ search 闭包 / quickfix
 

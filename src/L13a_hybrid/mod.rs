@@ -1028,6 +1028,12 @@ pub struct Infer {
     /// `Compiler::compile` 在返回 Err(first) 前把其余错误推进来，由 LSP 文件轮
     /// 逐 decl drain 成独立诊断。
     pub(crate) accumulated_errors: Vec<Error>,
+    /// effect 分类（def-replay）：名字是否（传递）调用了非纯 builtin。
+    /// 声明时算一次（见 `tm_has_effect`），后续扫描 O(1) 命中，不在 eval 热路径重扫。
+    pub(crate) def_effectful: rustc_hash::FxHashSet<SmolStr>,
+    /// 无参且 effectful 的 def → 其 elaborated body。每次 `Tm::Decl` lookup
+    /// 重放 body（`def-replay`，语义见 docs/hdl-def-body-hardware-statements.md）。
+    pub(crate) def_replay_body: FxHashMap<SmolStr, Rc<Tm>>,
     /// 按偏移采集：Some(off) 时只渲染命中该偏移的悬停条目。
     pub(crate) hover_query: Option<usize>,
     /// inlay 可见区：Some((lo,hi)) 时只渲染锚点落在区间内的 inlay。
@@ -1314,6 +1320,8 @@ impl Infer {
             issue_drained: 0,
             failed_decls: Vec::new(),
             accumulated_errors: Vec::new(),
+            def_effectful: Default::default(),
+            def_replay_body: FxHashMap::default(),
             hover_query: None,
             inlay_query: None,
             decl_spans: FxHashMap::default(),
@@ -1364,6 +1372,8 @@ impl Clone for Infer {
             issue_drained: self.issue_drained,
             failed_decls: Vec::new(),
             accumulated_errors: Vec::new(),
+            def_effectful: self.def_effectful.clone(),
+            def_replay_body: self.def_replay_body.clone(),
             hover_query: self.hover_query,
             inlay_query: self.inlay_query,
             decl_spans: self.decl_spans.clone(),
@@ -1967,6 +1977,80 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             }
         }
     }
+    /// 纯 builtin 白名单：不读/写全局可变状态、不碰文件系统、不动态求值其他 def。
+    /// `tm_has_effect` 用「prim 且不在纯名单 ⇒ effectful」的保守分类：
+    /// 以后新增 effect prim 不需要记得登记（自然按 effectful 处理），新增纯 prim
+    /// 则必须加到这里（漏了只是保守地多 replay，不会漏 effect）。
+    pub(crate) fn prim_is_pure(name: &str) -> bool {
+        matches!(
+            name,
+            "string_concat" | "str_eq" | "str_indent2" | "nat_to_dec" | "width_range"
+                | "nat_is_ground"
+        )
+    }
+
+    /// 扫一颗已 elaborated 的项：是否（传递）会调用 effectful builtin。
+    /// `def_effectful` 是声明时逐 def 填的集合（见 Def 臂）：遇到已分类的 def 名
+    /// O(1) 命中，不在每次 `Tm::Decl` lookup 重扫。当前正在声明的 def 还不在集合里
+    /// （自引用按 false 处；其它分支里的直接 effect 仍能找到）。
+    pub(crate) fn tm_has_effect(&self, decl: &Decls, t: &Tm) -> bool {
+        let mut stack: Vec<&Tm> = vec![t];
+        while let Some(x) = stack.pop() {
+            match x {
+                Tm::Var(_)
+                | Tm::U(_)
+                | Tm::Meta(_)
+                | Tm::LiteralType
+                | Tm::LiteralIntro(_)
+                | Tm::Prim(_) => {}
+                Tm::Decl(n) => {
+                    if self.def_effectful.contains(n.as_str()) {
+                        return true;
+                    }
+                    if let Some(e) = decl.get(n.as_str()) {
+                        if e.prim.is_some() && !Self::prim_is_pure(n.as_str()) {
+                            return true;
+                        }
+                    }
+                }
+                Tm::Obj(h, _) | Tm::AppPruning(h, _) => stack.push(h),
+                Tm::Lam(_, _, b) => stack.push(b),
+                Tm::App(f, a, _) => {
+                    stack.push(f);
+                    stack.push(a);
+                }
+                Tm::Pi(_, _, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Tm::Let(_, a, b, c) => {
+                    stack.push(a);
+                    stack.push(b);
+                    stack.push(c);
+                }
+                Tm::Sum(_, ps, _) => {
+                    for (_, v, ty, _) in ps.iter() {
+                        stack.push(v);
+                        stack.push(ty);
+                    }
+                }
+                Tm::SumCase { typ, datas, .. } => {
+                    stack.push(typ);
+                    for (_, v, _) in datas.iter() {
+                        stack.push(v);
+                    }
+                }
+                Tm::Match(s, arms) => {
+                    stack.push(s);
+                    for (_, b) in arms.iter() {
+                        stack.push(b);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn prim_reduce(&self, decl: &Decls, name: &str, args: &[Val]) -> Option<Val> {
         let lit = |v: &Val| match v {
             Val::LiteralIntro(s) => Some(s.data.clone()),
@@ -2357,11 +2441,19 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 Some(v) => v.clone(),
                 None => panic!("unbound de Bruijn index {x:?} (env len {})", env.iter().count()),
             },
-            Tm::Decl(name) => match decl.get(name) {
-                Some(e) if e.prim.is_some() => Val::Decl(name.clone(), List::new()),
-                Some(e) => e.val.clone(),
-                None => panic!("unbound global {name}"),
-            },
+            Tm::Decl(name) => {
+                // 0 参 effectful def 的 def-replay：每次 lookup 在调用点重新求值
+                // body（空 env），而不是返回声明期缓存。body 存在 Infer 的旁表里，
+                // 所以即使 `decl` 是 simpl 表（quote/unify 路径）也能重放。
+                if let Some(body) = self.def_replay_body.get(name) {
+                    return self.eval(decl, &List::new(), body);
+                }
+                match decl.get(name) {
+                    Some(e) if e.prim.is_some() => Val::Decl(name.clone(), List::new()),
+                    Some(e) => e.val.clone(),
+                    None => panic!("unbound global {name}"),
+                }
+            }
             Tm::Obj(tm, name) => {
                 let v = self.eval(decl, env, tm);
                 match project(&v, name) {

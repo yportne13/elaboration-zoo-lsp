@@ -63,6 +63,11 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   分支体检查），首条照常 `Err` 返回，其余进 `Infer::accumulated_errors`（L13
   `Compiler::errors` 同口径）；`elaborate_l13a` 逐 decl drain 成独立诊断。
   有臂级错误时不再补嵌套覆盖诊断（L13 同排序）。
+- **0 参 def 的 def-replay（2026-12-18）**：`tm_has_effect` 在声明期用纯 prim 白名单
+  （`prim_is_pure`）判定 body 是否传递 effectful；0 参 effectful def 声明时不求值
+  （`val` 存 `Val::Decl` 占位），body 存 `Infer.def_replay_body`，每次 `Tm::Decl`
+  lookup 重放（env 置空）；`def_effectful` 集合供传递查表。无 per-name memo。
+  详见 `docs/l13a-def-replay-2026-12-18.md`。
 
 ## 3. 表面与 prelude
 
@@ -88,8 +93,8 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1519 passed / 0 failed / 19 ignored（2026-12-17 集成后）
-cargo test --lib                            # 默认特性同一套：1519 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib            # 1520 passed / 0 failed / 19 ignored（2026-12-18 集成后）
+cargo test --lib                            # 默认特性同一套：1520 passed / 0 failed / 19 ignored
 cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
@@ -136,4 +141,6 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-correctness-2026-12-17.md` / `docs/l13a-perf-round3-2026-12-17.md` /
   `docs/l13a-simplicity-2026-12-17.md` — 本轮质量轮（正确性 / 性能 / 简洁性）；
 - `docs/l13a-hole-inlay-2026-12-17.md` — 未求解 hole 检查 + calc/重复 inlay 修复；
+- `docs/l13a-match-multi-error-2026-12-17.md` — match 分支体多错误汇总；
+- `docs/l13a-def-replay-2026-12-18.md` — 0 参 def 的 def-replay 设计与实现；
 - `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。
