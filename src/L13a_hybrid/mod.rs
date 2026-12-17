@@ -796,14 +796,11 @@ impl Val {
 }
 
 fn lvl2ix(l: Lvl, x: Lvl) -> Ix {
-    if x.0 >= l.0 {
-        // 语义上不可达：值里出现了超出 quote 层级的 rigid。debug 构建下断言
-        // 捕捉，release 保守降级到 0（只出现在显示路径上时会可见）。
-        debug_assert!(false, "lvl2ix: {x:?} out of range at {l:?}");
-        Ix(0)
-    } else {
-        Ix(l.0 - x.0 - 1)
-    }
+    // 语义上不可达：值里出现了超出 quote 层级的 rigid。这是内部不变量破坏，
+    // 不是可以静默降级的边界——debug 与 release 都必须 panic（此前
+    // debug_assert + release 返回 Ix(0) 会把错位变量静默显示成 0 号变量）。
+    assert!(x.0 < l.0, "lvl2ix: {x:?} out of range at {l:?}");
+    Ix(l.0 - x.0 - 1)
 }
 
 #[derive(Debug)]

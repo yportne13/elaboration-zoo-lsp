@@ -4332,3 +4332,14 @@ def u(a: Nat): Option[Nat] = a.into
         "must reject the mismatched instance with an honest error, got: {msg}"
     );
 }
+
+/// `lvl2ix` 越界是内部不变量破坏，必须 panic（旧实现 debug_assert + release
+/// 返回 Ix(0) 会静默把错位变量当 0 号变量）。边界内仍返回正常索引。
+#[test]
+fn test_lvl2ix_out_of_range_panics() {
+    assert_eq!(super::lvl2ix(Lvl(1), Lvl(0)).0, 0);
+    let r = std::panic::catch_unwind(|| super::lvl2ix(Lvl(1), Lvl(1)));
+    assert!(r.is_err(), "lvl2ix 越界必须 panic（不再静默 Ix(0)）");
+    let r = std::panic::catch_unwind(|| super::lvl2ix(Lvl(0), Lvl(0)));
+    assert!(r.is_err(), "lvl2ix 0 层越界也必须 panic");
+}

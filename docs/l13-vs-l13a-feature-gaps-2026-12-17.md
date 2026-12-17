@@ -87,8 +87,10 @@ L13 的 Nat defaulting 未搬）。
   `if self.engine == Engine::L13a { elaborate_l13a(...); return; }`
   （src/lib.rs:3294-3301）处**早退**，后面的 `scope_default` 根本不会设；
   `elaborate_l13a` 的 catch_unwind 也不认 `is_timeout`。
-  `lvl2ix`（src/L13a_hybrid/mod.rs:798）是 `debug_assert!(false, ...)` +
+  `lvl2ix`（src/L13a_hybrid/mod.rs:798）曾是 `debug_assert!(false, ...)` +
   release 返回 `Ix(0)`（静默降级），不是 L13 的 `DanglingLevel` 诊断。
+  **2026-12-17 随访：已改为无条件 `assert!` panic**（debug/release 都 panic，
+  不再静默 Ix(0)）；lib 测试与 32 例 example probe 全绿。
 - 影响：LSP 内一个循环求值（`println (loop zero)` 之类）就会把 worker 卡死；
   CLI 同理。这是 L13 最实际的「安全网」，与 #2 互补（#2 只拦一类）。
 - 成本：中。要加 eval 主循环 checkpoint（L13a 的 eval 也需要类似 tick 位置）
