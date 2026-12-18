@@ -90,8 +90,14 @@ impl Infer {
         // Snapshot the candidate namespace before mutating `self`: local
         // names → (its type, its value from the env); then all decl entries.
         let mut candidates: Vec<(SmolStr, Val, Val)> = Vec::new();
+        // `_` 是 pattern 通配 / 匿名字段在 cxt.names() 里的内部 binder 名（parser
+        // 把单独的 `_` 当 Hole，源码里不能拿它当变量引用）。不滤掉它，候选枚举
+        // 会把 `Raw::Var(empty_span("_"))` 当作一个合法候选，搜索结果显示 "_"。
+        let unusable = |t: &str| {
+            t.is_empty() || t == "_" || t == "outParam" || t == avoid_recurse
+        };
         for t in cxt.names().iter() {
-            if t.as_str() == "outParam" || t.as_str() == avoid_recurse {
+            if unusable(t) {
                 continue;
             }
             if let Some(e) = cxt.lookup_src(t) {
@@ -106,7 +112,7 @@ impl Infer {
             }
         }
         for (t, e) in cxt.decl.iter() {
-            if t.as_str() == "outParam" || t.as_str() == avoid_recurse {
+            if unusable(t) {
                 continue;
             }
             candidates.push((t.clone(), e.ty.clone(), e.val.clone()));

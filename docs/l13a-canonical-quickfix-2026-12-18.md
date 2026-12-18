@@ -61,7 +61,7 @@
   test11 的最小移植（目标 `(c: Nat) -> (d: Nat) -> Eq c c`）→ `Some("c => d => refl c")`。
 - `l13a_engine_tests::l13a_engine_unsolved_hole_quickfix_wiring`：`Engine::L13a` 的
   `elaborate_l13a` 端到端：ERROR 诊断带 `data` id，`quickfix_map` 的同一 id 闭包返回 `zero`。
-- 全量 lib：**1539 passed / 0 failed / 19 ignored**（+3 条新测试；改前 1536）。
+- 全量 lib：**1540 passed / 0 failed / 19 ignored**（+4 条新测试；改前 1536）。
 
 ## 4. 性能 A/B（改前 vs 改后，同一工作树）
 
@@ -112,6 +112,17 @@ binary，与 final 无收集 binary 交错 A/B：
 
 注：只测了 wall time，没有测内存；新增的 quickfix 元数据只在 LSP 的 `quickfix_collect=true`
 路径、且源码有 `_` 洞时才产生。
+
+### 4.2 后续修复：通配 pattern binder 的 `_` 候选（2026-12-18）
+
+L13a 的 `Pattern::Any` 把通配模式 binder 直接绑成源码名 `_`（L13 用 `make_implicit_name`
+生成的唯一名）。canonical 候选枚举 `cxt.names()` 时把它当普通变量候选，构造的
+`Raw::Var("_")` 又能通过 `lookup_src` 和 check → 搜索结果显示 `_`。
+
+- 修复：`canonical.rs` 的候选枚举跳过 `_` 与空名（parser 把单独 `_` 当 Hole，源码里
+  不能把它当变量引用）。`outParam` 与 `avoid_recurse` 的过滤不变。
+- 回归：`test_canonical_quickfix_does_not_return_wildcard_binder`（`match x { case _ => _ }`）：
+  修前实测 `Some("_")`，修后 `Some("x")`。
 
 ## 5. 边界与遗留
 

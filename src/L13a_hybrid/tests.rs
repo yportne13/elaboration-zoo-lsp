@@ -1301,6 +1301,29 @@ def z1(a: Nat, b: Nat): (c: Nat) -> (d: Nat) -> Eq c c = _
         "canonical search should find a candidate for the Pi target: {candidate:?}");
 }
 
+/// 回归：模式通配 `case _ => _` 的 binder 在 L13a cxt.names() 里也叫 `_`。
+/// canonical 候选枚举不能把这个内部名字当成候选（会返回字符串 `_`）。
+#[test]
+fn test_canonical_quickfix_does_not_return_wildcard_binder() {
+    let (msg, candidate) = run_with_quickfix(
+        r#"
+enum Bool {
+    true
+    false
+}
+
+def f(x: Bool): Bool =
+    match x {
+        case _ => _
+    }
+"#,
+    );
+    assert!(msg.contains("find unsolved meta"), "{msg}");
+    eprintln!("canonical quickfix wildcard candidate: {candidate:?}");
+    assert_ne!(candidate.as_deref(), Some("_"), "wildcard binder is not a usable candidate");
+    assert!(candidate.is_some(), "a real candidate should still be found");
+}
+
 /// 嵌套模式 + 深层绑定器的 de Bruijn 对齐
 #[test]
 fn test_nested_patterns() {

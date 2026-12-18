@@ -111,9 +111,9 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1539 passed / 0 failed / 19 ignored（2026-12-18 quickfix 移植后）
-cargo test --lib                            # 默认特性同一套：1539 passed / 0 failed / 19 ignored
-cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 139 条）
+cargo test --features l13a --lib            # 1540 passed / 0 failed / 19 ignored（2026-12-18 quickfix 移植后）
+cargo test --lib                            # 默认特性同一套：1540 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 140 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo test --features l13a --lib L13a_hybrid::termination_tests  # 终止性检查（15 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
