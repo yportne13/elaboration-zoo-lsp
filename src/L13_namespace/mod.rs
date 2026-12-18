@@ -79,8 +79,9 @@ pub fn probe_count() -> u64 {
 
 /// 孪生引擎的缓存/arena 规模读数（供 `typort stats` 报告）。
 ///
-/// LSP 默认跑孪生引擎（`Engine::lsp_default`），而 `--stats` 里的
-/// `Infer::memory_stats_with_cxt` 只覆盖参考版口径——孪生的
+/// LSP 默认引擎 2026-12-18 起是 L13a（`Engine::lsp_default`）；孪生仍可由
+/// `Engine::Twin` 显式选择。`--stats` 里的 `Infer::memory_stats_with_cxt` 只覆盖
+/// 参考版口径——孪生的
 /// FORCE_MEMO/conv/quote/spine 容量与 arena 分配量由这里单独出口。
 pub use bump_spine_iter::twin_mem_stats;
 

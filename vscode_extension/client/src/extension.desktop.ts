@@ -19,8 +19,8 @@ let cliCommand = 'typort';
 let cliArgs: string[] = ['lsp'];
 let cliClientOptions: LanguageClientOptions | undefined;
 // Extra environment for the CLI server process: the elaboration engine, passed
-// as `TYPORT_LSP_ENGINE`. The server defaults to the twin, but we always set
-// it explicitly so the `reference` escape hatch is honored.
+// as `TYPORT_LSP_ENGINE`. The server defaults to L13a, but we always set it
+// explicitly so the `reference` / `twin` escape hatches are honored.
 let cliEnv: Record<string, string> | undefined;
 
 // Number of consecutive unexpected server exits. Reset to 0 whenever the

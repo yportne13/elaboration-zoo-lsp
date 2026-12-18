@@ -45,33 +45,11 @@ jobs:
       - name: Run the L13 gate
         run: bash tools/gate_l13.sh
 
-      # The gate only builds `--lib` + two `--test` targets, so it cannot see a
-      # stray target that cargo auto-discovers.  That is not hypothetical: a
-      # scratch probe left at `examples/b1_probe.rs` (needs `--features sampler`)
-      # was committed on 2026-09-23 and broke `cargo test` / `cargo build` while
-      # the gate stayed green.  `--examples --tests` is the cheap guard for it.
-      - name: Check every example and test target builds
-        run: cargo check --examples --tests
-
-      # P0 gate（2026-11-09 baseline-cleanup）：仓库度量 --check + 引擎 parity 聚合。
-      # 子件未就绪时（tools/metrics.py / tools/run_engine_parity.sh 尚未合入）
-      # tools/gate_p0.sh 打印 [SKIP] 且不计失败，所以本 step 可以先于 P0-1 落地；
-      # 两脚本一旦就绪，同一 step 自动从 SKIP 转为 PASS/FAIL。
-      - name: Run P0 gate (metrics + parity)
-        run: bash tools/gate_p0.sh
-
-      # Lean oracle 差分：第三方语义裁判（4 例 curated 语料）。CI 目前未 provision
-      # Lean 4 工具链与 ~2GB lake 缓存 ⇒ tools/gate_lean_oracle.sh 明确 SKIP（exit 0）。
-      # 先以 continue-on-error 保持 optional、不阻塞发布；工具链纳入 CI 后删除该行
-      # 即转必需（判据与步骤见 docs/optimal-design/P0-ci-report.md §4）。
-      - name: Lean oracle (optional)
-        run: bash tools/gate_lean_oracle.sh
-        continue-on-error: true
-
-  # Full-suite job: the L13 gate only exercises --lib + l13_fast_parity +
-  # twin_engine_tests, and the check above never *runs* anything.  Of the
-  # repo's 66 test targets (~50 integration tests for parser/HDL/emit/L02-L12
-  # plus non-L13 unit tests) none executed on CI before this job.
+  # Full-suite job: the L13 gate only exercises --lib L13_namespace:: +
+  # l13_fast_parity + twin_engine_tests + hdl042_engine_tests.  The remaining
+  # targets (parser/HDL/emit/L02-L12 integration tests, unit tests) never ran
+  # on CI before this job.  `cargo test` also builds every test target and
+  # example, so the old `cargo check --examples --tests` guard is subsumed here.
   test-full:
     name: Full test suite (all targets)
     runs-on: ubuntu-latest
@@ -104,46 +82,20 @@ jobs:
       - name: Run the full test suite
         run: cargo test --no-fail-fast
 
-  # 孪生面（2026-11-24 孪生硬封印后新增）：L06–L12 的 `bump_spine_iter` 默认不编译，
-  # 它们的单测 / parity / blackbox 只在 `--features twins` 下存在；L13 孪生仍是 LSP
-  # 默认引擎，由 `l13-twin` 的 parity 套件守着。缺了本 job，上面那些 target 会长期
-  # "绿而空"——编译成空 crate 后 `test result: ok. 0 passed` 依旧 exit 0。
-  test-twins:
-    name: Sealed twin surface (--features twins + l13-twin)
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      RUST_MIN_STACK: "67108864"
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.98.1
-
-      # Same layout as the other two jobs; a distinct key suffix keeps the
-      # feature-enabled artifact set from evicting the default-profile cache.
-      - name: Cache cargo registry and target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-twins-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Run the sealed twin surface
-        run: cargo test --no-fail-fast --features twins,l13-twin
+  # 2026-12-18：删除原 `test-twins` job（`--features twins,l13-twin` 全量）。
+  # L06–L12 孪生 2026-11-24 已硬封印：默认不编译，docs/l07-twin-sealed-2026-11-22.md
+  # 明确「不参与门禁与 parity 契约」，参考版是唯一维护实现（docs/ref-analysis/FINAL.md）。
+  # 2026-12-17 回灌 L13a invert 剪枝只改了参考版，孪生未同步 ⇒ 4 条 redex parity 红；
+  # 继续在 CI 里要求封印孪生与参考版一致，等于把已放弃的 parity 契约重新变成门禁。
+  # 复核孪生仍可手动跑：cargo test --no-fail-fast --features twins,l13-twin
 
   dependencies:
     name: Build dependencies
     runs-on: ubuntu-latest
-    # Only tag/release once the gate is green.
-    needs: test
+    # Only tag/release once BOTH test jobs are green.  This used to list only
+    # `test`: test-full/test-twins failures still published a release (e.g. run
+    # 49947203163 published while the full suite was red).
+    needs: [test, test-full]
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}

@@ -92,8 +92,8 @@ async function startLanguageServer(
 			mountPoints: [
 				{ kind: 'workspaceFolder' },
 			],
-			// Pass the engine explicitly: the server's own default is the twin,
-			// and this is the only channel that can select `reference`.
+			// Pass the engine explicitly: the server defaults to L13a too, and
+			// this is the only channel that can select `reference` / `twin`.
 			env: { TYPORT_LSP_ENGINE: engine },
 		};
 		const filename = Uri.joinPath(context.extensionUri, 'client', 'server.wasm');

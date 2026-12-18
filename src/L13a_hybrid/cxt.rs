@@ -385,6 +385,25 @@ impl Cxt {
         self.names.borrow().map.get(n).cloned()
     }
 
+    /// 冻结当前可见的源码名表，返回一个**不与活动上下文共享 trail** 的
+    /// 独立快照。仅 canonical quickfix 用：搜索闭包会在错误返回之后才被
+    /// 调用，届时原 Cxt 的 `name_mark` 早已被后续 unwinding 复用/截断，
+    /// 直接克隆原 Cxt 会读到错的名字表。env/pruning/decl 本来就是不可变
+    /// 值/Rc 快照，只有 names 的可变 trail 需要单独复制。
+    pub(crate) fn detached_snapshot(&self) -> Cxt {
+        self.unwind_names();
+        let map = self.names.borrow().map.clone();
+        Cxt {
+            env: self.env.clone(),
+            lvl: self.lvl,
+            locals: self.locals.clone(),
+            pruning: self.pruning.clone(),
+            names: Rc::new(RefCell::new(NameState { map, trail: Vec::new() })),
+            name_mark: 0,
+            decl: Rc::clone(&self.decl),
+        }
+    }
+
     /// 源码名是否已在本作用域绑定（`Enum.case` 限定构造子快捷路径的
     /// 局部遮蔽判定用）。
     pub fn has_src(&self, n: &str) -> bool {

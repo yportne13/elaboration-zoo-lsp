@@ -1227,6 +1227,80 @@ println "final"
     assert!(msg.contains("find unsolved meta"), "{msg}");
 }
 
+/// 直接驱动 `Infer`（与 `run` 同循环）并打开 quickfix 收集，返回：
+/// 错误文案 + 旁挂 search 闭包的候选。Error 保持两字段（Send/40B），闭包在
+/// `Infer::quickfix_records` 里按 message 取回（与 `elaborate_l13a` 同路）。
+fn run_with_quickfix(src: &str) -> (String, Option<String>) {
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let mut infer = Infer::new();
+            infer.source_path_id = Some(0);
+            infer.quickfix_collect = true;
+            let ast = parser::parser_with_span(&preprocess(&src), 0)
+                .expect("test source must parse");
+            let mut cxt = Cxt::new(&infer);
+            for d in ast {
+                match infer.infer_owned(cxt, d) {
+                    Ok((_, _, nc)) => cxt = nc,
+                    Err(e) => {
+                        let fix = infer.take_quickfix_for(&e.0);
+                        return (e.0.clone(), fix.and_then(|f| f()));
+                    }
+                }
+            }
+            panic!("expected unsolved-hole error");
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// canonical quickfix（自 L13 移植）：未解源码洞的 Error 路径挂一个惰性 search
+/// 闭包；调用它应能给出候选（简单 `def bad : Nat = _` → `zero`）。
+#[test]
+fn test_canonical_quickfix_for_unsolved_hole() {
+    let (msg, candidate) = run_with_quickfix(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+def bad : Nat = _
+"#,
+    );
+    assert!(msg.contains("find unsolved meta"), "{msg}");
+    eprintln!("canonical quickfix candidate: {candidate:?}");
+    assert!(!candidate.as_deref().unwrap_or("").is_empty(),
+        "canonical search should find a candidate for `def bad : Nat = _`: {candidate:?}");
+}
+
+/// canonical 搜索的 Π 目标分支（L13 canonical test11 的最小移植）：
+/// `_` 的目标是 `(c: Nat) -> (d: Nat) -> Eq c c`，应挂闭包并找到候选。
+#[test]
+fn test_canonical_quickfix_search_instantiates_pi_target() {
+    let (msg, candidate) = run_with_quickfix(
+        r#"
+enum Nat {
+    zero
+    succ(x: Nat)
+}
+
+enum Eq[A](x: A, y: A) {
+    refl(a: A) -> Eq a a
+}
+
+def z1(a: Nat, b: Nat): (c: Nat) -> (d: Nat) -> Eq c c = _
+"#,
+    );
+    assert!(msg.contains("find unsolved meta"), "{msg}");
+    eprintln!("canonical quickfix Pi candidate: {candidate:?}");
+    assert!(!candidate.as_deref().unwrap_or("").is_empty(),
+        "canonical search should find a candidate for the Pi target: {candidate:?}");
+}
+
 /// 嵌套模式 + 深层绑定器的 de Bruijn 对齐
 #[test]
 fn test_nested_patterns() {

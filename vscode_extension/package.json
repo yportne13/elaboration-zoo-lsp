@@ -108,11 +108,11 @@
 							"l13a"
 						],
 						"enumDescriptions": [
-							"Reference elaborator (default on the web/wasm backend; lower memory). Available as a debug escape hatch on all hosts.",
-							"L13 twin elaborator (default on the desktop CLI backend): ~3.8x faster per edit and faster startup, at ~2x memory. Files with project imports or twin-unsupported constructs fall back automatically.",
-							"L13a elaborator (L12 lineage + L13 surface/prelude): independent single-stack compiler used as the LSP engine. Files with package/import constructs are not supported by L13a yet."
+							"Reference elaborator: lower-memory baseline, now an explicit escape hatch (use it for package/import projects L13a does not support yet).",
+							"L13 twin elaborator: ~3.8x faster per edit and faster startup, at ~2x memory; now an explicit option. Files with project imports or twin-unsupported constructs fall back automatically.",
+							"L13a elaborator (L12 lineage + L13 surface/prelude): the default LSP engine since 2026-12-18. Files with package/import constructs are not supported by L13a yet; use reference or twin for cross-file projects."
 						],
-						"markdownDescription": "Elaboration engine (sets `TYPORT_LSP_ENGINE`). The default depends on the host: `twin` on the desktop CLI backend, `reference` on the web/wasm backend (the twin's resident state can exceed the wasm 2 GiB linear-memory ceiling and silently kill the server). An explicit setting here overrides the host default in both directions; `l13a` switches the whole LSP server to the L13a compiler."
+						"markdownDescription": "Elaboration engine (sets `TYPORT_LSP_ENGINE`). Defaults to `l13a` on both the desktop CLI and web/wasm backends. `reference` and `twin` remain explicit escape hatches; `l13a` does not yet support package/import, so use `reference` or `twin` for cross-file projects. An explicit setting here overrides the host default in both directions."
 					}
 				}
 			}

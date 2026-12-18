@@ -13,9 +13,9 @@ The extension ships two backends, selected by the `typort-hdl.lsp-mode` setting:
 
 `typort-hdl.cli-server.engine` picks the elaboration engine (it sets `TYPORT_LSP_ENGINE` for the server):
 
-- **reference** — the reference elaborator; default on the web/wasm backend (lower memory, fits the wasm 2 GiB linear-memory ceiling).
-- **twin** — the L13 twin elaborator; default on the desktop CLI backend (~3.8x faster per edit and faster startup, at ~2x memory). Files with project imports or twin-unsupported constructs fall back to the reference engine automatically.
-- **l13a** — the L13a elaborator (L12 lineage + L13 surface/prelude), running the whole LSP server on L13a. `package`/`import` constructs are not supported by this engine yet; use `reference` or `twin` for cross-file projects.
+- **l13a** — the default engine on both the desktop CLI and the web/wasm backends: the L13a elaborator (L12 lineage + L13 surface/prelude), running the whole LSP server on L13a. `package`/`import` constructs are not supported by this engine yet; use `reference` or `twin` for cross-file projects.
+- **reference** — the reference elaborator, an explicit lower-memory baseline / escape hatch.
+- **twin** — the L13 twin elaborator (~3.8x faster per edit and faster startup, at ~2x memory), an explicit option. Files with project imports or twin-unsupported constructs fall back to the reference engine automatically.
 
 An explicit setting overrides the host default on both backends.
 

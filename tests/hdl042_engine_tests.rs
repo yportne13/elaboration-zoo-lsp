@@ -3,8 +3,8 @@
 // WHY AN INTEGRATION TEST: the HDL checker tests in
 // `src/L13_namespace/hdl_check_graph_tests.rs` run the reference engine only
 // (`run_with_prelude`), which is exactly how the F1 false positive slipped past
-// that suite — the LSP default engine is the twin (`Engine::lsp_default`), and
-// the twin drives the module checker's rounds differently.  It also MUST stay
+// that suite — the twin is a selectable LSP engine (the default until
+// 2026-12-18; now L13a), and the twin drives the module checker's rounds differently.  It also MUST stay
 // here rather than in `src/L13_namespace/**`: those test files are re-compiled
 // into other targets through `#[path = "../src/L13_namespace/mod.rs"]`
 // (`tests/l13_fast_parity.rs`, `src/bin/l13bench.rs`, ...), where `crate` is

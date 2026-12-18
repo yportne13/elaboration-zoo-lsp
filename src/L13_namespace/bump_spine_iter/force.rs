@@ -395,8 +395,9 @@ pub(super) fn twin_stat_record(
 /// 孪生版缓存容量读数（`typort stats` 的孪生口径）。与参考版
 /// `Infer::memory_stats_with_cxt`（`mod.rs`）对位：那份报 meta / 约束 /
 /// 观察表，这份报孪生引擎各自的常驻缓存（`FORCE_MEMO` / unify 判等表 /
-/// quote 表 / spine 栈）——孪生是 LSP 默认引擎，这些容量就是 LSP 稳态 RSS
-/// 里真实占住的部分（hashbrown 的 `clear()` 不还桶数组，故关键读数是
+/// quote 表 / spine 栈）——孪生仍是可选 LSP 引擎（2026-12-18 前为默认），这些
+/// 容量就是选中 twin 时 LSP 稳态 RSS 里真实占住的部分（hashbrown 的 `clear()`
+/// 不还桶数组，故关键读数是
 /// shrink 后的 `capacity`）。
 ///
 /// 口径：四张表的存储都不在本函数的可达范围（`Machine` 实例字段），故读的是

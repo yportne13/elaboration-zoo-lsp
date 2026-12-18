@@ -178,6 +178,7 @@ use crate::{list::List, parser_lib::Span};
 use smol_str::SmolStr;
 
 mod cxt;
+mod canonical;
 mod struct_eq;
 mod termination;
 mod elaboration;
@@ -860,6 +861,11 @@ pub(crate) fn rc_take(v: Rc<Val>) -> Val {
 /// 字段 1 是错误对应的源码 span，供 LSP / 诊断渲染消费。构造用
 /// [`Error::new`]（无位置）或 [`Error::at`]（带位置），`to_string()` 永远
 /// 只打印文案。
+///
+/// canonical quickfix 的惰性候选闭包**不放在 Error 里**（那会让每个
+/// `Result<_, Error>` 从 40 字节涨到 64 字节并失去 `Send`）：它由出错时的
+/// `Infer::quickfix_records` 旁挂，`elaborate_l13a` 用 message 取出后放进
+/// `quickfix_map`（见 [`Infer::take_quickfix_for`]）。
 pub struct Error(pub String, pub Option<Span<()>>);
 
 impl Error {
@@ -1048,6 +1054,23 @@ pub struct Infer {
     pub(crate) decl_shapes: RefCell<FxHashMap<SmolStr, Vec<shape::MatchShape>>>,
     /// 构造子 hover 的渲染记忆化（限定键 → 串）。
     pub(crate) ctor_pretty: FxHashMap<SmolStr, Rc<String>>,
+    // ── canonical quickfix 旁挂（2026-12-18 移植）──────────────────────────
+    // 放结构体末尾是为了不动旧字段的偏移：前面保持原布局，热字段不因这次新增
+    // 而跨 cache line。
+    /// 源码洞 meta → 捕获的 (search cxt, open target type)，供 canonical
+    /// quickfix 的惰性搜索闭包使用（L13 把这组数据放在 MetaEntry 里；
+    /// L13a 的 MetaEntry 只存闭合后的类型，所以按 meta 下标稀疏旁挂）。
+    /// 只有 `mark_hole_meta` 记录的 `_` 洞有条目；`Clone` 不携带（搜索闭包
+    /// 只需要 meta 状态，不需要它；避免快照名字表被跨 clone 共享）。
+    pub(crate) meta_search: FxHashMap<u32, (Cxt, VTy)>,
+    /// (出错 message, canonical search 闭包) 旁挂队列：Error 保持 2 字段 40 字节
+    /// 且 `Send`；`elaborate_l13a` 在拿到 Err 后用 message 从队列取回闭包。
+    /// 仅 `quickfix_collect == true` 时才会 push（CLI/prelude 装载默认为关，
+    /// 因此 prelude 里的 5100 个 `_` 不付 detached snapshot 成本）。`Clone` 清空。
+    pub(crate) quickfix_records: Vec<(String, Box<dyn Fn() -> Option<String>>)>,
+    /// 是否收集 canonical quickfix 的 hole 上下文（只有 LSP `elaborate_l13a`
+    /// 置 true；CLI/prelude 装载及其它 API 保持 false）。
+    pub(crate) quickfix_collect: bool,
 }
 
 const UNIFY_FUEL: u32 = 4096;
@@ -1084,6 +1107,8 @@ pub(crate) const MATCH_CMP_BUDGET: u32 = 256;
 pub(crate) struct MetaSnapshot {
     undo_len: usize,
     meta_len: usize,
+    /// canonical-quickfix 旁挂记录的水位（回滚探测里 Err 若产生过记录要丢掉）。
+    quickfix_len: usize,
 }
 
 /// `Raw::Quoted` 的两种载荷（见 `Infer::quoted` 的注释）。
@@ -1329,6 +1354,9 @@ impl Infer {
             decl_pretty: FxHashMap::default(),
             decl_shapes: RefCell::new(FxHashMap::default()),
             ctor_pretty: FxHashMap::default(),
+            meta_search: FxHashMap::default(),
+            quickfix_records: Vec::new(),
+            quickfix_collect: false,
         }
     }
 }
@@ -1381,6 +1409,9 @@ impl Clone for Infer {
             decl_pretty: self.decl_pretty.clone(),
             decl_shapes: RefCell::new(self.decl_shapes.borrow().clone()),
             ctor_pretty: FxHashMap::default(),
+            meta_search: FxHashMap::default(),
+            quickfix_records: Vec::new(),
+            quickfix_collect: self.quickfix_collect,
         }
     }
 }
@@ -1491,6 +1522,7 @@ impl Infer {
         MetaSnapshot {
             undo_len: self.meta_undo.len(),
             meta_len: self.meta.len(),
+            quickfix_len: self.quickfix_records.len(),
         }
     }
 
@@ -1506,6 +1538,19 @@ impl Infer {
         self.meta.truncate(snap.meta_len);
         self.meta_spans.truncate(snap.meta_len);
         self.meta_hole.truncate(snap.meta_len);
+        self.meta_search.retain(|i, _| (*i as usize) < self.meta.len());
+        self.quickfix_records.truncate(snap.quickfix_len);
+    }
+
+    /// 取走与 `msg` 匹配的最早一条 canonical-quickfix 闭包。`Error` 只有
+    /// message+span（保持 40 字节且 Send），所以 `elaborate_l13a` 在 Err 之后
+    /// 用 message 从旁挂队列里取回。
+    pub(crate) fn take_quickfix_for(
+        &mut self,
+        msg: &str,
+    ) -> Option<Box<dyn Fn() -> Option<String>>> {
+        let i = self.quickfix_records.iter().position(|(m, _)| m == msg)?;
+        Some(self.quickfix_records.remove(i).1)
     }
 
     /// 给 unify/force 的共享 fuel 池充值（外层合一入口调用）。

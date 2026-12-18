@@ -14,7 +14,7 @@
 | 2 | Level A 递归终止性检查 | 无；`def loop(x: Nat): Nat = loop x` 被接受 | 明显非终止程序通过类型检查；求值可能挂死 | M |
 | 3 | eval 时间预算 / 超时 / DanglingLevel 诊断 | 无（没有 deadline、没有 checkpoint、没有 `--max-infer-ms` 生效） | LSP 遇到循环求值整个 worker 卡死 | M |
 | 4 | ~~0 参 def 的 def-replay（副作用体重放）~~ **已补 2026-12-18** | 已实现：声明期 effect 扫描 + 0 参 effectful def 每次 lookup 重放 body；纯 prim 白名单 | 无参全局副作用 def 语义对齐 L13 | 已完成 |
-| 5 | canonical iddfs 搜索 + 错误里的 search 闭包 + quickfix | 无（Error 只有 String+Span，code_action 空） | 没有「Canonical Quick Fix / 寻找解」；洞报告不附候选 | L |
+| 5 | ~~canonical iddfs 搜索 + 错误里的 search 闭包 + quickfix~~ **已补 2026-12-18** | 已实现（`canonical.rs` + `quickfix_records` 旁挂 + diagnostic.data/quickfix_map）；见 `docs/l13a-canonical-quickfix-2026-12-18.md` | 「Canonical Quick Fix / 寻找解」恢复 | 已完成 |
 | 6 | ~~match 分支体**多错一次性收集**（accumulated_errors）~~ **已补 2026-12-17** | 已实现：臂级错误收集 → 首条 Err，其余 `accumulated_errors` → LSP 独立诊断 | 一个 match 多个分支同时标红 | 已完成 |
 | 7 | defer_println / 两阶段诊断（先 tyck 后 nf） | 无：println 当场 nf | 只影响诊断到达时序（慢 nf 挡 tyck 错误） | S–M |
 | 8 | 生产级 twin engine（bump_spine_iter + 观察面 + 常驻检查点） | L13a 孪生 10k 行未接线（l12-twin 门控，无调用点、无 parity） | 无 L13a 性能版可选引擎 | **XL** |
@@ -124,19 +124,23 @@ L13 的 Nat defaulting 未搬）。
   改写（tests.rs 2 条 + lsp_tests 1 条）；lib 1520 passed、32 例 probe 32/32。
   详见 `docs/l13a-def-replay-2026-12-18.md`。
 
-## 5. canonical 搜索（iddfs）/ search 闭包 / quickfix
+## 5. canonical 搜索（iddfs）/ search 闭包 / quickfix【2026-12-18 已补】
 
 - L13：`src/L13_namespace/canonical.rs`（`Infer::iddfs` / `search`）；`Error`
   （`src/L13_namespace/mod.rs:1906`）带 `Vec<Box<dyn Fn() -> Option<String>>> `
-  的 search 闭包；L13 的 hole 未解报错会带「解候选」（测试 test12/13/15
-  断言 closure 能求真值）；lib.rs 的 `quickfix_map` + `code_action` →
-  “Canonical Quick Fix / Search solution” 命令（`src/lib.rs:4114`）。
-- L13a：`Error(String, Option<Span>)`（mod.rs:865）无闭包；无 iddfs/canonical
-  （mod.rs:17 明说没继承）；`elaborate_l13a` 每个文件把 `quickfix_map` 置空，
-  code_action 无候选可给。
-- 影响：纯 LSP UX —— 没有「也许可以填这个」的 quickfix/search 建议。
-  迁移大：canonical 与 L13 的 update_cxt/Error 结构耦合；L13a 要改 Error
-  类型形状并移植搜索（或另写穷举候选）。不影响判定正确性。
+  的 search 闭包；L13 的 hole 未解报错会带「解候选」；lib.rs 的 `quickfix_map`
+  + `code_action` → “Canonical Quick Fix / Search solution” 命令。
+- L13a（改前）：`Error(String, Option<Span>)` 无闭包；无 iddfs/canonical；
+  `elaborate_l13a` 每个文件把 `quickfix_map` 置空，code_action 无候选可给。
+- **2026-12-18 已移植**：`src/L13a_hybrid/canonical.rs` 是 L13 同名模块适配 σ 值
+  表示的 iddfs/search；`Infer::meta_search` 在 `mark_hole_meta` 时记录 detached
+  (cxt, 期望类型)，未解 hole 处把惰性闭包放进 `Infer::quickfix_records`（按
+  message 与 Error 配对——Error 保持 2 字段 40B + Send）；`elaborate_l13a` 填
+  diagnostic.data id 并把闭包放进 `quickfix_map`。只有 `quickfix_collect=true`
+  （LSP `elaborate_l13a` / `run_with_surface*`）才收集，CLI/prelude 的 5k 个 `_`
+  不付 detached-snapshot 成本。设计与 A/B 数据：`docs/l13a-canonical-quickfix-2026-12-18.md`。
+- 影响：恢复 L13 同款「Canonical Quick Fix / Search solution」；搜索仍是启发式
+  （depth 5 / target_limit 6），可能无候选。L13 的 import 建议 fix 仍无（无 package/import）。
 
 ## 6. match 分支体多错误收集（accumulated_errors）【2026-12-17 已补】
 
@@ -167,9 +171,9 @@ L13 的 Nat defaulting 未搬）。
 
 ## 8. 生产 twin engine（bump_spine_iter）
 
-- L13：`Engine::Twin` 是默认 LSP 引擎（`lsp_default`）；`bump_spine_iter`
+- L13：`Engine::Twin` 在 2026-12-18 前是默认 LSP 引擎（`lsp_default`）；`bump_spine_iter`
   有完整观察面 push、resident prelude 检查点（`prime_resident`/`observe_user`）、
-  arena compact、PreludePool 等；是产品级可选/默认性能引擎。
+  arena compact、PreludePool 等；现在是产品级可选性能引擎（默认已改 L13a）。
 - L13a：`bump_spine_iter` 约 10k 行，`#[cfg(feature="l12-twin")]` 门控
   （mod.rs:195-196），**全仓没有调用点**，无 parity 测试，无观察面；
   docs/l13a-simplicity-2026-12-17.md §7 专门记录了「未接线」。

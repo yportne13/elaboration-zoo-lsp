@@ -33,9 +33,11 @@
 //!   4. 未标注的 λ 实参应用给绑定器类型（Church 编码的 `Nat : U`）在
 //!      prune_ty/prune_vflex 排序修复（2026-09）后可以正确通过——旧版
 //!      误报 can't unify（多层 telescope 的剪枝掩码错位）。
-//!   5. 期望类型里 match 之外创建的洞（`Eq _ _`）会被臂内约束解成含
-//!      臂局部模式变量的值 → rename 作用域越界失败误报 can't unify
-//!      （README「已知限制 #1」，两臂即使语义一致也报错）。
+//!   5. 期望类型里 match 之外创建的洞（`Eq _ _`）仍可能被臂内约束解成含
+//!      臂局部模式变量的值 → rename 作用域越界失败报 can't unify
+//!      （README「已知限制 #1」）。2026-12-17 invert 剪枝回灌后，两臂一致且
+//!      可不依赖臂局部变量的形态（`bb_limitation1_agreeing_arms`）已能通过；
+//!      仍受限的形态见 `bb_limitation1_outer_meta`。
 //!   6. 深度：64MB 栈下结构深度 ≤1000 的等式推理安然通过，~2000 深度
 //!      即栈溢出（在解析/求值阶段，先于 4096 的 fuel 池）；运行时纯
 //!      死循环（`f true` 自递归）同样表现为栈溢出而非 fuel 错误——
@@ -1167,11 +1169,13 @@ def bad(n: Nat): Eq _ _ =
     );
 }
 
-/// 已知限制 #1 的另一形态：两臂语义一致（都证 `Eq zero zero`）仍报错
-/// ——洞的求解在臂 1 上下文里发生，臂 2 重锚后对不上。
+/// invert_go 的非裸 spine 剪枝回灌（2026-12-17）后，两臂一致（都证
+/// `Eq zero zero`）的外层洞可以解成不依赖分支局部变量的值，不再误报
+/// can't unify。仍然失败、必须依赖分支局部变量的形态见
+/// `bb_limitation1_outer_meta`。
 #[test]
 fn bb_limitation1_agreeing_arms() {
-    assert_err(
+    assert_lines(
         r#"
 enum Bool {
     true
@@ -1193,7 +1197,7 @@ def zero_zero(b: Bool): Eq _ _ =
         case false => refl zero
     }
 "#,
-        "can't unify",
+        &[],
     );
 }
 

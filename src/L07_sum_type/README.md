@@ -313,10 +313,13 @@ solve / intersect）。在此之上：
 
 ## 7. 已知限制（诚实清单）
 
-1. **期望类型里的外层 meta**：若期望类型含有 match 之外创建的未解
-   meta，臂内约束可能把它解成含臂局部模式变量的值，rename 因作用域
-   越界失败而报 can't unify（Agda 对此做 generalize / block）。教学取舍，
-   与旧版同级。
+1. **期望类型里的外层 meta（部分形态仍受限）**：若期望类型含有 match 之外
+   创建的未解 meta，且臂内约束**必须**把它解成含臂局部模式变量的值，
+   rename 仍会因作用域越界失败而报 can't unify（Agda 对此做 generalize /
+   block；回归 `bb_limitation1_outer_meta`）。2026-12-17 回灌 L13a 的
+   `invert_go` 非裸 spine 剪枝后，只需要解成不依赖臂局部变量的形状
+   （例如 `bb_limitation1_agreeing_arms` 的 `Eq _ _`）已能正常通过，
+   不再受这一条限制。
 2. **force 无记忆 + 两道有界防护（fuel / match 比较预算）**：
    `force(Val::Match)` 的重选与 def 展开不做缓存；精化读点（lookup 命中）
    与各展开臂消耗共享 fuel 池（4096，外层入口充值；**可达性探测每个

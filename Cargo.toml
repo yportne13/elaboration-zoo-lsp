@@ -237,18 +237,20 @@ l11-twin = []
 l12-twin = []
 # L13 孪生封印（2026-11-23，与 L07-L12 一致）：ref↔孪生逐字节 parity 不再作默认门禁。
 l13-twin = []
-# L13a 层（L12 血统 + L13 表面/prelude 回移植）已随 lib 默认编译并接入
-# LSP（Engine::L13a / TYPORT_LSP_ENGINE=l13a）；本 feature 只保留为
-# `cargo build --features l13a --bin l13a` 判定矩阵实验入口的开关。
+# L13a 层（L12 血统 + L13 表面/prelude 回移植）已随 lib 默认编译，并自
+# 2026-12-18 起为 LSP 默认引擎（Engine::L13a；TYPORT_LSP_ENGINE 可显式选
+# reference/twin）；本 feature 只保留为 `cargo build --features l13a --bin l13a`
+# 判定矩阵实验入口的开关。
 l13a = []
 # L13b = 旧 L13a（bridge 混成）的备份开关。默认不编译。
 l13b = []
 
 # Umbrella for the hard-sealed twin engines (L06–L12).  Twins are **not compiled**
 # unless the matching `lNN-twin` is on; every twin-dependent bin/test declares
-# `required-features = ["twins"]`.  L13 is deliberately NOT in this set: the LSP
-# runs on `L13_namespace::bump_spine_iter` by default (src/lib.rs `lsp_default`),
-# so it stays compiled until the LSP engine is migrated to the reference elaborator.
+# `required-features = ["twins"]`.  L13 is deliberately NOT in this set: it is
+# still unsealed and compiled by default, used by Engine::Twin (a selectable LSP
+# engine, the default until 2026-12-18) and twin_engine_tests/twin_engine_bench.
+# Its byte-parity suite stays gated behind l13-twin.
 twins = ["l06-twin", "l07-twin", "l08-twin", "l09-twin", "l10-twin", "l11-twin", "l12-twin"]
 
 # The lib tests elaborate the prelude on every test thread (the prelude

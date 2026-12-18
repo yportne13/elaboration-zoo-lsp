@@ -284,7 +284,11 @@ impl Infer {
 
     /// 记下「这个 meta 来自源码 `_`」：`fresh_meta` 的返回值可能是
     /// `AppPruning(Meta(m), _)`（普通路径）或 `Meta(m)`（trait 立即求解路径）。
-    fn mark_hole_meta(&mut self, t: &Tm) {
+    ///
+    /// 同时抓一份 detached (cxt, 期望类型) 给 canonical quickfix 的惰性搜索：
+    /// 这里 cxt 仍是合法的（之后 unwind 会改它的 name trail，所以只存副本）。
+    fn mark_hole_meta(&mut self, t: &Tm, cxt: &Cxt, oty: &Val) {
+        let mut hole = None;
         let mut cur = t;
         loop {
             match cur {
@@ -296,9 +300,17 @@ impl Infer {
                             self.hole_meta_count += 1;
                         }
                     }
-                    return;
+                    hole = Some(*m);
+                    break;
                 }
-                _ => return,
+                _ => break,
+            }
+        }
+        if let Some(m) = hole {
+            if self.quickfix_collect {
+                self.meta_search
+                    .entry(m.0)
+                    .or_insert_with(|| (cxt.detached_snapshot(), oty.clone()));
             }
         }
     }
@@ -437,8 +449,9 @@ impl Infer {
                     };
                     self.push_inlay_hint(cxt, pos, a.clone());
                 }
+                let search_ty = a.clone();
                 let tm = self.fresh_meta(decl, cxt, a);
-                self.mark_hole_meta(&tm);
+                self.mark_hole_meta(&tm, cxt, &search_ty);
                 Ok(tm)
             }
             // match：编译 + 逐分支检查
@@ -898,7 +911,7 @@ impl Infer {
                         trusted: false,
                     },
                 )
-                    .map_err(|e| Error(format!("{}.create: {}", name.data, e.0), e.1))?;
+                .map_err(|e| Error(format!("{}.create: {}", name.data, e.0), e.1))?;
                 cxt = nc;
                 // **Module class 的声明期自检 pass**（对齐 L13 reference 的
                 // class Phase A）：L13 在 class 声明时会对字段/语句求值一遍
@@ -1062,6 +1075,32 @@ impl Infer {
                         .flatten()
                         .map(|s| s.map(|_| ()))
                         .or_else(|| Some(name.to_span().map(|_| ())));
+                    // Canonical quickfix（L13 `elaboration.rs` 同款）：仅当
+                    // `mark_hole_meta` 记下了 (cxt, 期望类型) 才挂惰性搜索闭包。
+                    // 每次 click 才 clone Infer + 跑 iddfs；正常类型检查不付搜索成本。
+                    // 闭包**不放进 Error**（保持 Error 40 字节 + Send）；旁挂到
+                    // `quickfix_records`，由 `elaborate_l13a` 按 message 取出。
+                    if let Some((search_cxt, oty)) = self.meta_search.get(&m.0).cloned() {
+                        let infer = self.clone();
+                        let avoid_recurse = name.data.to_string();
+                        let ret = move || {
+                            let mut infer = infer.clone();
+                            let cxt = search_cxt.detached_snapshot();
+                            infer
+                                .iddfs(
+                                    &cxt,
+                                    std::slice::from_ref(&oty),
+                                    &cxt,
+                                    &oty,
+                                    Rc::new(|x| x.head().unwrap().clone()),
+                                    5,
+                                    6,
+                                    &avoid_recurse,
+                                )
+                                .ok()
+                        };
+                        self.quickfix_records.push((msg.clone(), Box::new(ret)));
+                    }
                     return Err(Error(msg, span));
                 }
                 // def-replay（L13 同语义）：0 参 def 的 body 若（传递）调用
@@ -3014,6 +3053,7 @@ impl Infer {
                         self.meta.truncate(meta_before);
                         self.meta_spans.truncate(meta_before);
                         self.meta_hole.truncate(meta_before);
+                        self.meta_search.retain(|i, _| (*i as usize) < meta_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);
                         let b_closure = Closure(
@@ -3109,11 +3149,12 @@ impl Infer {
             }
 
             Raw::Hole => {
-                let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
-                self.mark_hole_meta(&new_meta);
+                let meta_ty = Val::U(0);
+                let new_meta = self.fresh_meta(decl, cxt, meta_ty.clone());
+                self.mark_hole_meta(&new_meta, cxt, &meta_ty);
                 let a = self.eval(decl, &cxt.env, &new_meta);
                 let t = self.fresh_meta(decl, cxt, a.clone());
-                self.mark_hole_meta(&t);
+                self.mark_hole_meta(&t, cxt, &a);
                 Ok((t, a))
             }
 

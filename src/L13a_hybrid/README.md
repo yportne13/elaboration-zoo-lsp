@@ -1,4 +1,4 @@
-# L13a_hybrid：L12 编译器核心 + L13 表面 / prelude（LSP 可选引擎）
+# L13a_hybrid：L12 编译器核心 + L13 表面 / prelude（LSP 默认引擎）
 
 本目录是 Typort 的**当前主力参考实现**：编译器内核直接来自 L12_canonical 的重建链
 （`Rc<Val>` 值表示、σ 显式替换、逐臂依赖模式匹配、Type N 宇宙、Val 级 trait 求解、
@@ -8,8 +8,10 @@ prelude 装载、HDL 组合环检测、LSP 观察面）。2026-12-13 把旧「L1
 bridge 混成」的 L13a 原样备份为 `src/L13b_hybrid`（feature `l13b`，冻结），本层改为
 **单一实现**，不再走 bridge。
 
-`L13a_hybrid` 随 lib 默认编译，并作为 `Engine::L13a` 接入 `src/lib.rs`（`TYPORT_LSP_ENGINE=l13a`
-或扩展设置 `typort-hdl.cli-server.engine = "l13a"`；默认引擎仍是 twin/reference）。
+`L13a_hybrid` 随 lib 默认编译，并作为 `Engine::L13a` 接入 `src/lib.rs`；自 2026-12-18
+起它是 **LSP 默认引擎**（未设 `TYPORT_LSP_ENGINE` 时 `Engine::lsp_default()` 选它，
+VS Code 扩展两个宿主的默认也是它）。`TYPORT_LSP_ENGINE=reference|twin` 或扩展设置
+`typort-hdl.cli-server.engine` 仍可显式切回。
 feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩阵入口的开关。
 
 ## 1. 模块地图
@@ -23,6 +25,7 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 | `pattern_match.rs` | 依赖模式匹配编译：特化方程 + 覆盖性 / 可达性检查 |
 | `typeclass.rs` | 表驱动 Prolog 求解器 `Synth`（Val 级断言 / 实例，out 位提示与根目标候选过滤） |
 | `cxt.rs` | 检查上下文 `Cxt`、decl 表（`DeclEntry` / `Decls`）、builtin 注册 |
+| `canonical.rs` | canonical iddfs/search（quickfix 候选枚举；L13 `canonical.rs` 适配 σ 值表示） |
 | `struct_eq.rs` | 卡住 `Match` 的结构相等快路径（有界、不 force） |
 | `pretty.rs` / `raw_pretty.rs` | 值/项 pretty；源码注解类型回写（中缀算符、Nat 十进制显示） |
 | `surface.rs` / `observe.rs` | owned LSP 观察快照（hover / completion / inlay）与公开查询 API |
@@ -99,14 +102,18 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   goto / references / rename / expandMacro 均经 `Engine::L13a` 接入；公开入口 `lsp_hover` /
   `lsp_completion` / `lsp_inlay` / `lsp_surface` / `set_surface_query` / `println_spans` /
   `clear_observation_tables`。
+- **canonical quickfix**（2026-12-18 移植）：未解源码 `_` 洞的 `Error` 带惰性 search 闭包
+  （第三字段）；`elaborate_l13a` 把 diagnostic.data id 与 `quickfix_map` 接上，code_action
+  的 “Search solution” / `typort.applyQuickFix` 同 L13 口径。详见
+  `docs/l13a-canonical-quickfix-2026-12-18.md`。
 
 ## 4. 测试与验证
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1535 passed / 0 failed / 19 ignored（2026-12-18 终止性检查后）
-cargo test --lib                            # 默认特性同一套：1535 passed / 0 failed / 19 ignored
-cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 137 条）
+cargo test --features l13a --lib            # 1539 passed / 0 failed / 19 ignored（2026-12-18 quickfix 移植后）
+cargo test --lib                            # 默认特性同一套：1539 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 139 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo test --features l13a --lib L13a_hybrid::termination_tests  # 终止性检查（15 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
@@ -132,15 +139,16 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 
 - **没有 package / import 命名空间**：跨文件 references/rename/goto 与 namespace 补全依赖 L13
   的 package/import，L13a 不支持（选 l13a 引擎时这类文件按解析诊断报错，不静默回退）。
-- **无 canonical iddfs/search**（L12 旧链的 retry-closure 未继承），无 `Cxt.namespace` inherent
-  方法分发（trait 方法分发不受影响）。
+- **canonical iddfs/search 已补（2026-12-18）**：仅未解源码 `_` 洞才带 search 闭包；搜索是 L13 同口径
+  的启发式（depth 5 / target_limit 6），可能找不到候选。无 `Cxt.namespace` inherent 方法分发
+  （trait 方法分发不受影响）。
 - **有界预算**：极深卡住 match 比较 / 深展开超过 `MATCH_CMP_BUDGET` / fuel 时按 `Undecided` 失败，
   不伪装成证明；`occurs_transitive` 的预算耗尽记 `Fuel` 并拒绝该解（不伪装成无环），
   typeclass 求解超过 1000 步报「求解超出预算」而不是 panic 或「没有实例」。
 - **孪生同步**：`bump_spine_iter`（`l12-twin` 门控）与参考版在最近的语义修复上并非全部
   逐步同构；`--features twins,l13a` 能编译/通过测试不等于构造规则一致。
-- LSP 面板层（doc comment、quickfix/canonical、formatting、跨文件宏导出）仍在 `src/lib.rs` /
-  L13_namespace 的 decl 表上，L13a 侧没有对应接线。
+- LSP 面板层其余部分（doc comment、formatting、跨文件宏导出等）仍在 `src/lib.rs` /
+  L13_namespace 的 decl 表上，L13a 侧没有对应接线（quickfix/canonical 已于 2026-12-18 接上）。
 - **未求解 hole 检查只认源码 `_` 来源的 meta**（不是 L13 `no_metas` 的全量未解 meta）：
   best-effort 实例 unify 遗留的隐参 meta 仍不报（待 §2.5 修）；`def bad : Nat = _` 等
   源码洞未求解则报错。
@@ -165,4 +173,5 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-match-multi-error-2026-12-17.md` — match 分支体多错误汇总；
 - `docs/l13a-def-replay-2026-12-18.md` — 0 参 def 的 def-replay 设计与实现；
 - `docs/l13a-termination-2026-12-18.md` — 终止性检查设计 / 信任指令 / 性能与边界；
+- `docs/l13a-canonical-quickfix-2026-12-18.md` — canonical iddfs/search + quickfix 的移植与性能 A/B；
 - `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。

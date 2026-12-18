@@ -1124,11 +1124,13 @@ def bad(n: Nat): Eq _ _ =
     );
 }
 
-/// 已知限制 #1 的另一形态：两臂语义一致（都证 `Eq zero zero`）仍报错
-/// ——洞的求解在臂 1 上下文里发生，臂 2 重锚后对不上。
+/// invert_go 的非裸 spine 剪枝回灌（2026-12-17）后，两臂一致（都证
+/// `Eq zero zero`）的外层洞可以解成不依赖分支局部变量的值，不再误报
+/// can't unify。仍然失败、必须依赖分支局部变量的形态见
+/// `bb_limitation1_outer_meta`。
 #[test]
 fn bb_limitation1_agreeing_arms() {
-    assert_err(
+    assert_lines(
         r#"
 enum Bool {
     true
@@ -1150,7 +1152,7 @@ def zero_zero(b: Bool): Eq _ _ =
         case false => refl zero
     }
 "#,
-        "can't unify",
+        &[],
     );
 }
 

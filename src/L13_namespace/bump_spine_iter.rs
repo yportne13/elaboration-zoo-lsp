@@ -196,8 +196,9 @@ mod quote;
 mod rename;
 mod spine;
 // L12 → L13 复制前移（2026-11-27）：结构相等快路径按本层值/项表示重写，
-// 见模块头部的形态对照表与 plan §4 P4。L13 孪生是 LSP 默认引擎（非封印镜像），
-// 所以这份文件是**真回填**而不是登记项。
+// 见模块头部的形态对照表与 plan §4 P4。L13 孪生未封印（不是 feature-gated
+// 镜像，仍由 Engine::Twin / twin_engine_tests 使用），所以这份文件是**真回填**
+// 而不是登记项。
 mod struct_eq;
 mod syntax;
 mod termination;

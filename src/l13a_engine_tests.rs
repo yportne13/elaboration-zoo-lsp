@@ -199,3 +199,37 @@ fn l13a_engine_match_branch_errors_are_all_reported() {
     );
     assert_ne!(errs[0].range, errs[1].range, "两条诊断应分别指向各自的分支体");
 }
+/// L13a 默认引擎的 canonical quickfix 接线：未解源码洞的 ERROR 诊断带
+/// data id，quickfix_map 里有同一 id 的闭包，调用后能拿到候选（L13 同款）。
+#[test]
+fn l13a_engine_unsolved_hole_quickfix_wiring() {
+    let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);
+    let uri = Url::parse("file:///l13a_quickfix_engine.typort").unwrap();
+    let src = "enum Nat {\n    zero\n    succ(x: Nat)\n}\n\ndef bad : Nat = _\n";
+    b.process_file(&uri, src, Some(1));
+    let diags = latest_diags(&b, &uri);
+    let diag = diags
+        .iter()
+        .find(|d| d.message.contains("find unsolved meta"))
+        .unwrap_or_else(|| {
+            panic!(
+                "no unsolved-hole diagnostic: {:?}",
+                diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+            )
+        });
+    let id = diag
+        .data
+        .as_ref()
+        .and_then(|v| v.as_str())
+        .expect("unsolved-hole diagnostic must carry a quickfix id");
+    let candidates: Vec<String> = b
+        .quickfix_map
+        .get(uri.as_str())
+        .and_then(|m| {
+            m.value()
+                .get(id)
+                .map(|fs| fs.iter().filter_map(|f| f()).collect())
+        })
+        .unwrap_or_default();
+    assert_eq!(candidates, vec!["zero".to_string()]);
+}

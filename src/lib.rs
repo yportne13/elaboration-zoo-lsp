@@ -72,8 +72,9 @@ pub mod L13_namespace;
 /// prelude 装载器），不再走 bridge；旧的 L13 parser + L12 编译器混成版备份在
 /// `L13b_hybrid`。
 ///
-/// L13a 现在是 LSP 的可选引擎（`Engine::L13a` / `TYPORT_LSP_ENGINE=l13a`），
-/// 因此默认构建也会编译本模块；Cargo feature `l13a` 仍保留为实验 bin 的开关。
+/// L13a 现在是 LSP 的默认引擎（`Engine::L13a`，2026-12-18 起；
+/// `TYPORT_LSP_ENGINE` 仍可显式选 `reference` / `twin`），因此默认构建也会
+/// 编译本模块；Cargo feature `l13a` 仍保留为实验 bin 的开关。
 #[allow(non_snake_case)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod L13a_hybrid;
@@ -291,17 +292,18 @@ struct AnalysisJob {
 /// import a project namespace, or declare one, still fall back to the
 /// reference engine (the twin's replay only sees the prelude + the file).
 ///
-/// **Default**: the LSP runs on the twin.  After the arena compaction landed
-/// 2026-09-10 (`prime_resident` → `compact_state`), the resident twin prelude
-/// costs ~429 MB steady / ~730 MB peak vs ~200 MB for the reference's Rc
-/// cache — a ~2.2x memory-for-CPU trade, down from the ~9x / ~1.8 GB measured
-/// before compaction.  [`Engine::lsp_default`] (the only constructor the
-/// server uses) selects the twin unless `TYPORT_LSP_ENGINE=reference`, the
-/// explicit baseline escape hatch — the VS Code extension passes whichever
-/// engine its `typort-hdl.cli-server.engine` setting resolved to, on the web
-/// host too.  The reference engine stays wired as the automatic
-/// fallback for files with imports or packages, but is no longer the default.
-/// See `resident_memory_growth_per_kick` for the pre-compaction measurement.
+/// **Default (2026-12-18)**: the LSP runs on L13a.  [`Engine::lsp_default`]
+/// (the only constructor the server uses) returns `L13a` when
+/// `TYPORT_LSP_ENGINE` is unset or unrecognized; explicit `reference` and
+/// `twin` remain supported escape hatches (the VS Code extension passes the
+/// value its `typort-hdl.cli-server.engine` setting resolved to, and its host
+/// defaults are also L13a).  L13a has the L12 lineage + L13 surface/prelude
+/// but no `package`/`import` layer yet, so cross-file projects should select
+/// `reference` or `twin`.  The twin was the default from 2026-09-14 until
+/// 2026-12-18; after the 2026-09-10 arena compaction it cost ~429 MB steady /
+/// ~730 MB peak vs ~200 MB for the reference's Rc cache.  Both engines stay
+/// compiled and selectable; the twin keeps its automatic reference fallback
+/// for files with imports or packages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Engine {
     Reference,
@@ -312,31 +314,36 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// The engine the LSP server starts on.  `reference` / `l13a` explicitly
-    /// select those engines; unset or any other value keeps the twin default.
-    /// Unset — or any value other than
-    /// the exact string `reference` — selects the performance twin, so a typo
-    /// can never silently drop back to the baseline.  `TYPORT_LSP_ENGINE`
-    /// exists for the LSP only; the CLI / emit / tutorial paths go through
-    /// [`Backend::new`], which keeps the reference default.
+    /// The engine the LSP server starts on.  `reference` / `twin` explicitly
+    /// select those engines; unset (or any other value) keeps the L13a
+    /// default.  `TYPORT_LSP_ENGINE` exists for the LSP only; the CLI / emit /
+    /// tutorial paths go through [`Backend::new`], which keeps the reference
+    /// default.
     pub fn lsp_default() -> Engine {
-        match std::env::var("TYPORT_LSP_ENGINE") {
-            Ok(v) if v.eq_ignore_ascii_case("reference") => Engine::Reference,
-            Ok(v) if v.eq_ignore_ascii_case("l13a") => Engine::L13a,
-            _ => Engine::Twin,
+        Self::lsp_engine_for_env(std::env::var("TYPORT_LSP_ENGINE").ok().as_deref())
+    }
+
+    /// Pure part of [`Engine::lsp_default`], split out so the env-string →
+    /// engine mapping can be unit-tested without mutating the process env.
+    fn lsp_engine_for_env(value: Option<&str>) -> Engine {
+        match value {
+            Some(v) if v.eq_ignore_ascii_case("reference") => Engine::Reference,
+            Some(v) if v.eq_ignore_ascii_case("twin") => Engine::Twin,
+            _ => Engine::L13a,
         }
     }
 
-    /// Read an explicitly configured engine (`TYPORT_LSP_ENGINE`).  Anything
-    /// other than the exact string `twin` (including unset/empty) selects the
-    /// reference engine, so a typo can never silently switch engines.  This is
-    /// the general-purpose constructor's default ([`Backend::new`]) — a bare
-    /// `cargo test` stays on the reference engine.  The twin guard suites do
-    /// **not** come through here: they call [`Backend::new_with_engine`] with
-    /// an explicit `Engine::Twin` (`tests/twin_engine_tests.rs`,
-    /// `tests/twin_engine_bench.rs`; no suite sets the variable), so this
-    /// constructor's `twin` branch and [`Engine::lsp_default`] are the two
-    /// engine-selection paths with no test coverage.
+    /// Read an explicitly configured engine (`TYPORT_LSP_ENGINE`).  `twin` and
+    /// `l13a` select those engines; anything else (including unset/empty)
+    /// selects the reference engine, so a typo can never silently switch
+    /// engines.  This is the general-purpose constructor's default
+    /// ([`Backend::new`]) — a bare `cargo test` stays on the reference engine.
+    /// The twin guard suites do **not** come through here: they call
+    /// [`Backend::new_with_engine`] with an explicit `Engine::Twin`
+    /// (`tests/twin_engine_tests.rs`, `tests/twin_engine_bench.rs`; no suite
+    /// sets the variable), so this constructor's `twin` / `l13a` branches stay
+    /// without direct env coverage ([`Engine::lsp_default`]'s pure mapping is
+    /// covered by `engine_default_tests`).
     ///
     /// **Not every CLI subcommand honours it**: `typort check` runs
     /// [`Backend::on_change`], a reference-only pipeline with no `self.engine`
@@ -1646,6 +1653,7 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
         };
         infer.lsp_collect = true;
+        infer.quickfix_collect = true;
         infer.source_path_id = Some(path_id);
         infer.set_surface_query(L13a_hybrid::surface::SurfaceQuery::default());
         let global_macros = self.l13a_macros.lock().unwrap().clone();
@@ -1708,7 +1716,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
         };
         let decl_spans_vec: Vec<Span<()>> = decls.iter().map(l13a_decl_span).collect();
-        let mut err_items: Vec<(String, Option<Span<()>>, DiagnosticSeverity)> = Vec::new();
+        let mut err_items: Vec<(
+            String,
+            Option<Span<()>>,
+            DiagnosticSeverity,
+            Vec<Box<dyn Fn() -> Option<String>>>,
+        )> = Vec::new();
         for (idx, d) in decls.iter().enumerate() {
             let fallback = decl_spans_vec.get(idx).copied();
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1737,7 +1750,8 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 }
                 Ok(Err(e)) => {
                     infer.note_failed_decl(d);
-                    err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR));
+                    let fixes = infer.take_quickfix_for(&e.0).into_iter().collect();
+                    err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR, fixes));
                 }
                 Err(payload) => {
                     let msg = if let Some(s) = payload.downcast_ref::<&str>() {
@@ -1753,13 +1767,16 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                         ),
                         fallback,
                         DiagnosticSeverity::ERROR,
+                        Vec::new(),
                     ));
                     break;
                 }
             }
             // match 分支体等收集的「首条以外」错误：每条独立诊断（L13 同款）。
-            for e in infer.accumulated_errors.drain(..) {
-                err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR));
+            let accumulated = std::mem::take(&mut infer.accumulated_errors);
+            for e in accumulated {
+                let fixes = infer.take_quickfix_for(&e.0).into_iter().collect();
+                err_items.push((e.0, e.1.or(fallback), DiagnosticSeverity::ERROR, fixes));
             }
             infer.drain_check_issues(idx);
         }
@@ -1785,7 +1802,9 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         self.l13a_tables
             .insert(uri_str.to_string(), L13aFileSnapshot { observe, defs });
         let mut diags: Vec<Diagnostic> = Vec::new();
-        for (msg, span, severity) in err_items {
+        let mut quickfixes_for_uri: HashMap<String, Vec<Box<dyn Fn() -> Option<String>>>> =
+            HashMap::new();
+        for (msg, span, severity, fixes) in err_items {
             let mut d = Diagnostic::new_simple(
                 to_range(span.unwrap_or(Span {
                     data: (),
@@ -1796,6 +1815,12 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 msg,
             );
             d.severity = Some(severity);
+            if !fixes.is_empty() {
+                static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+                let id = NEXT_ID.fetch_add(1, Ordering::SeqCst).to_string();
+                d.data = Some(serde_json::Value::String(id.clone()));
+                quickfixes_for_uri.insert(id, fixes);
+            }
             diags.push(d);
         }
         for (idx, line) in surf.check_issues.iter() {
@@ -1824,7 +1849,7 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         self.client
             .publish_diagnostics(uri.clone(), diags, version);
         self.quickfix_map
-            .insert(uri_str.to_string(), HashMap::new());
+            .insert(uri_str.to_string(), quickfixes_for_uri);
         self.type_map.remove(uri_str);
     }
 
@@ -4615,7 +4640,7 @@ pub fn run_lsp_server() -> std::result::Result<(), Box<dyn Error + Sync + Send>>
     let connection = create_monitored_connection(connection);
 
     // Run the server and wait for the two threads to end.  The server starts
-    // on the performance twin unless `TYPORT_LSP_ENGINE=reference` or `=l13a`.
+    // on L13a unless `TYPORT_LSP_ENGINE` selects `reference` or `twin`.
     let backend = Backend::new_with_engine(Client { connection }, Engine::lsp_default());
     eprintln!("typort: lsp engine = {:?}", backend.engine);
     let _initialization_params = match backend.init() {
@@ -4728,6 +4753,23 @@ fn create_monitored_connection(connection: lsp_server::Connection) -> lsp_server
 
 #[cfg(test)]
 mod l13a_engine_tests;
+
+#[cfg(test)]
+mod engine_default_tests {
+    use super::Engine;
+
+    #[test]
+    fn lsp_default_engine_is_l13a_unless_explicitly_overridden() {
+        assert_eq!(Engine::lsp_engine_for_env(None), Engine::L13a);
+        assert_eq!(Engine::lsp_engine_for_env(Some("")), Engine::L13a);
+        assert_eq!(Engine::lsp_engine_for_env(Some("l13a")), Engine::L13a);
+        assert_eq!(Engine::lsp_engine_for_env(Some("L13A")), Engine::L13a);
+        assert_eq!(Engine::lsp_engine_for_env(Some("typo")), Engine::L13a);
+        assert_eq!(Engine::lsp_engine_for_env(Some("twin")), Engine::Twin);
+        assert_eq!(Engine::lsp_engine_for_env(Some("TWIN")), Engine::Twin);
+        assert_eq!(Engine::lsp_engine_for_env(Some("reference")), Engine::Reference);
+    }
+}
 
 #[cfg(test)]
 mod namespace_l2_tests {

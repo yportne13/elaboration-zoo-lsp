@@ -5,8 +5,9 @@
 //! objective 的硬门禁之一是「examples 5/5 逐字节」。但 `typort check` **只走参考版**——
 //! `src/bin/cli.rs:736` 明确写 `Backend::new_with_engine(Engine::Reference)`。
 //!
-//! ⇒ 那条门禁**从未验证过孪生引擎**，而孪生才是 **LSP 默认引擎**
-//! （`src/lib.rs` 的 `Engine::lsp_default()` 默认返回 `Engine::Twin`）。
+//! ⇒ 那条门禁**从未验证过孪生引擎**，而孪生 2026-12-18 前是 **LSP 默认引擎**
+//! （`src/lib.rs` 的 `Engine::lsp_default()` 曾默认返回 `Engine::Twin`）；现在默认是
+//! L13a，孪生仍可由 `TYPORT_LSP_ENGINE=twin` 显式选择，仍是产品面的一部分。
 //!
 //! 本套件补上这一格：用 `Backend` 以**两个引擎**各跑一遍 `examples/*.typort`，
 //! 断言 **error 级诊断数**一致。诊断**文本**允许不同——孪生的 Debug-Span 全零
@@ -79,8 +80,8 @@ fn twin_and_reference_agree_on_core_example_verdicts() {
 
         assert_eq!(
             r, t,
-            "{n}: 参考版 {r} 条 error 级诊断 vs 孪生 {t} 条 —— 孪生是 LSP 默认引擎\
-             （lib.rs lsp_default → Engine::Twin），判定必须一致。\
+            "{n}: 参考版 {r} 条 error 级诊断 vs 孪生 {t} 条 —— 孪生是可选 LSP 引擎\
+             （lib.rs lsp_default 2026-12-18 前默认 Engine::Twin），判定必须一致。\
              诊断文本的分叉见 docs/l13-twin-example-diag-divergence-2026-11-27.md"
         );
         checked += 1;
@@ -143,7 +144,7 @@ fn twin_and_reference_agree_on_hdl_example_verdicts() {
         assert_eq!(
             r, t,
             "examples/hdl/{n}: 参考版 {r} 条 error vs 孪生 {t} 条 —— \
-             孪生是 LSP 默认引擎，HDL 产品面判定必须一致"
+             孪生是可选 LSP 引擎，HDL 产品面判定必须一致"
         );
         checked += 1;
     }

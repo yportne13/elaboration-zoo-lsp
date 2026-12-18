@@ -1,5 +1,8 @@
 # L13a LSP 观察面现状（2026-12-15）
 
+> 2026-12-18 更新：canonical quickfix 已移植并接入（`docs/l13a-canonical-quickfix-2026-12-18.md`）；
+> 下文「quickfix/canonical 未接」等是 12-15 当时的状态。
+
 > 范围：**引擎侧 LSP 观察面**（`surface.rs` / `observe.rs` / 观察 push 站点 /
 > prelude 观察入口 / 公开 API）。产品 LSP 服务器现已可通过
 > `Engine::L13a` / `TYPORT_LSP_ENGINE=l13a`（扩展设置
@@ -79,7 +82,8 @@ inlay、元组元素 hover、failed_decls 通道、check_issues 通道、core pr
    `Engine::L13a` 已接入 `src/lib.rs` 的 prelude/解析/精化/诊断/hover/
    completion/inlay/goto/references/rename/expandMacro 路由，并由扩展设置
    `typort-hdl.cli-server.engine`（枚举值 `l13a`）和 `TYPORT_LSP_ENGINE=l13a`
-   切换。默认仍是 twin/reference，不改变旧行为。
+   切换。（2026-12-18 更新：默认已改为 L13a，见 docs/l13a-default-engine-2026-12-18.md；
+   上面是 12-15 时的状态。）
 2. **跨文件 / 命名空间类 LSP 特性**：references/rename/goto 跨文件、import
    别名、namespace 方法补全依赖 L13 的 package/import；L13a 语言面缺此层。
    单文件内的 references/rename/goto 与跨 prelude 的 def_span 已工作，但
@@ -103,7 +107,8 @@ inlay、元组元素 hover、failed_decls 通道、check_issues 通道、core pr
 ### 1. 后端接线（`src/lib.rs`）
 
 - `Engine::L13a`：`Engine::lsp_default()` / `from_env()` 识别
-  `TYPORT_LSP_ENGINE=l13a`；默认仍各自主机原样（CLI→twin、wasm→reference）。
+  `TYPORT_LSP_ENGINE=l13a`。（2026-12-18 更新：`lsp_default` 与扩展两宿主默认已
+  改为 L13a；`from_env` 未动，仍默认 reference。）
 - `L13a_hybrid` 模块改为随 lib 常编译（不再要求 `--features l13a` 才进产品）；
   Cargo feature `l13a` 只保留给 `bin/l13a` 判定矩阵入口。
 - 常驻 prelude：`L13a_hybrid::prelude::load_prelude_state(include_hdl)` 线程局部

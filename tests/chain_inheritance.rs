@@ -163,7 +163,8 @@ fn allow_lists_are_live_and_justified() {
 }
 /// 分类口径的回归钉（2026-11-27，R4）：**L13 的孪生不是封印镜像**，它的条目
 /// 不允许一律打 `FROZEN`。`src/L13_namespace/mod.rs` 的 `pub(crate) mod bump_spine_iter;`
-/// 没有 `#[cfg]`，`src/lib.rs` 的 `Engine::lsp_default()` 默认返回 `Engine::Twin`。
+/// 没有 `#[cfg]`：L13 孪生仍随默认构建编译，`twin_engine_tests` 直接以 `Engine::Twin`
+/// 跑它（2026-12-18 前它还是 `Engine::lsp_default()` 的默认引擎，现在是显式选项）。
 ///
 /// 这条钉的是 `tools/gen_allow.py` 的口径 bug：它曾把下一章路径
 /// （`src/L13_namespace`）用 `split("_")[0]` 取章号，得到 `"src/L13"` 永不匹配，
@@ -191,8 +192,9 @@ fn l13_twin_is_not_blanket_frozen() {
     }
     assert!(
         other > 0,
-        "allow-L13.tsv 把所有 {} 条孪生条目都标成 FROZEN —— L13 孪生是 LSP 默认引擎\
-         （lib.rs lsp_default → Engine::Twin），不是 L07–L12 那种 feature-gated 实验镜子。\
+        "allow-L13.tsv 把所有 {} 条孪生条目都标成 FROZEN —— L13 孪生未封印\
+         （默认编译，twin_engine_tests 直接选 Engine::Twin；2026-12-18 前是 LSP 默认引擎），\
+         不是 L07–L12 那种 feature-gated 实验镜子。\
          重跑 tools/gen_allow.py（它按层判断活性，L13 应产出 MORPHOSIS/ARCH-DIVERGED/REPLACED）",
         frozen
     );

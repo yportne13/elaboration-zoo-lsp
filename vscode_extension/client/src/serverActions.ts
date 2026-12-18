@@ -22,16 +22,14 @@ export const BACKEND_KEY = 'lsp-mode';
 
 /** Engine used when the setting has not been set explicitly. */
 const UNSET_ENGINE: Record<Backend, Engine> = {
-	// The CLI backend runs the L13 twin.  The web (wasm) backend defaults to
-	// the reference elaborator: the twin's resident state needs ~1.2 GB of the
-	// wasm module's hard 2 GiB linear-memory ceiling (the SharedArrayBuffer
-	// maximum) for one proof-sized file, and a guest that cannot grow dies as a
-	// `RuntimeError: unreachable` trap that the client never sees — the status
-	// bar keeps claiming "running" while the server is gone.  The reference
-	// path needs ~0.33 GB for the same file.  Opt back in per machine with
-	// `typort-hdl.cli-server.engine = "twin"`.
-	wasm: 'reference',
-	cli: 'twin',
+	// 2026-12-18: both hosts default to L13a.  Until then the CLI backend used
+	// the L13 twin and wasm used the reference engine (the twin's resident
+	// state could exceed the wasm module's 2 GiB linear-memory ceiling — the
+	// SharedArrayBuffer maximum — and a guest that cannot grow dies as a
+	// `RuntimeError: unreachable` trap).  Explicit `reference` / `twin`
+	// settings still opt back into either engine per machine.
+	wasm: 'l13a',
+	cli: 'l13a',
 };
 
 /**
@@ -45,7 +43,7 @@ function explicitEngine(): string | undefined {
 	return inspect?.workspaceFolderValue ?? inspect?.workspaceValue ?? inspect?.globalValue;
 }
 
-/** Explicit values opt in; anything else falls back to the reference engine. */
+/** Explicit values opt in; anything else falls back to the host default (L13a). */
 export function readEngine(backend: Backend): Engine {
 	const explicit = explicitEngine();
 	if (explicit !== undefined) {
