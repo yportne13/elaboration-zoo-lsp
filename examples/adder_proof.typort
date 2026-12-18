@@ -11,10 +11,17 @@
 //     trans   — transitivity of equality
 //     symm    — symmetry of equality
 //     cong    — congruence (apply a function to both sides)
+//     cong2   — two-argument congruence (used for the addition lemmas)
 //     calc    — chaining syntax for equality steps (expands to trans)
 // No tactic automation, no automation of any kind: every
 // arithmetic fact about Nat is either a prelude lemma or is
 // proved here by hand with pattern matching.
+//
+// Proof outline:
+//   * full_adder_ok checks the one-bit full adder for all 8 inputs.
+//   * vec_step is one generic induction step: it doubles the tail's
+//     induction hypothesis and plugs in full_adder_ok for the new head.
+//   * to_nat_snoc is proved for an arbitrary head bit (no Boolean split).
 //
 // What is proved:
 //   vec_adder_correct : to_nat(sum) + 2^n * carry = to_nat(a) + to_nat(b) + ci
@@ -71,119 +78,124 @@ def vec_adder[len: Nat](ci: Boolean, a: Vec[Boolean] len, b: Vec[Boolean] len): 
     }
 
 // ============================================================
-// 2. Arithmetic lemmas (all proved by pattern matching)
+// 2. Generic arithmetic lemmas
 // ============================================================
 
-// add_right_eq: a = b → a + c = b + c (congruence on the right operand)
-def add_right_eq(a: Nat, b: Nat, c: Nat, h: Eq a b): Eq (a + c) (b + c) =
-    match c {
-        case zero =>
-            let r: Eq (a + 0) (b + 0) = calc {
-                a + 0 = a by add_zero_right(a)
-                a = b by h
-                b = b + 0 by symm(add_zero_right(b))
-            };
-            r
-        case succ(k) => let ih = add_right_eq(a, b, k, h);
-            calc {
-                a + succ(k) = succ(a + k) by add_succ_right(a, k)
-                succ(a + k) = succ(b + k) by cong_succ(ih)
-                succ(b + k) = b + succ(k) by symm(add_succ_right(b, k))
-            }
-    }
+// add_right_eq: a = b → a + c = b + c — congruence on the right addend.
+// add_left_eq:  a = b → c + a = c + b — congruence on the left addend.
+// Both are one-line instances of the prelude's two-argument congruence.
+def add_right_eq[a: Nat, b: Nat, c: Nat](h: Eq a b): Eq (a + c) (b + c) =
+    cong2 nat_add h rfl
 
-// add_left_eq: a = b → c + a = c + b (congruence on the left operand, via add_comm)
-def add_left_eq(a: Nat, b: Nat, c: Nat, h: Eq a b): Eq (c + a) (c + b) =
+def add_left_eq[a: Nat, b: Nat, c: Nat](h: Eq a b): Eq (c + a) (c + b) =
+    cong2 nat_add rfl h
+
+// add_swap: (x+y)+z = (x+z)+y — swap the last two addends.
+def add_swap(x: Nat, y: Nat, z: Nat): Eq ((x + y) + z) ((x + z) + y) =
     calc {
-        c + a = a + c by add_comm(c, a)
-        a + c = b + c by add_right_eq(a, b, c, h)
-        b + c = c + b by symm(add_comm(c, b))
+        (x + y) + z = x + (y + z) by add_assoc(x, y, z)
+        x + (y + z) = x + (z + y) by add_left_eq(add_comm(y, z))
+        x + (z + y) = (x + z) + y by symm(add_assoc(x, z, y))
     }
 
-// double_distrib: double(x + y) = double(x) + double(y)
-// double(n) is defined as n + n, so this is a chain of assoc/comm rewrites.
+// add_medial: (x+y)+(z+w) = (x+z)+(y+w) — swap the two middle addends.
+def add_medial(x: Nat, y: Nat, z: Nat, w: Nat):
+    Eq ((x + y) + (z + w)) ((x + z) + (y + w)) =
+    calc {
+        (x + y) + (z + w) = ((x + y) + z) + w by symm(add_assoc(x + y, z, w))
+        ((x + y) + z) + w = ((x + z) + y) + w by add_right_eq(add_swap(x, y, z))
+        ((x + z) + y) + w = (x + z) + (y + w) by add_assoc(x + z, y, w)
+    }
+
+// double_distrib: double(x + y) = double(x) + double(y).
+// double(n) is n + n, so this is the medial law at (x, y, x, y).
 def double_distrib(x: Nat, y: Nat): Eq (double(x + y)) (double(x) + double(y)) =
-    calc {
-        double(x + y) = ((x + y) + x) + y by symm(add_assoc(x + y, x, y))
-        ((x + y) + x) + y = (x + (y + x)) + y by add_right_eq((x + y) + x, x + (y + x), y, add_assoc(x, y, x))
-        (x + (y + x)) + y = (x + (x + y)) + y by add_right_eq(x + (y + x), x + (x + y), y, add_left_eq(y + x, x + y, x, add_comm(y, x)))
-        (x + (x + y)) + y = ((x + x) + y) + y by add_right_eq(x + (x + y), (x + x) + y, y, symm(add_assoc(x, x, y)))
-        ((x + x) + y) + y = (x + x) + (y + y) by add_assoc(x + x, y, y)
-    }
+    add_medial(x, y, x, y)
 
-// double_mul: double(x) * z = double(x * z) — by induction on z
+// double_mul: double(x) * z = double(x * z) — push the doubling through *.
 def double_mul(x: Nat, z: Nat): Eq(double(x)*z, double(x*z)) =
-    match z {
-        case zero => rfl
-        case succ(n) => let ih = double_mul(x, n);
-            calc {
-                double(x) + double(x)*n = double(x) + double(x*n) by add_left_eq(double(x)*n, double(x*n), double(x), ih)
-                double(x) + double(x*n) = double(x + x*n) by symm(double_distrib(x, x*n))
-            }
+    calc {
+        double(x) * z = z * (x + x) by mul_comm(double(x), z)
+        z * (x + x) = z * x + z * x by mul_distrib_left(z, x, x)
+        z * x + z * x = x * z + x * z by cong2 nat_add (mul_comm(z, x)) (mul_comm(z, x))
     }
 
-// ps_mul: double(pow2(m)) * z = double(pow2(m) * z) — instance of double_mul
-// ("ps" = pow2-scaled: shifts the carry bit into the next column)
-def ps_mul(m: Nat, z: Nat): Eq(double(pow2(m))*z, double(pow2(m)*z)) =
-    double_mul(pow2(m), z)
+// The one-bit full adder: sum + 2*carry = a + b + ci, checked for all 8 inputs.
+def full_adder_ok(ci: Boolean, a: Boolean, b: Boolean):
+    Eq(bool_to_nat(full_adder(ci, a, b)._1) + double(bool_to_nat(full_adder(ci, a, b)._2)),
+       bool_to_nat(a) + bool_to_nat(b) + bool_to_nat(ci)) =
+    match (ci, a, b) {
+        case (false, false, false) => rfl
+        case (false, false, true) => rfl
+        case (false, true, false) => rfl
+        case (false, true, true) => rfl
+        case (true, false, false) => rfl
+        case (true, false, true) => rfl
+        case (true, true, false) => rfl
+        case (true, true, true) => rfl
+    }
 
-// add_succ_succ: (a+1) + (b+1) = a + b + 2 (the "+2" of two incremented halves)
-def add_succ_succ(a: Nat, b: Nat): Eq((a+1)+(b+1), a+b+2) = add_succ_left(a, b + 1)
-
-// double_add_one: double(x + y + 1) = double(x) + double(y) + 2
-// (carrying a 1 through a doubled column produces a 2)
-def double_add_one(x: Nat, y: Nat): Eq(double(x + y + 1), double(x) + double(y) + 2) =
-    trans(double_distrib(x + y, 1), add_right_eq(double(x + y), double(x) + double(y), 2, double_distrib(x, y)))
-
-// rearrange2_r: a + (b+1) + 1 = a + b + 2 — the carried 2 sits on the right
-def rearrange2_r(a: Nat, b: Nat): Eq(a + (b + 1) + 1, a + b + 2) = rfl
-
-// rearrange3_r: (a+1) + b + 1 = a + b + 2 — the carried 2 sits in the middle
-def rearrange3_r(a: Nat, b: Nat): Eq((a + 1) + b + 1, a + b + 2) = cong_succ(add_succ_left(a, b))
-
-// -------------------------------------------------------------------
-// Factored adder-step lemmas
-//
-// In vec_adder_correct the induction hypothesis has the shape
-//     sum_x + pow2(m) * carry_s = result_r
-// ("the sub-adder's sum plus the shifted carry-out equals the sub-sums"),
-// and the head column either doubles the sum (bit 0) or doubles-and-
-// increments it (bit 1). The three lemmas below push this shape
-// through one doubling step, keeping the proofs of the 8 cases short.
-// -------------------------------------------------------------------
-
-// add1_left: (a + b) + 1 = (a + 1) + b — moving the "+1" onto the left operand
-def add1_left(a: Nat, b: Nat): Eq ((a + b) + 1) ((a + 1) + b) = symm(add_succ_left(a, b))
-
-// double_step: if sum_x + pow2(m)*carry_s = result_r
-//   then double(sum_x) + double(pow2(m))*carry_s = double(result_r)
-// (sum bit = 0 ⇒ the next column is simply twice the current one)
-def double_step(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat, h: Eq (sum_x + pow2(m) * carry_s) result_r):
+// double_step: double the induction hypothesis without changing its meaning.
+def double_step(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat,
+                h: Eq (sum_x + pow2(m) * carry_s) result_r):
     Eq (double(sum_x) + double(pow2(m)) * carry_s) (double(result_r)) =
     calc {
-        double(sum_x) + double(pow2(m)) * carry_s = double(sum_x) + double(pow2(m) * carry_s) by add_left_eq(double(pow2(m)) * carry_s, double(pow2(m) * carry_s), double(sum_x), ps_mul(m, carry_s))
+        double(sum_x) + double(pow2(m)) * carry_s = double(sum_x) + double(pow2(m) * carry_s) by add_left_eq(double_mul(pow2(m), carry_s))
         double(sum_x) + double(pow2(m) * carry_s) = double(sum_x + pow2(m) * carry_s) by symm(double_distrib(sum_x, pow2(m) * carry_s))
         double(sum_x + pow2(m) * carry_s) = double(result_r) by cong(double, h)
     }
 
-// add1_step: if sum_x + pow2(m)*carry_s = result_r
-//   then (double(sum_x)+1) + double(pow2(m))*carry_s = double(result_r) + 1
-// (sum bit = 1 ⇒ the next column is twice the current one, plus one)
-def add1_step(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat, h: Eq (sum_x + pow2(m) * carry_s) result_r):
-    Eq ((double(sum_x) + 1) + double(pow2(m)) * carry_s) (double(result_r) + 1) =
+// double_step_s: the same, with an arbitrary sum bit added to the left side.
+def double_step_s(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat, s: Nat,
+                  h: Eq (sum_x + pow2(m) * carry_s) result_r):
+    Eq ((double(sum_x) + s) + double(pow2(m)) * carry_s) (double(result_r) + s) =
     calc {
-        (double(sum_x) + 1) + double(pow2(m)) * carry_s = (double(sum_x) + double(pow2(m)) * carry_s) + 1 by symm(add1_left(double(sum_x), double(pow2(m)) * carry_s))
-        (double(sum_x) + double(pow2(m)) * carry_s) + 1 = double(result_r) + 1 by add_right_eq(double(sum_x) + double(pow2(m)) * carry_s, double(result_r), 1, double_step(m, sum_x, carry_s, result_r, h))
+        (double(sum_x) + s) + double(pow2(m)) * carry_s = (double(sum_x) + double(pow2(m)) * carry_s) + s by add_swap(double(sum_x), s, double(pow2(m)) * carry_s)
+        (double(sum_x) + double(pow2(m)) * carry_s) + s = double(result_r) + s by add_right_eq(double_step(m, sum_x, carry_s, result_r, h))
     }
 
-// add1_step2: like add1_step, but the target is written as the sum of
-// the two halves plus one — the "sum bit = 1, no extra carry" column shape.
-def add1_step2(m: Nat, sum_x: Nat, carry_s: Nat, nat_a: Nat, nat_b: Nat, ih: Eq (sum_x + pow2(m) * carry_s) (nat_a + nat_b)):
-    Eq ((double(sum_x) + 1) + double(pow2(m)) * carry_s) ((double(nat_a) + double(nat_b)) + 1) =
+// column_plug: use the one-bit identity on the head column.
+def column_plug(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat, carry_o: Nat, sum_bit: Nat,
+                bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq(double(nat_a + nat_b + carry_o) + sum_bit,
+       (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c)) =
     calc {
-        (double(sum_x) + 1) + double(pow2(m)) * carry_s = double(nat_a + nat_b) + 1 by add1_step(m, sum_x, carry_s, nat_a + nat_b, ih)
-        double(nat_a + nat_b) + 1 = (double(nat_a) + double(nat_b)) + 1 by add_right_eq(double(nat_a + nat_b), double(nat_a) + double(nat_b), 1, double_distrib(nat_a, nat_b))
+        double(nat_a + nat_b + carry_o) + sum_bit = (double(nat_a + nat_b) + double(carry_o)) + sum_bit by add_right_eq(double_distrib(nat_a + nat_b, carry_o))
+        (double(nat_a + nat_b) + double(carry_o)) + sum_bit = double(nat_a + nat_b) + (double(carry_o) + sum_bit) by add_assoc(double(nat_a + nat_b), double(carry_o), sum_bit)
+        double(nat_a + nat_b) + (double(carry_o) + sum_bit) = double(nat_a + nat_b) + (sum_bit + double(carry_o)) by add_left_eq(add_comm(double(carry_o), sum_bit))
+        double(nat_a + nat_b) + (sum_bit + double(carry_o)) = double(nat_a + nat_b) + (bit_a + bit_b + bit_c) by add_left_eq(bit)
+        double(nat_a + nat_b) + (bit_a + bit_b + bit_c) = (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c) by add_right_eq(double_distrib(nat_a, nat_b))
     }
+
+// column_regroup: reassociate the right-hand side into the goal's shape:
+//   (double(a) + double(b)) + (x + y + z) = (double(a) + x) + (double(b) + y) + z.
+def column_regroup(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat):
+    Eq((double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c),
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    calc {
+        (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c) = ((double(nat_a) + double(nat_b)) + (bit_a + bit_b)) + bit_c by symm(add_assoc(double(nat_a) + double(nat_b), bit_a + bit_b, bit_c))
+        ((double(nat_a) + double(nat_b)) + (bit_a + bit_b)) + bit_c = (((double(nat_a) + double(nat_b)) + bit_a) + bit_b) + bit_c by add_right_eq(symm(add_assoc(double(nat_a) + double(nat_b), bit_a, bit_b)))
+        (((double(nat_a) + double(nat_b)) + bit_a) + bit_b) + bit_c = (((double(nat_a) + bit_a) + double(nat_b)) + bit_b) + bit_c by add_right_eq(add_right_eq(add_swap(double(nat_a), double(nat_b), bit_a)))
+        (((double(nat_a) + bit_a) + double(nat_b)) + bit_b) + bit_c = ((double(nat_a) + bit_a) + (double(nat_b) + bit_b)) + bit_c by cong2 nat_add (add_assoc(double(nat_a) + bit_a, double(nat_b), bit_b)) (refl(bit_c))
+    }
+
+// column_step: column_plug followed by column_regroup.
+def column_step(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat, carry_o: Nat, sum_bit: Nat,
+                bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq(double(nat_a + nat_b + carry_o) + sum_bit,
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    trans(column_plug(nat_a, nat_b, bit_a, bit_b, bit_c, carry_o, sum_bit, bit), column_regroup(nat_a, nat_b, bit_a, bit_b, bit_c))
+
+// vec_step: one induction step of vec_adder_correct — combine the tail's
+// induction hypothesis ih with the one-bit identity bit for the new head.
+def vec_step(m: Nat, sum_x: Nat, carry_s: Nat, nat_a: Nat, nat_b: Nat, carry_o: Nat,
+             sum_bit: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat,
+             ih: Eq (sum_x + pow2(m) * carry_s) (nat_a + nat_b + carry_o),
+             bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq((double(sum_x) + sum_bit) + double(pow2(m)) * carry_s,
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    trans(double_step_s(m, sum_x, carry_s, nat_a + nat_b + carry_o, sum_bit, ih),
+          column_step(nat_a, nat_b, bit_a, bit_b, bit_c, carry_o, sum_bit, bit))
 
 // ============================================================
 // 3. snoc & vec_add: appending the final carry bit
@@ -196,9 +208,8 @@ def snoc[len: Nat](v: Vec[Boolean] len, x: Boolean): Vec[Boolean] (succ(len)) =
         case cons(y, ys) => cons(y, snoc(ys, x))
     }
 
-// vec_add(a, b) = full (len+1)-bit sum of two len-bit numbers:
-// the ripple-carry adder with no input carry, and the final carry-out
-// snoc'd as the most significant bit.
+// vec_add(a, b) = full (len+1)-bit sum: the ripple-carry adder with no input
+// carry, and the final carry-out snoc'd as the most significant bit.
 def vec_add[len: Nat](a: Vec[Boolean] len, b: Vec[Boolean] len): Vec[Boolean] (succ(len)) =
     snoc(vec_adder(false, a, b)._1, vec_adder(false, a, b)._2)
 
@@ -209,22 +220,12 @@ def vec_add[len: Nat](a: Vec[Boolean] len, b: Vec[Boolean] len): Vec[Boolean] (s
 // vec_adder_correct: the ripple-carry adder computes the real sum:
 //   to_nat(sum) + pow2(n) * carry = to_nat(a) + to_nat(b) + bool_to_nat(ci)
 //
-// Proof strategy — induction on n, then case analysis on the
-// 2^3 = 8 combinations of (ci, abit, bbit) at the head column:
-//
-//   * The head full adder's sum bit chooses the column shape:
-//       sum = 0  ->  s1 = double(sum_x) + carry_weight       (double_step)
-//       sum = 1  ->  s2 = (double(sum_x) + 1) + carry_weight (add1_step)
-//     where carry_weight = double(pow2(m)) * carry_s, and the
-//     induction hypothesis ih : sum_x + pow2(m)*carry_s = nat_a + nat_b
-//     is plugged in as the result_r.
-//   * The head adder's carry-out co becomes the input carry of the
-//     sub-adder, i.e. it is already inside sum_x / carry_s — so the
-//     sub-adder correctness (ih) covers the tail automatically.
-//   * On the target side, double(nat_a) + double(nat_b) is rearranged
-//     with the "2 = 1 + 1" lemmas (double_add_one, add_succ_succ,
-//     rearrange2_r, rearrange3_r, add1_left) to match the column shape;
-//     a carry-out of 1 means the next column starts from result_r + 1.
+// Induction on n.  The successor step still matches the three input bits
+// (L13a needs them constructor-shaped to reduce the Boolean gates), but
+// every arm calls the same generic vec_step: double_step_s lifts the tail's
+// induction hypothesis through the doubling and column_step plugs in the
+// head's one-bit identity full_adder_ok(ci, abit, bbit).  The arithmetic is
+// proved once in vec_step, not repeated per case.
 def vec_adder_correct[n: Nat](ci: Boolean, a: Vec[Boolean] n, b: Vec[Boolean] n):
     Eq(to_nat(vec_adder(ci, a, b)._1) + pow2(n) * bool_to_nat(vec_adder(ci, a, b)._2),
        to_nat(a) + to_nat(b) + bool_to_nat(ci)) =
@@ -237,84 +238,31 @@ def vec_adder_correct[n: Nat](ci: Boolean, a: Vec[Boolean] n, b: Vec[Boolean] n)
         }
         case succ(m) => match (a, b) {
             case (cons(abit, arest), cons(bbit, brest)) =>
-                let (nat_a, nat_b) = (to_nat(arest), to_nat(brest));
-                let result_r = nat_a + nat_b;
-                let (double_a, double_b) = (double(nat_a), double(nat_b));
                 let co = full_adder(ci, abit, bbit)._2;
-                let (sum_x, carry_s) = (to_nat(vec_adder(co, arest, brest)._1), bool_to_nat(vec_adder(co, arest, brest)._2));
+                let sum_bit = full_adder(ci, abit, bbit)._1;
+                let nat_a = to_nat(arest);
+                let nat_b = to_nat(brest);
+                let sum_x = to_nat(vec_adder(co, arest, brest)._1);
+                let carry_s = bool_to_nat(vec_adder(co, arest, brest)._2);
                 let ih = vec_adder_correct(co, arest, brest);
-                let carry_weight = double(pow2(m)) * carry_s;
-                let s1 = double(sum_x) + carry_weight;
-                let s2 = (double(sum_x) + 1) + carry_weight;
                 match (ci, abit, bbit) {
-                    // (F,F,F): sum=0, co=0 — plain doubling, both halves unchanged
-                    case (false, false, false) =>
-                        let ret: Eq(s1, double_a + double_b) =
-                            calc {
-                                double(sum_x) + double(pow2(m)) * carry_s = double(nat_a + nat_b) by double_step(m, sum_x, carry_s, result_r, ih)
-                                double(nat_a + nat_b) = double(nat_a) + double(nat_b) by double_distrib(nat_a, nat_b)
-                            };
-                        ret
-                    // (F,F,T): sum=1, co=0 — the +1 lands on the right half
-                    case (false, false, true) =>
-                        let ret: Eq(s2, double_a + (double_b + 1)) =
-                            calc {
-                                (double(sum_x) + 1) + double(pow2(m)) * carry_s = (double(nat_a) + double(nat_b)) + 1 by add1_step2(m, sum_x, carry_s, nat_a, nat_b, ih)
-                                (double(nat_a) + double(nat_b)) + 1 = double(nat_a) + (double(nat_b) + 1) by add_assoc(double_a, double_b, 1)
-                            };
-                        ret
-                    // (F,T,F): sum=1, co=0 — the +1 lands on the left half
-                    case (false, true, false) =>
-                        let ret: Eq(s2, (double_a + 1) + double_b) =
-                            calc {
-                                (double(sum_x) + 1) + double(pow2(m)) * carry_s = (double(nat_a) + double(nat_b)) + 1 by add1_step2(m, sum_x, carry_s, nat_a, nat_b, ih)
-                                (double(nat_a) + double(nat_b)) + 1 = (double(nat_a) + 1) + double(nat_b) by add1_left(double_a, double_b)
-                            };
-                        ret
-                    // (F,T,T): sum=0, co=1 — both +1s merge into +2, carried one column up
-                    case (false, true, true) =>
-                        let ret: Eq(s1, (double_a + 1) + (double_b + 1)) =
-                            calc {
-                                double(sum_x) + double(pow2(m)) * carry_s = double(result_r + 1) by double_step(m, sum_x, carry_s, result_r + 1, ih)
-                                double(nat_a + nat_b + 1) = double(nat_a) + double(nat_b) + 2 by double_add_one(nat_a, nat_b)
-                                double(nat_a) + double(nat_b) + 2 = (double(nat_a) + 1) + (double(nat_b) + 1) by symm(add_succ_succ(double_a, double_b))
-                            };
-                        ret
-                    // (T,F,F): sum=1, co=0 — the input carry supplies the +1 directly
-                    case (true, false, false) => add1_step2(m, sum_x, carry_s, nat_a, nat_b, ih)
-                    // (T,F,T): sum=0, co=1 — the +1 of ci propagates into the carry
-                    case (true, false, true) =>
-                        let ret: Eq(s1, double_a + (double_b + 1) + 1) =
-                            calc {
-                                double(sum_x) + double(pow2(m)) * carry_s = double(result_r + 1) by double_step(m, sum_x, carry_s, result_r + 1, ih)
-                                double(nat_a + nat_b + 1) = double(nat_a) + double(nat_b) + 2 by double_add_one(nat_a, nat_b)
-                                double(nat_a) + double(nat_b) + 2 = double(nat_a) + (double(nat_b) + 1) + 1 by symm(rearrange2_r(double_a, double_b))
-                            };
-                        ret
-                    // (T,T,F): sum=0, co=1 — same, with the carried 2 in the middle
-                    case (true, true, false) =>
-                        let ret: Eq(s1, (double_a + 1) + double_b + 1) =
-                            calc {
-                                double(sum_x) + double(pow2(m)) * carry_s = double(result_r + 1) by double_step(m, sum_x, carry_s, result_r + 1, ih)
-                                double(nat_a + nat_b + 1) = double(nat_a) + double(nat_b) + 2 by double_add_one(nat_a, nat_b)
-                                double(nat_a) + double(nat_b) + 2 = (double(nat_a) + 1) + double(nat_b) + 1 by symm(rearrange3_r(double_a, double_b))
-                            };
-                        ret
-                    // (T,T,T): sum=1, co=1 — both +1s and the carry: +2 shifted up, +1 kept
-                    case (true, true, true) =>
-                        let ret: Eq(s2, ((double_a + 1) + (double_b + 1)) + 1) =
-                            calc {
-                                (double(sum_x) + 1) + double(pow2(m)) * carry_s = double(result_r + 1) + 1 by add1_step(m, sum_x, carry_s, result_r + 1, ih)
-                                double(nat_a + nat_b + 1) + 1 = ((double(nat_a) + 1) + (double(nat_b) + 1)) + 1 by add_right_eq(double(nat_a + nat_b + 1), (double_a + 1) + (double_b + 1), 1, trans(double_add_one(nat_a, nat_b), symm(add_succ_succ(double_a, double_b))))
-                            };
-                        ret
+                    case (false, false, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (false, false, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (false, true, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (false, true, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (true, false, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (true, false, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (true, true, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
+                    case (true, true, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat(co), bool_to_nat(sum_bit), bool_to_nat(abit), bool_to_nat(bbit), bool_to_nat(ci), ih, full_adder_ok(ci, abit, bbit))
                 }
         }
     }
 
 // to_nat_snoc: appending a bit at the MSB side gives it weight 2^len:
 //   to_nat(snoc(v, x)) = to_nat(v) + pow2(len) * bool_to_nat(x)
-// Proved by induction on len, with the head bit deciding double vs double+1.
+// The successor case is proved for an arbitrary head bit b and appended
+// bit x (no 4-way Boolean split): rewrite with the induction hypothesis,
+// pull the doubling out of the addition, then rotate the last addend.
 def to_nat_snoc[len: Nat](v: Vec[Boolean] len, x: Boolean):
     Eq(to_nat(snoc(v, x)), to_nat(v) + pow2(len) * bool_to_nat(x)) =
     match len {
@@ -322,34 +270,21 @@ def to_nat_snoc[len: Nat](v: Vec[Boolean] len, x: Boolean):
             case (nil, false) => rfl
             case (nil, true) => rfl
         }
-        case succ(k) => match (v, x) {
-            // head bit 0: snoc stays inside the doubled tail
-            case (cons(false, ys), false) =>
-                cong(double, to_nat_snoc(ys, false))
-            // head bit 0, appended bit 1: the weight 2^(k+1) is the doubled tail
-            case (cons(false, ys), true) =>
-                let r: Eq (double(to_nat(snoc(ys, true)))) (double(to_nat(ys)) + double(pow2(k))) = calc {
-                    double(to_nat(snoc(ys, true))) = double(to_nat(ys) + pow2(k) * bool_to_nat(true)) by cong(double, to_nat_snoc(ys, true))
-                    double(to_nat(ys) + pow2(k) * bool_to_nat(true)) = double(to_nat(ys)) + double(pow2(k)) by double_distrib(to_nat(ys), pow2(k))
-                };
-                r
-            // head bit 1, appended bit 0: double + 1
-            case (cons(true, ys), false) =>
-                cong_succ(cong(double, to_nat_snoc(ys, false)))
-            // head bit 1, appended bit 1: (2*tail + 1) + 2^(k+1) = 2*(tail + 2^k) + 1
-            case (cons(true, ys), true) =>
+        case succ(k) => match v {
+            case cons(b, ys) =>
                 calc {
-                    succ(double(to_nat(snoc(ys, true)))) = succ(double(to_nat(ys) + pow2(k) * bool_to_nat(true))) by cong_succ(cong(double, to_nat_snoc(ys, true)))
-                    double(to_nat(ys) + pow2(k)) + 1 = (double(to_nat(ys)) + 1) + double(pow2(k)) by symm(add1_step(k, to_nat(ys), 1, to_nat(ys) + pow2(k), rfl))
+                    double(to_nat(snoc(ys, x))) + bool_to_nat(b) = double(to_nat(ys) + pow2(k) * bool_to_nat(x)) + bool_to_nat(b) by cong2 nat_add (cong(double, to_nat_snoc(ys, x))) rfl
+                    double(to_nat(ys) + pow2(k) * bool_to_nat(x)) + bool_to_nat(b) = (double(to_nat(ys)) + double(pow2(k) * bool_to_nat(x))) + bool_to_nat(b) by add_right_eq(double_distrib(to_nat(ys), pow2(k) * bool_to_nat(x)))
+                    (double(to_nat(ys)) + double(pow2(k) * bool_to_nat(x))) + bool_to_nat(b) = (double(to_nat(ys)) + double(pow2(k)) * bool_to_nat(x)) + bool_to_nat(b) by add_right_eq(add_left_eq(symm(double_mul(pow2(k), bool_to_nat(x)))))
+                    (double(to_nat(ys)) + double(pow2(k)) * bool_to_nat(x)) + bool_to_nat(b) = (double(to_nat(ys)) + bool_to_nat(b)) + double(pow2(k)) * bool_to_nat(x) by add_swap(double(to_nat(ys)), double(pow2(k)) * bool_to_nat(x), bool_to_nat(b))
                 }
         }
     }
 
 // vec_add_correct: the full-width adder is correct:
 //   to_nat(vec_add(a, b)) = to_nat(a) + to_nat(b)
-// i.e. vec_add's (len+1)-bit result evaluates to the exact sum.
-// Proof: to_nat_snoc (the appended carry has weight 2^len) followed
-// by vec_adder_correct with ci = false.
+// to_nat_snoc puts the final carry at weight 2^len, then vec_adder_correct
+// applies with ci = false.
 def vec_add_correct[len: Nat](a: Vec[Boolean] len, b: Vec[Boolean] len):
     Eq(to_nat(vec_add(a, b)), to_nat(a) + to_nat(b)) =
     calc {
