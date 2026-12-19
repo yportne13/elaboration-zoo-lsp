@@ -1,0 +1,450 @@
+# HDL 类型化电路核心（typed core）设计草案
+
+> 状态：设计草案；S1 原型已落地（见 §10），when/宽度机制调查结论见 §11/§12。现有 HDL 路径未改。
+> 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
+> 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
+> 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
+> 最终目标仍是形式化 Verilog 语义；本稿只把「核心到语义」这一段钉住，并说明它如何为 printer 保持性定理铺路。
+
+---
+
+## 0. 位置与纪律
+
+```
+友好表面语法（Verilog/SpinalHDL 风格：module / := / when / for / 命名）
+   │  elaboration：宏脱糖、类型/宽度检查、名称管理（builder 在这里，允许副作用）
+   ▼
+类型化电路核心 IR（纯、一等、显式宽度、算子枚举、顺序无关）
+   ├─ denotation ⟦·⟧ → 数学语义
+   ├─ Satisfies / Verified 契约与证明
+   └─ printer → Verilog 文本（以后证它保持语义）
+```
+
+三条纪律：
+
+1. **副作用只属于构造，不属于被构造的电路。** surface 仍可写成命令式样子；有语义的对象是 builder 产出的核心项。
+2. **每个节点自带类型与宽度，不依赖上下文。** 隐式宽度规则在降级时全部物化为显式节点（扩展、截断、拼接）。
+3. **核心是唯一真相源。** 打印、语义、证明都读同一个 `CombCore`；不再让 `ModuleTree`/`Expr` 同时充当打印 IR 与“语义 IR”。
+
+本稿不涉及：时序（reg/时钟/复位/CDC/mem）、层次实例与契约复合、Bundle/Vec 聚合、黑盒、`assert`。它们在第 8 节列为后续切片。
+
+---
+
+## 1. 为什么不能直接解释现在的 `Expr`/`ModuleTree`
+
+做最小样例的过程中确认了四个具体障碍：
+
+| # | 现状 | 影响 |
+|---|---|---|
+| 1 | `Expr.binary(lhs, op: String, rhs)` 无类型；宽度只存在于构造时的 `UInt[w]` 等包装类型里（`hdl-core.typort:194-328`） | 写不出类型正确的 `denot : Expr -> ...`：`+`、`<`、`!` 的意义都取决于操作数类型，节点本身没带 |
+| 2 | 类型重标不产生节点：如 `UInt.resize[newWidth]` 仅返回同 `expr` 的新包装（`hdl-ops.typort:600-603`），零扩展 `+^` 是构造期拼的 `{1'b0,a}+b`（`:90-95`） | 「核心表达式宽度」与「节点结构」脱钩；语义与打印都得反推/依赖 Verilog 上下文 |
+| 3 | `addWhenContext` 把整条 when 链折叠进每一条赋值的条件（`hdl-core.typort:614-628`、`:734-737`），链结构丢失：`otherwise` 只是折好的 `!sel` | 想把 `when sel { y:=a } otherwise { y:=b }` 降成 `mux(sel,a,b)` 并证明完备，就得先证 `sel ∨ ¬sel` 之类的布尔恒等式——不必要且脆弱。降级需要**结构化的控制流** |
+| 4 | builder 靠全局可变状态展开，结果树是不透明运行值 | 固定宽度的语义可以做；「任意 w」的归纳证明需要生成器本身是纯的、按参数结构递归的（和 `vec_adder` 一样） |
+
+---
+
+## 2. 核心类型与值
+
+### 2.1 类型标签 `HType`
+
+核心只保留标量位向量类型（Bundle/Stream 作为 surface 聚合，降级前展平成命名端口/信号）：
+
+```typort
+enum HType {
+    hBool
+    hBits(w: Nat)
+    hUInt(w: Nat)
+    hSInt(w: Nat)
+}
+```
+
+宽度的 `Nat` 与 surface 的 `UInt[w]` 参数一致：可以是具体数，也可以是证明里的变量 `w`（用于参数化定理）。
+
+### 2.2 值域：统一用 LSB-first 的 `Vec[Boolean] w`
+
+```
+Val[hBool]       = Boolean
+Val[hUInt w]     = Val[hSInt w] = Val[hBits w] = Vec[Boolean] w   -- 下标 0 = LSB
+```
+
+取 LSB-first 是刻意与现有 `adder_proof.typort` 的 `Vec[Boolean] n`（`to_nat`、`pow2`、逐列引理）对齐，
+直接复用那套证明。`UInt`/`SInt` 的区别只体现在算术/比较算子的解释上，不在表示上：
+`to_nat` 解码无符号值；`SInt` 用补码解码（最高位权重为负）。
+
+约定写进文档并在核心层只维护一处：位向量 `v` 的 `v[0]` 是最低位；`eExtract(e, hi, lo)` 取 `e` 的第 `lo..hi` 位；
+`eConcat(hi, lo)`（surface 的 `hi ## lo`）的结果是 LSB-first 的 `lo` 位后接 `hi` 位（即 Verilog `{hi, lo}` 的位序）。
+
+### 2.3 类型化表达式 `TExpr(t: HType)`
+
+目标形态是索引归纳族（GADT）——构造子的结果索引固定其结果类型；Typort 已有索引归纳族（`Vec[T](len)` 等），
+但按下标枚举值索引的具体编码（S1 要验证）可能需退化为按种类分层的结构 + 带标签的存在包装。
+下面只固定**节点集合与类型规则**，不绑定实现语法：
+
+```typort
+-- 示意：每个构造子末尾是它的结果类型索引
+enum TExpr(t: HType) {
+    eBool(b: Boolean)                                              -- hBool 常量
+    eLit(w: Nat, bits: Vec[Boolean] w)                             -- 定宽常量（hBits/hUInt/hSInt w）
+    eVar(id: SigId)                                                -- 读信号，类型取 id 的声明类型
+
+    -- Bool 逻辑
+    eNot(a: TExpr(hBool))
+    eAnd/eOr/eXor(a: TExpr(hBool), b: TExpr(hBool))
+
+    -- 位向量运算（同宽，t ∈ {hBits w, hUInt w, hSInt w}）
+    eBitNot(a: TExpr(t))
+    eBitAnd/eBitOr/eBitXor(a: TExpr(t), b: TExpr(t))
+
+    -- 结构：位选 / 切片 / 拼接 / 显式宽度转换
+    eExtract(e: TExpr(t), lo: Nat, hi: Nat)          -- 结果类型显式：Bits(k) 或同 kind（规则见 §3 表）
+    eConcat(hi: TExpr(t1), lo: TExpr(t2))            -- 结果宽 = w1 + w2
+    eZext / eSext(e) / eTrunc(e)                     -- 显式位宽转换，结果宽写在节点
+
+    -- 多路选择（条件 Bool，两个分支同类型）
+    eMux(c: TExpr(hBool), a: TExpr(t), b: TExpr(t))
+
+    -- 数值原子的首批规划（M1 先不实现，语义表先定）
+    eAdd/eSub/eMul(...)  eEq/eNeq/eLt/eLe/...
+}
+```
+
+要点：
+
+- **常量必带宽度**；核心不存在无宽字面量。surface 的 Nat 字面量在 `Into[UInt[w]]` 时定宽并物化为 `eLit(w, …)`
+  （值按位宽截取，语义总是明确的；是否报溢出是 surface 检查的事，不进入核心语义）。
+- **运算的结果宽度是节点的一部分**，不由目标表达式或 Verilog 上下文决定。
+- **宽度改变必走显式节点**：`+^` 降为 `eAdd(w+1, eZext(eLit(0)…a), eZext(…b))`；`resize` 按方向降为 `eZext/eSext/eTrunc`。
+- **M1 最小算子集**：`eBool · eLit · eVar · eNot · eAnd · eOr · eXor · eMux · eExtract · eConcat`。
+  `eBitXor/eBitAnd/eBitOr` 等位运算以及 `eAdd` 等数值原子按同一规则加表；加法器最小样例只用到上面的集合。
+
+---
+
+## 3. 算子语义表（会与 printer 逐条对拍）
+
+`eval(t, e, env)` 对表达式结构递归；每个原子的语义在核心层定义一次，是**唯一的规范**。
+下表记位向量为 LSB-first 的 `Vec[Boolean] w`；`b2n`、`n2b(w, ·)` 为 `Boolean/Vec` 与 `Nat` 的编解码，
+`to_nat` 即现有 `adder_proof.typort:59-63` 的定义：`to_nat(cons(b, rest)) = 2*to_nat(rest) + bool_to_nat(b)`。
+
+| 节点 | 语义（在 `env` 下） |
+|---|---|
+| `eBool(b)` | `b` |
+| `eLit(w, bits)` | `bits`（按目标 `HType` 解释；`hUInt`/`hSInt` 只是重新解读同样的位） |
+| `eVar(id)` | `env(id)` |
+| `eNot(a)` | `¬a` |
+| `eAnd/eOr/eXor` | 对应布尔函数 |
+| `eBitNot(a)` | 逐位取反 |
+| `eBitAnd/eBitOr/eBitXor` | 逐位运算 |
+| `eMux(c,a,b)` | `c = true` 取 `a`，否则取 `b` |
+| `eExtract(e, lo, hi)` | 取 `e[lo..hi]`（长度 `hi-lo+1`）；结果 kind 按 surface `slice` 规则（UInt→hUInt、SInt→hSInt、Bits→hBits；位选 `apply[i]`→hBool） |
+| `eConcat(hi,lo)` | LSB-first：`lo` 的位在前，`hi` 的位在后 |
+| `eZext(w→w')` / `eSext(w→w')` / `eTrunc(w→w')` | 零扩展 / 符号位补全 / 取低 `w'` 位 |
+| `eAdd(w)`（UInt） | `n2b(w, (to_nat(a) + to_nat(b)) mod 2^w)`，结果宽 `w`（回绕是语义的一部分） |
+| `eSub/eMul/…` | 同理按模 `2^w`/对应积宽度规则定义 |
+| `eEq/eNeq/eLt/…` | 按操作数 kind 的 `to_nat`/补码值比较；结果 `hBool` |
+
+**注意**：数学加法在 spec 里是 `Nat` 的 `+`，硬件 `add[w]` 是 mod `2^w`。这是 `+` 与 `+^` 的分界，两者在证明里绝不能混用。
+
+---
+
+## 4. 组合模块核心 `CombCore`
+
+```typort
+enum SigDir { dIn; dOut; dInternal }
+
+struct CoreSig {
+    id: SigId            -- 唯一编号（Nat）；语义身份，名字只是元数据
+    name: String         -- 打印/诊断用
+    ty: HType
+    dir: SigDir
+}
+
+struct Def {
+    target: SigId
+    rhs: TExpr(ty(target))
+}
+
+struct CombCore {
+    name: String              -- 打印用
+    sigs: Vec[CoreSig]        -- id 与 Vec 下标一致（或提供查表）
+    defs: Vec[Def]
+}
+```
+
+良构条件（降级/构造时检查，不满足就出诊断、**不产生可被证明的核**）：
+
+1. 每个非输入信号（内部线、输出）**恰好**有一条 `def`；输入信号没有 `def`。
+2. 所有 `eVar(id)` 指向已声明信号；有 `def` 的依赖图无环（DAG）。
+3. 输出信号存在且被定义；没有 reg、没有多驱动。
+
+语义与语句书写顺序、源码顺序无关：
+
+```
+Env = (id: SigId) -> Val[ty(id)]
+
+denot(M) : (∀ 输入端口 p, Val[ty(p)]) -> (∀ 输出端口 q, Val[ty(q)])
+```
+
+定义：把输入值放进 `env`，按任一拓扑序求值 `defs`（DAG 保证结果唯一），读出输出。
+每个函数只依赖 DAG；这是纯 Typort 可定义的函数，也是内核以后要检查的命题的语义基础。
+
+---
+
+## 5. Surface → 核心的降级规则（组合子集）
+
+| surface | 核心 | 备注 |
+|---|---|---|
+| `input x = T[w]` / `output y = T[w]` | `CoreSig{id, name, ty, dIn/dOut}` | 分配唯一 id |
+| `let x = T[w]`（硬件声明） | 内部 `CoreSig` | — |
+| `let z = e`（表达式绑定） | 物化为内部 wire `z`，`def z = ⟦e⟧` | 保留名字便于打印；语义上透明，后续可内联 |
+| `y := e`（y 为线/输出） | `def y = ⟦e⟧` | 同一目标多条驱动在良构检查报错 |
+| `x := e`（x 为 reg） | —（不在本子集） | 时序切片再定义 |
+| `a + b`（UInt/UInt，结果 UInt[w]） | `eAdd(w,a,b)` | 回绕语义在算子内 |
+| `a +^ b`（UInt） | `eAdd(w+1, eZext(w→w+1,a), eZext(w→w+1,b))` | SInt 版两边 `eSext` |
+| `a ## b` | `eConcat(a,b)` | a 为高位 |
+| `a[i]` / `a.slice[hi,lo]` | `eExtract(a,i,i)` / `eExtract(a,lo,hi)` | |
+| `c.mux(a,b)` / 三目 | `eMux(⟦c⟧, ⟦a⟧, ⟦b⟧)` | 条件必须是 `hBool` |
+| `resize[newWidth]` | `eZext`/`eSext`/`eTrunc` | 按源/目标的 kind 与宽窄；不再是类型重标 |
+| `when c { A } elsewhen c2 { B } otherwise { C }` | 对每个被赋值目标构造 `eMux(c, ⟦A⟧, eMux(c2, ⟦B⟧, ⟦C⟧))` | **需要链结构**，见下 |
+| `switch sel { is v { A } … default { D } }` | 降为嵌套 `eMux(eEq(sel,v), ⟦A⟧, …)` | 后续切片 |
+| `for i in lo until hi { B }` | elaboration 期展开，每轮独立 id 与名字后缀 | 核心无循环 |
+| `<>`、Bundle 字段赋值 | 先按字段展平成逐字段赋值再降级 | 后续切片 |
+| `assert(...)` | 不属于核心语义 | 仿真/断言事务 |
+
+### 5.1 `when` 的关键结论：保留链结构，别折进每条赋值
+
+现状：`when c { x := a } otherwise { x := b }` 在记录时已变成两条独立语句，条件分别是 `sel` 和 `!sel`
+（`whenBegin`/`whenOtherwiseBegin`/`wrapDefaults` + `addWhenContext`，`hdl-core.typort:538-628`）。
+降级若从这种折叠后的条件出发，要证明 `mux` 链覆盖所有情况就不得不做布尔完备性推理。
+
+因此二选一（倾向前者）：
+
+1. **构造期直接产核心项**：`when` 宏保留为结构化语句节点（或在发射 core 表达式时直接生成 `eMux`），条件按源码写的 `c`、`c2`、… 使用，`otherwise` 是显式 else 默认支，而不是 `!c`。
+2. 保留现有扁平记录，但在旁边记录链结构（branch id / 分支嵌套树），降级时重建。
+
+同时定下完备性规则：目标在全部路径上都有定义（有显式默认、或外层已有无条件赋值、或 when/otherwise 完整）才允许进入核心；
+否则是锁存器（surface 自检的 HDL032 域），拒绝并给诊断。嵌套 when 按「外层条件 ∧ 内层链」组合，逐目标合并成单个 mux 表达式。
+
+---
+
+## 6. 手算样例
+
+### 6.1 `mux2`：when/otherwise → eMux
+
+```typort
+module mux2 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel { y := a } otherwise { y := b }
+}
+```
+
+核心（id 任意，仅示范）：
+
+```
+sigs: a#0 hUInt 8 dIn; b#1 hUInt 8 dIn; sel#2 hBool dIn; y#3 hUInt 8 dOut
+defs: y#3 = eMux(eVar sel#2, eVar a#0, eVar b#1)
+```
+
+语义：`⟦mux2⟧(a,b,sel) = if sel then a else b`（位向量层面逐位相等）。
+spec：`MuxSpec(sel,a,b,y) := Eq y (if sel then a else b)`；证明就是展开 `denot` 后 `rfl`。
+
+若沿用现有折叠条件，你会看到 `y := a`（guard `sel`）与 `y := b`（guard `!sel`），还得额外证明 guard 完备互斥才敢说无锁存——这正是 §5.1 的动机。
+
+### 6.2 `fullAdder1`：门级结构 → 接入 `full_adder_ok`
+
+按 `adder_proof.typort:52-53` 的同一个公式写 surface：
+
+```typort
+module fullAdder1 {
+    input a = Bool
+    input b = Bool
+    input cin = Bool
+    output sum = Bool
+    output cout = Bool
+    let axb = a ^ b
+    sum := axb ^ cin
+    cout := (a && b) || (a && cin) || (b && cin)
+}
+```
+
+核心：
+
+```
+sigs: a#0 hBool dIn; b#1 hBool dIn; cin#2 hBool dIn;
+      sum#3 hBool dOut; cout#4 hBool dOut; axb#5 hBool dInternal
+defs:
+  axb#5 = eXor(eVar a#0, eVar b#1)
+  sum#3 = eXor(eVar axb#5, eVar cin#2)
+  cout#4 = eOr(eOr(eAnd(eVar a#0, eVar b#1), eAnd(eVar a#0, eVar cin#2)),
+               eAnd(eVar b#1, eVar cin#2))
+```
+
+展开 `denot`（`eXor` 对布尔是异或、`eOr/eAnd` 是或与）恰好得到 `full_adder(cin, a, b)` 的公式。
+于是可以直接引用已有引理，得到模块的算术契约：
+
+```
+fullAdder1_spec(a,b,cin,s,co) := Eq (bool_to_nat(s) + 2*bool_to_nat(co))
+                                   (bool_to_nat(a) + bool_to_nat(b) + bool_to_nat(cin))
+
+fullAdder1_ok : Satisfies(fullAdder1, fullAdder1_spec)
+  证明：展开 denot 与 full_adder 定义后，即 full_adder_ok(cin, a, b)（8 种输入分支）。
+```
+
+这一步的意义：`Satisfies` 是普通 Typort 命题，证明是普通 Typort 项，内核照常检查；
+`vec_step`/`column_step` 那套逐列引理（`adder_proof.typort:138-198`）原样成为物理层证明的底座。
+若模块用别的等价公式写 `cout`（如 `(a^b)&cin | a&b`），需要先证一条逻辑等价引理——契约是外延的，不依赖语法同形。
+
+### 6.3 小练习暴露的四件事
+
+1. 布尔样例里节点类型已经够用；到字级必须把宽度与转换显式化（`resize` 现状是重标不是节点）。
+2. `when` 记录必须保留链结构（§5.1），否则降级被迫做布尔推理。
+3. `let` 名字只是打印/诊断；核心用 id，DAG 语义与名字无关。`axb` 既可以是 wire 也可以内联，证明等价。
+4. 现有 `Expr` 可以直接退休为打印细节；不要试图给它补一个 `denot`——缺的信息（类型、宽度、链结构）在构造当时有，事后恢复是做不干净的。
+
+---
+
+## 7. 契约层与打印边界
+
+### 7.1 `Satisfies` / `Verified`
+
+```
+Spec = (输入值) -> (输出值) -> Type 0        -- 关系式规格；函数式规格是它的特例
+Satisfies(M, S) := ∀ 输入值, S 输入值 (denot M 输入值)
+
+-- 打包：只暴露证明过的规格
+struct Verified[Spec] { core: CombCore; proof: Satisfies(core, Spec) }
+```
+
+- 组合逻辑的一层复合（后续切片）：父模块实例化已证子模块时，用子模块的 `Spec` 替换该实例的输出表达式；
+  组合函数就是函数复合，无需重证子模块。层次实例进入核心后（`Inst`/`eInstOut`）再落这条规则。
+- 参数化（后续）：`∀ w` 的定理要求生成器是**纯的、按 w 结构递归的**核心构造函数（例如按位切片 `fold` 返回 `CombCore`），
+  这样归纳与现有 `vec_adder_correct` 同形；不要试图对带全局状态的 builder 做符号 w 的归纳。
+- 时序（后续）：规格换成状态不变量/轨迹关系（延迟、复位、协议），`Satisfies` 的形状会扩展，但 `Verified` 的打包与组合规则保持同一角色。
+
+### 7.2 到 Verilog：信任边界与后续定理
+
+- 内核现在证明的是关于 `denot`（核心语义）的命题。`print : CombCore -> Verilog文本` 还是 Typort 函数、尚未被证明。
+- 为了让以后 `⟦print(M)⟧_V = ⟦M⟧` 可做：
+  - 每个核心算子打印成**自决定宽度**的固定 Verilog 形态（宽度写在核心节点上，不依赖 Verilog 的上下文定宽）；
+  - printer 按构造子逐条小规则实现，语义表（§3）与每条打印规则一一对应；任何不一致是一方的 bug；
+  - 先只对 printer 实际发射的 Verilog 子集形式化语义，不必一开始覆盖整个 IEEE 1364/1800。
+- 在证明完成前，printer 是明确的信任基；Verilator/iverilog 差分仿真用于验证信任基，不冒充证明。
+
+---
+
+## 8. 后续切片（本稿之后）
+
+| 切片 | 内容 | 验收 |
+|---|---|---|
+| S1 | 在 Typort 里试编码 `HType`/`TExpr`/`CombCore`/`eval`/`denot`（最小算子集） | `mux2`、`fullAdder1` 的核心项手写成字面量，`rfl` 证出行为等式；确认索引编码可行 |
+| S2 | builder 改为发射类型化核心项，或增加结构化 when 记录 + 降级 pass；良构检查与诊断；printer 吃核心 | 现有 HDL 样例产码语义不回退（与旧 `moduleTreeVL` 输出对拍） |
+| S3 | `Satisfies`/`Verified`；`fullAdder1_ok` 接 `full_adder_ok`；`mux2` 证明 | 两个证明过内核 |
+| S4 | 数值原子 + 显式转换规则；层次实例核心与组合规则；参数化纯构造子；字级加法器 | 行波进位加法器模块的 `∀n` 正确性定理（复用 `adder_proof` 的引理） |
+| S5 | 时序核心：单时钟 `reg`/`when`/次态方程、状态不变量；`switch`/enum、Bundle/Vec 展平 | 先做一个寄存器模块的不变量证明 |
+| 更远 | 形式化所发射 Verilog 子集的语义 + printer 保持性定理；surface 脱糖/宏的正确性（作为受信任 elaboration 的独立目标） | — |
+
+---
+
+## 9. 待定/风险
+
+1. **编码风险（S1 先验证）**：`TExpr` 按 `HType` 值索引的 GADT 在 Typort 的语法/内核上是否好写、`eval` 是否能按索引让内核接受。退路：按 kind 分层表达式 + 带标签的存在包装，或核心索引用更简单的 `(kind, width)` 两个 Nat 参数。
+2. **聚合与引用**：`Vec[UInt]`/Bundle/Stream 作为端口时在核心如何展平与命名（M2+）。黑盒/`instanceWithPorts` 永远不进入可证核，除非以后给出契约语义。
+3. **时序语义形状**：单步 `step` + 不变量，还是轨迹关系；延迟/复位/协议如何进入 `Spec`。本稿只留位，不承诺。
+4. **旧 `Expr`/`ModuleTree` 的去留**：建议 builder 直接产核心项、printer 读核心；`ModuleTree` 与字符串 `Expr` 退成过渡期兼容视图或删除，避免双 IR 漂移。S2 定案。
+5. **数值原子 vs bit-blast**：核心保留字级数值原子（`eAdd` 等）并在语义表定义清楚，不把它们的证明展开成门级；门级实现想证等价时按具体结构用逐列引理。两条路都可用，不让核心强制 bit-blast。
+6. **优先级**：先 S1-S3（组合核心 + 契约 + 复用 full_adder 证明）打穿一条端到端的最小链，再扩宽度/层次/时序；中途不碰时序语义的泛化。
+
+---
+
+## 附：本稿引用的现状位置
+
+- `Expr` 枚举：`src/prelude/hdl/hdl-core.typort:194-328`
+- `ModuleTree`/`ModuleDef`：`src/prelude/hdl/hdl-core.typort:404-451`
+- when 折叠：`src/prelude/hdl/hdl-core.typort:509-628`、`:734-737`
+- 硬件类型包装：`src/prelude/hdl/hdl-types.typort:60-212`
+- 宽度重标与 `+^`：`src/prelude/hdl/hdl-ops.typort:80-108`、`:560-660`
+- 现有加法器证明：`examples/adder_proof.typort:43-304`
+- HDL 规范与自检：`docs/hdl-language-spec.md`、`docs/hdl-selfcheck-design.md`
+
+---
+
+## 10. S1 结果（2026-12-20，原型已落地）
+
+落点：`examples/hdl_typed_core.typort`（原型）、`tests/hdl_typed_core_tests.rs`（回归，两测通过）。
+`cargo test --test hdl_typed_core_tests` 验证 L13a `run_with_full_prelude` 的输出与两引擎零 error；
+`target/debug/typort.exe check`（参考版）同样接受该文件。
+
+已验证（内核检查通过）：
+
+- `enum TExpr(t: HType)` 用**值级** `HType`（含 Nat 宽度）索引的 GADT 可写；`enum HVal(t: HType)` 同理。
+- `eval[t: HType](e: TExpr t, env: (t: HType) -> Nat -> HVal t): HVal t` 全类型检查：GADT 细化让每个 arm 无需 fallback
+  （`eNot` 里 `eval a env` 直接是 `HVal hBool`；`eMux` 对任意 t 返回 `HVal t`）。
+- 依赖字段 struct `CoreDef { target: Nat; ty: HType; rhs: TExpr ty }` 可定义（`CombCore` 数据形状可用）；
+  S1 只构造了数据，通用 `denot(CombCore)` 的 DAG 求值还没写（见下）。
+- 机器检查的定理（都是普通 Typort 项）：
+  - `muxBool_ok : ∀ a b sel, Eq (muxBool a b sel) (if_then_else sel a b)`
+  - `mux2UInt8_ok : ∀ sel a b : Vec[Boolean] 8, Eq (mux2UInt8 sel a b) (if_then_else sel a b)`
+  - `fullAdder1_ok : FullAdder1Spec(...)`，8 个输入分支 `rfl`；`FullAdder1Spec` 与 `adder_proof.typort` 的 `full_adder_ok` 同形。
+- 原型算子集：`eBool` · `e{Bits,UInt,SInt}Lit` · `eVar` · `eNot/eAnd/eOr/eXor`(Bool) · `eMux`。
+  `eExtract/eConcat/eZext/eAdd` 等尚未进 S1 原型（S2/S4）。
+
+S1 暴露的两个实现问题（S2 前要解决）：
+
+1. **异质环境查找**。`env` 现在是类型索引函数 `(t: HType) -> Nat -> HVal t`。给样例手写 env 时 `hBool` 容易注入符号值；
+   但要在任意 `t = hUInt w` 返回 `Vec[Boolean] 8` 的数据，需要 `w ≡ 8` 的等式/transport（或把上下文编码成类型化 de Bruijn 表）。
+   原型绕开了它：UInt8 mux 的数据用 `eUIntLit(8, a)` 携带符号 `Vec[Boolean] 8`，`env` 只在 Bool 上注入变量。
+   **S2 需给 `HType` 做可判定等式 + `subst`/transport，或换结构化 typed environment**，否则写不出通用 `envFromInputs`。
+2. **L13a 解析器 quirk**：`fullAdder1_ok` 的返回类型若跨行写成 `Eq (...) (...)` 两组括号（第二行以 `(` 开头接 `=`），
+   L13a 报 `leftover token def`；拆成命名规格 `FullAdder1Spec` 后两引擎均过。与语义无关，长命题建议命名。
+
+其余对齐：`CombCore` 的样例 `defs` 只引用输入（`axb` 内联）；通用 DAG 求值留 S2。
+
+---
+
+## 11. `when` 改造：可行性结论（2026-12-20 调查）
+
+**结论：不能当独立小补丁安全做掉；应与「builder 发射 typed core」同一切片（S2）完成。** 依据：
+
+- 折叠后的条件（`addWhenContext`，`hdl-core.typort:614-628/734-737`）被多处消费：
+  hdl-verilog 的独立 if / else-if 渲染（`:225-241`、`:357-373` 等）、hdl-check 的 `exprKey`/`scanStmt`/`scanExpr`
+  （`:349-352`、`:483-489`、`:573-579`）、hdl-check-graph 的驱动/锁存/环分析（多处 `case when`）、以及 hdl-fsm 等库。
+- 现有扁平记录里，`otherwise` 与用户写的 `when !sel` 同形（都是 `!sel`），独立 when 与同一链的分支也同形；
+  只凭记录无法可靠还原链结构，需要改记录形状或在构造期直接产 core。
+- 直接调 `whenBegin`/`whenEnd` 的库（hdl-utils、stream、fsm、crossclock、bus-proto、verilog-compat）不少；
+  只改宏不改它们会留下两套行为。
+
+建议做法（并入 S2）：
+
+1. `when`/`switch`/`whenIsActive` 等控制流统一走**结构化 core 发射函数**：begin 开一个 core 帧、分支边界、
+   `otherwise` 记为显式默认；结束时按目标构造 `eMux` 链（reg 目标生成 enable 次态 mux）。
+2. 先做组合子集：`when ... otherwise/elsewhen`；FSM/stream 等库逐个迁移，迁移前不在可验证子集。
+3. 过渡期旧 `ModuleTree` 扁平记录留给旧 printer/selfcheck（未迁移路径沿用旧实现；或由结构化记录展开出旧形状）。
+   **不要再给旧记录加并行的启发式解析**；typed core 成为权威后删除旧机制。
+
+验收：`when sel { y := a } otherwise { y := b }` 降成 `eMux(eVar sel, eVar a, eVar b)`，
+不产生任何布尔完备性证明义务；嵌套/`elsewhen`/reg 目标各有回归，迁移完成前旧产码不回退。
+
+---
+
+## 12. 宽度信息：机制与迁移（2026-12-20 定案）
+
+**结论：宽度不在事后从 `Expr` 恢复，而是在构造期以类型化节点发射。**
+`UInt[w]`/`Bits[w]`/`SInt[w]` 的静态类型里已有全部宽度；算子 impl、访问器、字面量 `Into`、信号工厂在构造节点时都知道
+操作数与结果的 kind/width，直接发 `TExpr`（结果类型索引）即可；不要写「吃字符串 `Expr` 猜宽度」的语义函数。
+
+- **叶子**：信号引用用声明时分配的 `SigId`（名字只做打印/诊断），`TExpr` 用 `eVar(id)`；常量带宽度
+  （`Into[UInt[w]] for Nat` 直接产出 `eUIntLit(w, bits)`，不再靠无宽 `literal`）；位选/切片/拼接的结果类型在节点里。
+- **隐式宽度变换全部显式化**：`+^` → `eZext/eSext + eAdd`（结果 w+1）；`resize` → `eZext/eSext/eTrunc`；
+  比较/拼接/字面量按静态类型规则插节点。核心算子结果宽固定，打印规则自决定宽度，不依赖 Verilog 上下文定宽。
+- **迁移边界**：只有经过类型化构造的模块进入可验证子集。`hdl-ops` 的 operator impl 是主入口，但 helper 库大量直接拼树：
+  hdl-utils 107 次 `binary(`、hdl-stream 55、hdl-misc 35、hdl-ops 98（含 check/verilog 的匹配点则另计）：全 prelude 约 370 处构造点。
+  不可能一次改完，顺序：
+  1. M1 最小算子：Bool `! && || ^`、`when→eMux`、`let`/`:=` 连线、input/output/wire 声明、字面量转换（够 `fullAdder1`+`mux2`）。
+  2. 位选/切片/拼接/zext/sext/trunc、UInt/SInt/Bits 位运算与比较、`+ - *` 数值原子（S4 加法器）。
+  3. hdl-utils/stream/misc 等逐库迁移；未迁移模块照旧产码，但**没有语义/定理**（明确报不支持，不猜宽度）。
+- **过渡表示**：builder 直接发射类型化 core 节点；旧字符串节点只给未迁移 helper 用，语义 pass 碰到就拒绝。
+  typed core 能打印后旧字符串路径按节点退役，避免双 IR 漂移。
+
+验收顺序：`fullAdder1`（门级 Bool）→ `mux2`（UInt[8]+when）→ `+^` 显式化与参数化 ripple。
