@@ -22,6 +22,7 @@ impl ClientLike for CapturingClient {
 }
 
 const SRC: &str = include_str!("../examples/hdl_typed_core.typort");
+const MODULE_SRC: &str = include_str!("../examples/hdl_module_proof.typort");
 
 #[test]
 fn typed_core_prototype_normalizes_to_expected_proofs() {
@@ -32,6 +33,38 @@ fn typed_core_prototype_normalizes_to_expected_proofs() {
     assert!(out.contains("Eq[Vec[Boolean]"), "mux2UInt8_ok proof missing: {out}");
 }
 
+#[test]
+fn real_module_lowers_and_proves_full_adder_contract() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(MODULE_SRC, 0)
+        .expect("examples/hdl_module_proof.typort must elaborate under the full prelude");
+    assert!(out.contains("Eq[Boolean]::refl(Boolean::true)"), "lowering check missing: {out}");
+    assert!(out.contains("Eq[Nat]::refl(2)"), "fullAdder1_ok proof missing: {out}");
+}
+
+#[test]
+fn real_module_has_no_errors_on_both_engines() {
+    fn backend(engine: Engine) -> Arc<Backend<CapturingClient>> {
+        let b = Backend::new_with_engine(CapturingClient::default(), engine);
+        b.load_prelude();
+        b
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = root.join("examples").join("hdl_module_proof.typort");
+    let text = std::fs::read_to_string(&path).expect("read example");
+    let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
+    for engine in [Engine::L13a, Engine::Reference] {
+        let b = backend(engine);
+        b.process_file(&uri, &text, Some(1));
+        let diags = b.client.diagnostics.lock().unwrap();
+        let errs: Vec<_> = diags
+            .iter()
+            .filter(|(u, _)| u == &uri)
+            .flat_map(|(_, ds)| ds.iter())
+            .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+            .collect();
+        assert!(errs.is_empty(), "{engine:?} reported errors: {errs:?}");
+    }
+}
 #[test]
 fn typed_core_prototype_has_no_errors_on_both_engines() {
     fn backend(engine: Engine) -> Arc<Backend<CapturingClient>> {

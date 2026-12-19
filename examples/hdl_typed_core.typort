@@ -1,107 +1,44 @@
 // ============================================================
 // S1 prototype: typed combinational core IR + denotation
 //
+// Uses the prelude core types (hdl-core.typort): HType / TExpr / HVal / cirEval.
 // Machine-checked by the Typort kernel (typort check examples/hdl_typed_core.typort):
 //   * GADT TExpr(t: HType) indexed by the value-level HType (incl. Nat widths)
-//   * typed eval[t]: TExpr t -> typed env -> HVal t  (no unsafe coercions)
+//   * typed cirEval[t]: TExpr t -> typed env -> HVal t  (no unsafe coercions)
 //   * mux2 (Bool and UInt[8]): eval of eMux equals if_then_else
 //   * fullAdder1 (gate-level expressions): sum/cout satisfy the one-bit
 //     arithmetic identity (the same contract as adder_proof's full_adder_ok)
 //
-// Prototype limits (see docs/hdl-typed-core-design.md, S1 results):
-//   - env is a type-indexed lookup function; generic heterogeneous binding
-//     stores need decidable HType equality + transport (next encoding step)
+// Prototype limits (see docs/hdl-typed-core-design.md, §10):
+//   - env is a type-indexed function with String signal names (S2 transitional;
+//     Nat SigIds at lowering are the target); generic heterogeneous binding
+//     stores still need decidable HType equality + transport
 //   - expressions here use variables for Bool inputs and literal payloads for
 //     UInt data; the flat CombCore defs reference inputs only (axb is inlined)
-//   - builder integration, eExtract/eConcat/zext, arithmetic atoms: S2/S4
 // ============================================================
-enum HType {
-    hBool
-    hBits(w: Nat)
-    hUInt(w: Nat)
-    hSInt(w: Nat)
-}
 
-enum TExpr(t: HType) {
-    eBool(b: Boolean) -> TExpr hBool
-    eBitsLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hBits w)
-    eUIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hUInt w)
-    eSIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hSInt w)
-    eVar[t: HType](id: Nat) -> TExpr t
-    eNot(a: TExpr hBool) -> TExpr hBool
-    eAnd(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
-    eOr(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
-    eXor(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
-    eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
-}
-
-enum HVal(t: HType) {
-    vBool(b: Boolean) -> HVal hBool
-    vBits(w: Nat, bits: Vec[Boolean] w) -> HVal (hBits w)
-    vUInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hUInt w)
-    vSInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hSInt w)
-}
-
-def zeros[w: Nat]: Vec[Boolean] w = vec_replicate w false
-
-def zeroVal(t: HType): HVal t =
-    match t {
-        case hBool => vBool(false)
-        case hBits(w) => vBits(w, zeros[w])
-        case hUInt(w) => vUInt(w, zeros[w])
-        case hSInt(w) => vSInt(w, zeros[w])
-    }
-
-def eval[t: HType](e: TExpr t, env: (t: HType) -> Nat -> HVal t): HVal t =
-    match e {
-        case eBool(b) => vBool(b)
-        case eBitsLit(w, bits) => vBits(w, bits)
-        case eUIntLit(w, bits) => vUInt(w, bits)
-        case eSIntLit(w, bits) => vSInt(w, bits)
-        case eVar(id) => env t id
-        case eNot(a) => match eval a env {
-            case vBool(x) => vBool(x.not)
-        }
-        case eAnd(a, b) => match eval a env {
-            case vBool(x) => match eval b env {
-                case vBool(y) => vBool(x && y)
+// generic Bool environment: maps names "a", "b", "c" to the three Booleans.
+def envBool3(a: Boolean, b: Boolean, c: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "a") {
+            case true => vBool(a)
+            case false => match str_eq(name, "b") {
+                case true => vBool(b)
+                case false => match str_eq(name, "c") {
+                    case true => vBool(c)
+                    case false => zeroVal hBool
+                }
             }
-        }
-        case eOr(a, b) => match eval a env {
-            case vBool(x) => match eval b env {
-                case vBool(y) => vBool(x || y)
-            }
-        }
-        case eXor(a, b) => match eval a env {
-            case vBool(x) => match eval b env {
-                case vBool(y) => vBool(x ^ y)
-            }
-        }
-        case eMux(c, a, b) => match eval c env {
-            case vBool(cc) => match cc {
-                case true => eval a env
-                case false => eval b env
-            }
-        }
-    }
-
-// ----- mux2: Bool-data mux over three symbolic Bool vars (id 2 = sel) -----
-def envBool3(a: Boolean, b: Boolean, c: Boolean): (t: HType) -> Nat -> HVal t =
-    t => id => match t {
-        case hBool => match id {
-            case zero => vBool(a)
-            case succ(zero) => vBool(b)
-            case succ(succ(zero)) => vBool(c)
-            case _ => zeroVal hBool
         }
         case hBits(w) => zeroVal (hBits w)
         case hUInt(w) => zeroVal (hUInt w)
         case hSInt(w) => zeroVal (hSInt w)
     }
 
-def muxBoolExpr: TExpr hBool = eMux(eVar 2, eVar 0, eVar 1)
+// ----- mux2 (Bool version) -----
+def muxBoolExpr: TExpr hBool = eMux(eVar "c", eVar "a", eVar "b")
 def muxBool(a: Boolean, b: Boolean, sel: Boolean): Boolean =
-    match eval muxBoolExpr (envBool3 a b sel) {
+    match cirEval muxBoolExpr (envBool3 a b sel) {
         case vBool(x) => x
     }
 def muxBool_ok(a: Boolean, b: Boolean, sel: Boolean): Eq (muxBool a b sel) (if_then_else sel a b) =
@@ -110,22 +47,24 @@ def muxBool_ok(a: Boolean, b: Boolean, sel: Boolean): Eq (muxBool a b sel) (if_t
         case false => rfl
     }
 
-// ----- mux2: UInt[8] data values, Bool select variable (id 0) -----
-def envBool1(sel: Boolean): (t: HType) -> Nat -> HVal t =
-    t => id => match t {
-        case hBool => match id {
-            case zero => vBool(sel)
-            case _ => zeroVal hBool
+// ----- mux2 (UInt[8] data) -----
+// Bool-only env for the select variable (the UInt[8] data are literal payloads;
+// generic UInt input env construction needs the HType equality work, see doc).
+def envBool1(sel: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "sel") {
+            case true => vBool(sel)
+            case false => zeroVal hBool
         }
         case hBits(w) => zeroVal (hBits w)
         case hUInt(w) => zeroVal (hUInt w)
         case hSInt(w) => zeroVal (hSInt w)
     }
 
-def mux2Expr(sel: Boolean, a: Vec[Boolean] 8, b: Vec[Boolean] 8): TExpr (hUInt 8) =
-    eMux(eBool(sel), eUIntLit(8, a), eUIntLit(8, b))
+def mux2Expr(a: Vec[Boolean] 8, b: Vec[Boolean] 8): TExpr (hUInt 8) =
+    eMux(eVar "sel", eUIntLit(8, a), eUIntLit(8, b))
 def mux2UInt8(sel: Boolean, a: Vec[Boolean] 8, b: Vec[Boolean] 8): Vec[Boolean] 8 =
-    match eval (mux2Expr sel a b) (envBool1 sel) {
+    match cirEval (mux2Expr a b) (envBool1 sel) {
         case vUInt(w, bits) => bits
     }
 def mux2UInt8_ok(sel: Boolean, a: Vec[Boolean] 8, b: Vec[Boolean] 8):
@@ -136,16 +75,16 @@ def mux2UInt8_ok(sel: Boolean, a: Vec[Boolean] 8, b: Vec[Boolean] 8):
     }
 
 // ----- fullAdder1: gate-level expressions over three symbolic Bool vars -----
-def axb: TExpr hBool = eXor(eVar 0, eVar 1)
-def sumExpr: TExpr hBool = eXor(eVar 2, axb)
-def coutExpr: TExpr hBool = eOr(eOr(eAnd(eVar 0, eVar 1), eAnd(eVar 0, eVar 2)), eAnd(eVar 1, eVar 2))
+def axb: TExpr hBool = eXor(eVar "a", eVar "b")
+def sumExpr: TExpr hBool = eXor(eVar "c", axb)
+def coutExpr: TExpr hBool = eOr(eOr(eAnd(eVar "a", eVar "b"), eAnd(eVar "a", eVar "c")), eAnd(eVar "b", eVar "c"))
 
 def fullAdderSum(a: Boolean, b: Boolean, c: Boolean): Boolean =
-    match eval sumExpr (envBool3 a b c) {
+    match cirEval sumExpr (envBool3 a b c) {
         case vBool(x) => x
     }
 def fullAdderCout(a: Boolean, b: Boolean, c: Boolean): Boolean =
-    match eval coutExpr (envBool3 a b c) {
+    match cirEval coutExpr (envBool3 a b c) {
         case vBool(x) => x
     }
 
@@ -166,40 +105,17 @@ def fullAdder1_ok(a: Boolean, b: Boolean, cin: Boolean):
         case (true, true, true) => rfl
     }
 
-// ----- core module data shape -----
-enum SigDir {
-    dIn
-    dOut
-    dInternal
-}
-struct CoreSig {
-    id: Nat
-    name: String
-    ty: HType
-    dir: SigDir
-}
-struct CoreDef {
-    target: Nat
-    ty: HType
-    rhs: TExpr ty
-}
-struct CombCore {
-    name: String
-    sigs: List[CoreSig]
-    defs: List[CoreDef]
-}
-
+// ----- core module data shape (types now live in prelude hdl-core-sem) -----
 def fullAdder1Core: CombCore =
     CombCore.mk("fullAdder1",
-        lcons(CoreSig.mk(0, "a", hBool, dIn),
-        lcons(CoreSig.mk(1, "b", hBool, dIn),
-        lcons(CoreSig.mk(2, "cin", hBool, dIn),
-        lcons(CoreSig.mk(3, "sum", hBool, dOut),
-        lcons(CoreSig.mk(4, "cout", hBool, dOut),
+        lcons(CoreSig.mk("a", hBool, dIn),
+        lcons(CoreSig.mk("b", hBool, dIn),
+        lcons(CoreSig.mk("cin", hBool, dIn),
+        lcons(CoreSig.mk("sum", hBool, dOut),
+        lcons(CoreSig.mk("cout", hBool, dOut),
         lnil))))),
-        lcons(CoreDef.mk(3, hBool, sumExpr),
-        lcons(CoreDef.mk(4, hBool, coutExpr), lnil)))
-
+        lcons(CoreDef.mk("sum", sumExpr),
+        lcons(CoreDef.mk("cout", coutExpr), lnil)))
 println(muxBool(true, false, true))
 println(fullAdderSum(true, true, false))
 println(fullAdderCout(true, true, false))

@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型已落地（见 §10），when/宽度机制调查结论见 §11/§12。现有 HDL 路径未改。
+> 状态：设计草案；S1 原型（§10）与 S2a Bool 组合切片（§13）已落地。when/宽度机制调查结论见 §11/§12；when 结构化与其余类型仍是 S2b。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -448,3 +448,60 @@ S1 暴露的两个实现问题（S2 前要解决）：
   typed core 能打印后旧字符串路径按节点退役，避免双 IR 漂移。
 
 验收顺序：`fullAdder1`（门级 Bool）→ `mux2`（UInt[8]+when）→ `+^` 显式化与参数化 ripple。
+
+---
+
+## 13. S2a 结果（2026-12-20）：Bool 组合切片已接入真实 `module`
+
+落地范围：Bool 运算的 typed core 发射 + `ModuleTree -> CombCore` lowering + 全加器**真实模块**的算术契约证明。
+S1 原型（§10）改为直接使用 prelude 的 `HType`/`TExpr`/`HVal`/`cirEval`，仍全绿。
+
+### 13.1 代码改动
+
+- `src/prelude/hdl/hdl-core.typort` 顶部新增：`HType`、`TExpr`（GADT，值索引）、`HVal`、`zeroVal`、
+  `cirEval`（表达式 denotation）、`cirVL`/`cirCondVL`/`cirKey`/`cirReads`，以及 `tboolOf`/`tboolBin`/`tboolUn` 转换助手。
+  `Expr` 新增唯一变体 `tbool(e: TExpr hBool)`（S2a 只装 Bool 类型化表达式；后接 `tcore` 泛化）。
+- `src/prelude/hdl/hdl-ops.typort`：Bool 的 `&& || ! & | ^` 在**两个操作数都能转成 `TExpr hBool`** 时发射 `tbool(...)`
+  （操作数：已有 `tbool` 节点 / Bool 信号叶 `create*` / `0,1` 字面量）；转换失败保持旧 `binary`/`unary` 节点，
+  该模块随即不在可验证子集。Bool `===`/`=/=` 尚未迁移（仍 legacy；作条件时布尔分解逻辑照旧）。
+- 消费者：`hdl-verilog` 的 `exprVL`/`exprVL_proc`/`emitCondStr` 渲染 `tbool`（`cirVL` 与旧 binary/unary 形状逐字节一致）；
+  `hdl-check` 的 `exprKey`/`scanExpr`（`mfAddReads` 从 `cirReads` 加读集）；
+  `hdl-check-graph` 的 `exprKey` 兼容、`leavesOfN`/`eqLeavesOfTerms` 对 `eAnd`/`eNot` 的分解保持原有互斥/完备精度、
+  `scanExprEx` 为核心读名登记 pending 边。
+- 新文件 `src/prelude/hdl/hdl-core-sem.typort`（追加到两引擎 `PRELUDE_HDL` **末尾**，不动既有文件下标）：
+  `SigDir`/`CoreSig`/`CoreDef`/`CombCore`；`lowerCombCore`/`lowerTopTree`；
+  `lowerCombCore` 只接受 Bool 声明（`create`/`createIn`/`createOut`）与 `assign`（LHS 为线/输出；RHS 经 `tboolOf` 转换），
+  并检查：输入无 def、每个内部/输出恰好一个 def、def 目标存在且非输入、**无环**（`coreAcyclic`，燃料 = def 数 + 1）。
+  其他一律 `None`（不支持），不猜宽度、不默认驱动。
+- Denotation：`coreOutBool(core, env, name)` 经 `coreEvalBoolExpr` 递归沿 core defs 求值（`eVar` 先查内部 def，再查外部 `env`）。
+  **信任边界**：该递归不是结构递归（沿 `d.rhs`），L13a 用 `//#[trusted]`（注明由 `coreAcyclic` 保证有限），
+  Reference 引擎的 `TERMINATION_ALLOWLIST`（`src/L13_namespace/elaboration.rs`）同步加入 `coreEvalBoolExpr` 及理由。
+  `CombCore`/`CoreDef` 暂为 **Bool 专用**（`CoreDef.rhs : TExpr hBool`）：依赖字段按 `d.ty` 值匹配不细化投影，
+  泛型 type-indexed defs 与通用 env 留到可判定 HType 等式/transport 落地后。
+
+### 13.2 真实模块证明（`examples/hdl_module_proof.typort`）
+
+```typort
+module fullAdder1 {
+    input a = Bool; input b = Bool; input cin = Bool
+    output sum = Bool; output cout = Bool
+    let axb = a ^ b
+    sum := axb ^ cin
+    cout := (a && b) || (a && cin) || (b && cin)
+}
+```
+
+- `fullAdder1Built = lowerTopTree(fullAdder1.create.tree)` 归约到 `Some` core（`sum`/`cout`/`axb` 的 defs 都在，
+  内部 wire `axb` 由 `coreEvalBoolExpr` 沿 def 解析）；
+- `fullAdder1_lowers : Eq (builtIsSome fullAdder1Built) true = rfl`（定义性检查）；
+- `fullAdder1_ok(a,b,cin)`：模块 lowering 结果的输出满足 `bool_to_nat(sum)+2*bool_to_nat(cout)=...`，8 个输入分支 `rfl`；
+- `tests/hdl_typed_core_tests.rs`：4 测试全过（两引擎零 error；L13a 全量 prelude 输出含 `Eq[Nat]::refl(2)` 证明）。
+
+### 13.3 S2b 待办（按顺序）
+
+1. `tbool` 泛化为 `tcore(box: CoreBox)`（`HType` + `TExpr`）并迁移其余 Bool 比较（`===`/`=/=`）与 `literal` 宽度；
+2. 迁移 UInt/Bits/SInt 算子与 `eExtract/eConcat/eZext/eSext/eTrunc/eAdd...`，并给 `CoreDef`/`CombCore` 去 Bool 特化
+   （需先解决 HType 可判定相等 + transport 或换 typed environment）；
+3. `when`/`switch` 的结构化 core 发射（§11）：在构造期直接形成 `eMux`/enable 次态，旧扁平记录不再用于降级；
+   这是 `mux2`（`when ... otherwise`）模块进入可验证子集的前提；
+4. 层次实例与契约复合（S3 `Satisfies`/`Verified`），参数化纯构造子与 ripple 加法器定理。

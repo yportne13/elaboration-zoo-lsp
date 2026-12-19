@@ -195,6 +195,7 @@ def exprVL_proc(e: Expr): String = match e {
     case createSIntOutRegWidthInit(name, _, _) => name
     case literal(v) => natToDec(v)
     case sizedLiteral(v, w) => sizedLitStr(v, w)
+    case tbool(x) => cirVL(x)
     case unary(op, x) => op + exprVL_proc(x)
     case binary(lhs, op, rhs) =>
         let is_cat = str_eq(op, "##");
@@ -281,6 +282,7 @@ def emitCondStr(cond: Expr): String = match cond {
             case true => arithShiftLhsStr(exprVL_proc(lhs)) + " " + verilogBinOp(op) + " " + exprVL_proc(rhs)
             case false => exprVL_proc(lhs) + " " + verilogBinOp(op) + " " + exprVL_proc(rhs)
         }
+    case tbool(x) => cirCondVL(x)
     case _ => exprVL_proc(cond)
 }
 
@@ -327,6 +329,7 @@ def exprVL(e: Expr): String = match e {
     case createSIntOutRegWidthInit(name, _, _) => name
     case literal(v) => natToDec(v)
     case sizedLiteral(v, w) => sizedLitStr(v, w)
+    case tbool(x) => cirVL(x)
     case unary(op, e) => op + exprVL(e)
     case binary(lhs, op, rhs) =>
         let is_cat = str_eq(op, "##");

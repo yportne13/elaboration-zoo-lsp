@@ -4,6 +4,164 @@
 //           WhenStack tracking, createSignalExpr
 // ============================================================
 
+// ============================================================
+// Typed core IR (S2 slice): Bool-verified subset lives in Expr.tbool.
+// HType/TExpr/HVal are the core's type-indexed syntax and value domain;
+// cirEval is the denotation on expressions. General CombCore lowering and
+// Satisfies/Verified live in hdl-core-sem.typort (loaded after hdl-verilog).
+// ============================================================
+
+/// Core types: kind + width (width is part of the value-level type index).
+enum HType {
+    hBool
+    hBits(w: Nat)
+    hUInt(w: Nat)
+    hSInt(w: Nat)
+}
+
+/// Typed core expression, indexed by its result type. S2-emitted nodes are
+/// the Bool subset (eBool/eVar/eNot/eAnd/eOr/eXor/eMux); literal/arithmetic
+/// constructors are reserved for the next slices.
+enum TExpr(t: HType) {
+    eBool(b: Boolean) -> TExpr hBool
+    eBitsLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hBits w)
+    eUIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hUInt w)
+    eSIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hSInt w)
+    eVar[t: HType](name: String) -> TExpr t
+    eNot(a: TExpr hBool) -> TExpr hBool
+    eAnd(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eOr(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eXor(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
+}
+
+/// Semantic value domain, indexed by HType. Width-carrying kinds share the
+/// LSB-first bit-vector representation.
+enum HVal(t: HType) {
+    vBool(b: Boolean) -> HVal hBool
+    vBits(w: Nat, bits: Vec[Boolean] w) -> HVal (hBits w)
+    vUInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hUInt w)
+    vSInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hSInt w)
+}
+
+def zeros[w: Nat]: Vec[Boolean] w = vec_replicate w false
+
+def zeroVal(t: HType): HVal t =
+    match t {
+        case hBool => vBool(false)
+        case hBits(w) => vBits(w, zeros[w])
+        case hUInt(w) => vUInt(w, zeros[w])
+        case hSInt(w) => vSInt(w, zeros[w])
+    }
+
+/// Expression denotation. `env` is a type-indexed lookup (see S1 findings:
+/// generic construction of env from input lists needs HType decidable
+/// equality/transport; Bool examples use the Bool entry + zeroVal elsewhere).
+def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
+    match e {
+        case eBool(b) => vBool(b)
+        case eBitsLit(w, bits) => vBits(w, bits)
+        case eUIntLit(w, bits) => vUInt(w, bits)
+        case eSIntLit(w, bits) => vSInt(w, bits)
+        case eVar(name) => env t name
+        case eNot(a) => match cirEval a env {
+            case vBool(x) => vBool(x.not)
+        }
+        case eAnd(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x && y)
+            }
+        }
+        case eOr(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x || y)
+            }
+        }
+        case eXor(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x ^ y)
+            }
+        }
+        case eMux(c, a, b) => match cirEval c env {
+            case vBool(cc) => match cc {
+                case true => cirEval a env
+                case false => cirEval b env
+            }
+        }
+    }
+
+def natBoolStr(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+
+/// `v != 0` as a Boolean (for 0/1 Bool literal conversion).
+def natNonZero(v: Nat): Boolean = match v {
+    case zero => false
+    case succ(_) => true
+}
+/// Verilog rendering of a core expression (self-determined; same shapes as the
+/// legacy binary/unary printing so tbool output stays byte-identical).
+def cirVL[t: HType](e: TExpr t): String =
+    match e {
+        case eBool(b) => match b {
+            case true => "1"
+            case false => "0"
+        }
+        case eBitsLit(_, _) => "/*core-bits-lit*/"
+        case eUIntLit(_, _) => "/*core-uint-lit*/"
+        case eSIntLit(_, _) => "/*core-sint-lit*/"
+        case eVar(name) => name
+        case eNot(a) => "!" + (cirVL a)
+        case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
+        case eOr(a, b) => "(" + (cirVL a) + " || " + (cirVL b) + ")"
+        case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
+        case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
+    }
+
+/// Top-level condition rendering: drop the redundant outer parens of binary
+/// Bool operators, mirroring emitCondStr's legacy binary arm.
+def cirCondVL[t: HType](e: TExpr t): String =
+    match e {
+        case eAnd(a, b) => (cirVL a) + " && " + (cirVL b)
+        case eOr(a, b) => (cirVL a) + " || " + (cirVL b)
+        case eXor(a, b) => (cirVL a) + " ^ " + (cirVL b)
+        case _ => cirVL e
+    }
+
+/// Stable structural key for dedup/exprKey consumers.
+def cirKey[t: HType](e: TExpr t): String =
+    match e {
+        case eBool(b) => match b {
+            case true => "B1"
+            case false => "B0"
+        }
+        case eBitsLit(w, _) => "BL:" + nat_to_dec(w)
+        case eUIntLit(w, _) => "UL:" + nat_to_dec(w)
+        case eSIntLit(w, _) => "SL:" + nat_to_dec(w)
+        case eVar(name) => "V:" + name
+        case eNot(a) => "N(" + (cirKey a) + ")"
+        case eAnd(a, b) => "A(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eOr(a, b) => "O(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eXor(a, b) => "X(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
+    }
+
+/// Signal names read by a core expression (for legacy selfcheck's read sets).
+def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
+    match e {
+        case eBool(_) => acc
+        case eBitsLit(_, _) => acc
+        case eUIntLit(_, _) => acc
+        case eSIntLit(_, _) => acc
+        case eVar(name) => lcons(name, acc)
+        case eNot(a) => cirReads a acc
+        case eAnd(a, b) => cirReads b (cirReads a acc)
+        case eOr(a, b) => cirReads b (cirReads a acc)
+        case eXor(a, b) => cirReads b (cirReads a acc)
+        case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
+    }
+
 // ---------- utility types ----------
 
 /// Special struct recognized by the compiler. When a function has an implicit
@@ -323,9 +481,50 @@ enum Expr {
     // (zero)) ≡ INSTANCE: collectInstHelp consumed the assert, polluting the
     // instance name with the msg). A dedicated variant ends the aliasing;
     // hdl-check keeps the zero-read/zero-drive discipline via its own arms.
+    /// Typed Bool core expression emitted by the verified-subset Bool operators
+    /// (hdl-ops `! && || & | ^`). Codegen renders it via cirVL; selfcheck reads
+    /// cirKey/cirReads; hdl-core-sem lowers it to CombCore. A module containing
+    /// only tbool-typed Bool expressions is in the S2 verifiable subset.
+    tbool(e: TExpr hBool)
     /// Blackbox parameter-marker emission channel.
     bbMarkerExpr(isInst: Boolean, params: String)
 }
+
+/// Convert a legacy Expr that is known to denote a single Bool into a TExpr.
+/// Recognizes already-typed nodes, Bool signal leaves and 0/1 literals; every
+/// other shape (unmigrated helpers, unsupported ops) returns None so callers
+/// keep emitting the legacy node and the module stays outside the verified
+/// subset (explicit diagnostic at lowering, never a guessed width).
+def tboolOf(e: Expr): Option[TExpr hBool] =
+    match e {
+        case tbool(x) => Some x
+        case create(name) => Some (eVar name)
+        case createIn(name) => Some (eVar name)
+        case createOut(name) => Some (eVar name)
+        case createInOut(name) => Some (eVar name)
+        case createReg(name) => Some (eVar name)
+        case createOutReg(name) => Some (eVar name)
+        case literal(v) => Some (eBool (natNonZero v))
+        case _ => None
+    }
+
+/// Emit `op` on two legacy Bool operands as a typed node when both operands
+/// convert; otherwise keep the legacy binary node unchanged.
+def tboolBin(a: Expr, b: Expr, op: String, f: TExpr hBool -> TExpr hBool -> TExpr hBool): Expr =
+    match tboolOf a {
+        case Some(x) => match tboolOf b {
+            case Some(y) => tbool(f x y)
+            case None => binary(a, op, b)
+        }
+        case None => binary(a, op, b)
+    }
+
+/// Unary Bool counterpart of tboolBin.
+def tboolUn(a: Expr, op: String, f: TExpr hBool -> TExpr hBool): Expr =
+    match tboolOf a {
+        case Some(x) => tbool(f x)
+        case None => unary(op, a)
+    }
 
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
 /// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on

@@ -350,6 +350,7 @@ def exprKey(e: Expr): String = match e {
         case None => "w:(" + exprKey(c) + "," + exprKey(b) + ",N)"
         case Some(x) => "w:(" + exprKey(c) + "," + exprKey(b) + ",S" + exprKey(x) + ")"
     }
+    case tbool(x) => "tb:" + cirKey(x)
     case switch(v, cs) => "sw:(" + exprKey(v) + "," + exprKey(cs) + ")"
     case block(h, t) => "k:(" + exprKey(h) + "," + exprKey(t) + ")"
     case nop => "n"
@@ -419,6 +420,12 @@ struct ModFacts {
 /// Called from scanExpr's fallback branch for every declaration node reached in expression position; the resulting list is what HDL001 iterates and HDL002 tests with chkStrIn.
 def mfAddRead(acc: ModFacts, nm: String): ModFacts =
     ModFacts.mk(acc.decls, lcons nm acc.reads, acc.conns, acc.insts, acc.facts, acc.seen)
+
+/// Adds every signal read by a typed core expression to ModFacts.reads.
+def mfAddReads(names: List[String], acc: ModFacts): ModFacts = match names {
+    case lnil => acc
+    case lcons(n, t) => mfAddReads(t, mfAddRead(acc, n))
+}
 
 /// Prepends one SigDecl to ModFacts.decls.
 /// Called by scanStmt only for statement-position declaration nodes. The def's statement vec is itself newest-first (hdl-core's addExprToModuleHelper conses onto ModuleDef.expr), so walking it front-to-back and prepending here puts the list back into source order.
@@ -503,6 +510,7 @@ def scanExpr(e: Expr, acc: ModFacts): ModFacts = match e {
     case instanceWithPorts(_, _, _) => acc
     // blackbox parameter marker: pure emission-channel payload, zero reads
     case bbMarkerExpr(_, _) => acc
+    case tbool(x) => mfAddReads(cirReads(x, lnil), acc)
     case _ =>
         let nm = exprName(e);
         match str_eq(nm, "") {

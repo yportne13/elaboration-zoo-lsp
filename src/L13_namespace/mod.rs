@@ -5026,6 +5026,7 @@ pub(crate) const PRELUDE_HDL: &[(&str, &str)] = &[
     ("hdl-macros", include_str!("../prelude/hdl/hdl-macros.typort")),
     ("hdl-verilog-compat", include_str!("../prelude/hdl/hdl-verilog-compat.typort")),
     ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
+    ("hdl-core-sem", include_str!("../prelude/hdl/hdl-core-sem.typort")),
 ];
 
 /// show.typort 恒排在最后（依赖 `nat_to_dec` prim，nat 内建注册后加载）。

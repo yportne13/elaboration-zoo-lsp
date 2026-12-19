@@ -1,0 +1,231 @@
+// ============================================================
+// HDL typed core semantics (S2 slice): Bool combinational modules.
+//
+// lowerCombCore reads the legacy ModuleTree snapshot and accepts ONLY the
+// verified subset: Bool declarations (wire/input/output) and continuous
+// assignments whose RHS convert to TExpr hBool (tbool / Bool leaf / literal).
+// Anything else returns None (unsupported) — never a guessed width or a
+// silently defaulted driver. The core is flat (input-only references; named
+// let-wires are lowered, other RHS refs to those wires are eVar).
+//
+// S2 keeps core defs Bool-specialised (CoreDef.rhs : TExpr hBool): pattern
+// matching on a dependent CoreDef.ty does not refine projected fields, so the
+// general type-indexed defs/denotation wait for the typed-env step (S2b).
+// ============================================================
+
+enum SigDir {
+    dIn
+    dOut
+    dInternal
+}
+
+struct CoreSig {
+    name: String
+    ty: HType
+    dir: SigDir
+}
+
+struct CoreDef {
+    target: String
+    rhs: TExpr hBool
+}
+
+struct CombCore {
+    name: String
+    sigs: List[CoreSig]
+    defs: List[CoreDef]
+}
+
+// ---------- declaration / statement classification ----------
+
+def coreSigOf(e: Expr): Option[CoreSig] = match e {
+    case create(n) => Some (CoreSig.mk(n, hBool, dInternal))
+    case createIn(n) => Some (CoreSig.mk(n, hBool, dIn))
+    case createOut(n) => Some (CoreSig.mk(n, hBool, dOut))
+    case _ => None
+}
+
+def coreLhsName(e: Expr): Option[String] = match e {
+    case create(n) => Some n
+    case createOut(n) => Some n
+    case _ => None
+}
+
+def coreDefOf(e: Expr): Option[CoreDef] = match e {
+    case assign(lhs, rhs) => match coreLhsName(lhs) {
+        case None => None
+        case Some(n) => match tboolOf(rhs) {
+            case None => None
+            case Some(x) => Some (CoreDef.mk(n, x))
+        }
+    }
+    case _ => None
+}
+
+// ---------- ModuleDef -> CombCore lowering ----------
+
+def lowerCoreSigs[ne: Nat](es: Vec[Expr] ne): Option[List[CoreSig]] = match es {
+    case nil => Some lnil
+    case cons(e, tail) => match coreSigOf e {
+        case Some(s) => match lowerCoreSigs tail {
+            case None => None
+            case Some(rest) => Some (lcons(s, rest))
+        }
+        case None => match coreDefOf e {
+            case Some(_) => lowerCoreSigs tail
+            case None => None
+        }
+    }
+}
+
+def lowerCoreDefs[ne: Nat](es: Vec[Expr] ne): Option[List[CoreDef]] = match es {
+    case nil => Some lnil
+    case cons(e, tail) => match coreDefOf e {
+        case Some(d) => match lowerCoreDefs tail {
+            case None => None
+            case Some(rest) => Some (lcons(d, rest))
+        }
+        case None => match coreSigOf e {
+            case Some(_) => lowerCoreDefs tail
+            case None => None
+        }
+    }
+}
+
+def coreFindSig(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs {
+    case lnil => None
+    case lcons(s, t) => match str_eq(s.name, name) {
+        case true => Some s
+        case false => coreFindSig(t, name)
+    }
+}
+
+def coreCountDefs(defs: List[CoreDef], name: String): Nat = match defs {
+    case lnil => zero
+    case lcons(d, t) => match str_eq(d.target, name) {
+        case true => succ(coreCountDefs(t, name))
+        case false => coreCountDefs(t, name)
+    }
+}
+
+/// Every input has no def; every internal/output signal has exactly one def.
+def coreSigsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match sigs {
+    case lnil => true
+    case lcons(s, t) => match s.dir {
+        case dIn => match coreCountDefs(defs, s.name) {
+            case zero => coreSigsWellFormed(t, defs)
+            case succ(_) => false
+        }
+        case _ => match coreCountDefs(defs, s.name) {
+            case zero => false
+            case succ(zero) => coreSigsWellFormed(t, defs)
+            case succ(succ(_)) => false
+        }
+    }
+}
+
+/// Every def targets a declared, non-input signal.
+def coreDefsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreFindSig(sigs, d.target) {
+        case None => false
+        case Some(s) => match s.dir {
+            case dIn => false
+            case _ => coreDefsWellFormed(sigs, t)
+        }
+    }
+}
+
+def coreFindDef(defs: List[CoreDef], name: String): Option[CoreDef] = match defs {
+    case lnil => None
+    case lcons(d, t) => match str_eq(d.target, name) {
+        case true => Some d
+        case false => coreFindDef(t, name)
+    }
+}
+
+def coreDefCount(defs: List[CoreDef]): Nat = match defs {
+    case lnil => zero
+    case lcons(_, t) => succ(coreDefCount t)
+}
+
+/// Does the RHS-reference closure of `pending` reach `target` within `fuel` steps?
+/// Fuel = def count + 1, so any cycle is seen before fuel runs out.
+def coreReaches(defs: List[CoreDef], pending: List[String], target: String, fuel: Nat): Boolean = match fuel {
+    case zero => false
+    case succ(k) => match pending {
+        case lnil => false
+        case lcons(n, rest) => match str_eq(n, target) {
+            case true => true
+            case false => match coreFindDef(defs, n) {
+                case None => coreReaches(defs, rest, target, k)
+                case Some(d) => coreReaches(defs, list_append(cirReads(d.rhs, lnil), rest), target, k)
+            }
+        }
+    }
+}
+/// No signal def reaches itself through its RHS references (combinational DAG).
+def coreAcyclic(defs: List[CoreDef], fuel: Nat): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreReaches(defs, cirReads(d.rhs, lnil), d.target, fuel) {
+        case true => false
+        case false => coreAcyclic(t, fuel)
+    }
+}
+
+/// Lower one module to the verified Bool combinational core, or None when the
+/// module is outside the slice (unsupported statement, unmigrated op, latch,
+/// multi-drive, missing output driver, ...).
+def lowerCombCore(md: ModuleDef): Option[CombCore] = match lowerCoreSigs md.expr {
+    case None => None
+    case Some(sigs) => match lowerCoreDefs md.expr {
+        case None => None
+        case Some(defs) => match coreSigsWellFormed(sigs, defs) {
+            case true => match coreDefsWellFormed(sigs, defs) {
+                case true => match coreAcyclic(defs, succ(coreDefCount defs)) {
+                    case true => Some (CombCore.mk(md.name, sigs, defs))
+                    case false => None
+                }
+                case false => None
+            }
+            case false => None
+        }
+    }
+}
+
+/// Lower the head (current/top) module of a ModuleTree snapshot.
+def lowerTopTree(t: ModuleTree): Option[CombCore] = lowerCombCore (headModuleDef t.data)
+
+// ---------- denotation (Bool slice) ----------
+
+
+/// Bool expression evaluation against a core: eVar first resolves an internal/def
+/// signal by recursively evaluating its equation (DAG; validated), otherwise it
+/// reads the external input environment.
+//#[trusted] recursion follows core defs; lowerCombCore rejects cycles via coreAcyclic
+def coreEvalBoolExpr(core: CombCore, e: TExpr hBool, env: (t: HType) -> String -> HVal t): Boolean =
+    match e {
+        case eBool(b) => b
+        case eVar(name) => match coreFindDef(core.defs, name) {
+            case Some(d) => coreEvalBoolExpr(core, d.rhs, env)
+            case None => match env hBool name {
+                case vBool(b) => b
+            }
+        }
+        case eNot(a) => (coreEvalBoolExpr(core, a, env)).not
+        case eAnd(a, b) => (coreEvalBoolExpr(core, a, env)) && (coreEvalBoolExpr(core, b, env))
+        case eOr(a, b) => (coreEvalBoolExpr(core, a, env)) || (coreEvalBoolExpr(core, b, env))
+        case eXor(a, b) => (coreEvalBoolExpr(core, a, env)) ^ (coreEvalBoolExpr(core, b, env))
+        case eMux(c, a, b) => match coreEvalBoolExpr(core, c, env) {
+            case true => coreEvalBoolExpr(core, a, env)
+            case false => coreEvalBoolExpr(core, b, env)
+        }
+    }
+
+/// Bool output value of a validated core under env (validated cores define
+/// every output; the false fallback is unreachable for Some lower results).
+def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match coreFindDef(core.defs, name) {
+        case None => false
+        case Some(d) => coreEvalBoolExpr(core, d.rhs, env)
+    }

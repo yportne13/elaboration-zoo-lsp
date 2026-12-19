@@ -1,0 +1,70 @@
+// ============================================================
+// S2: real `module` -> typed Bool core -> arithmetic contract.
+// The theorem below only rfl-reduces if lowering yields Some core whose
+// outputs satisfy the one-bit full-adder identity for all 8 inputs.
+// ============================================================
+
+module fullAdder1 {
+    input a = Bool
+    input b = Bool
+    input cin = Bool
+    output sum = Bool
+    output cout = Bool
+    let axb = a ^ b
+    sum := axb ^ cin
+    cout := (a && b) || (a && cin) || (b && cin)
+}
+
+def fullAdder1Built: Option[CombCore] = lowerTopTree(fullAdder1.create.tree)
+
+def envFullAdder(a: Boolean, b: Boolean, cin: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "a") {
+            case true => vBool(a)
+            case false => match str_eq(name, "b") {
+                case true => vBool(b)
+                case false => match str_eq(name, "cin") {
+                    case true => vBool(cin)
+                    case false => zeroVal hBool
+                }
+            }
+        }
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def builtIsSome(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+/// Lowering accepts the module (definitional check).
+def fullAdder1_lowers: Eq (builtIsSome fullAdder1Built) true = rfl
+
+def builtOutBool(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match o {
+        case Some(c) => coreOutBool c env name
+        case None => false
+    }
+
+def FullAdderArith(a: Boolean, b: Boolean, cin: Boolean, s: Boolean, co: Boolean): Type 0 =
+    Eq (bool_to_nat(s) + double(bool_to_nat(co))) (bool_to_nat(a) + bool_to_nat(b) + bool_to_nat(cin))
+
+def fullAdder1_ok(a: Boolean, b: Boolean, cin: Boolean):
+    FullAdderArith(a, b, cin,
+        builtOutBool fullAdder1Built (envFullAdder a b cin) "sum",
+        builtOutBool fullAdder1Built (envFullAdder a b cin) "cout") =
+    match (a, b, cin) {
+        case (false, false, false) => rfl
+        case (false, false, true) => rfl
+        case (false, true, false) => rfl
+        case (false, true, true) => rfl
+        case (true, false, false) => rfl
+        case (true, false, true) => rfl
+        case (true, true, false) => rfl
+        case (true, true, true) => rfl
+    }
+
+println(fullAdder1_lowers)
+println(fullAdder1_ok(true, true, false))

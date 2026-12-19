@@ -136,6 +136,14 @@ def leavesOfN(e: Expr, neg: Boolean): List[NegLeaf] = match e {
         case true => leavesOfN(x, chkBnot(neg))
         case false => singleLeaf(neg, exprKey(e))
     }
+    case tbool(x) => match x {
+        case eAnd(l, r) => match neg {
+            case true => singleLeaf(true, exprKey(e))
+            case false => nlAppend(leavesOfN(tbool(l), false), leavesOfN(tbool(r), false))
+        }
+        case eNot(a) => leavesOfN(tbool(a), chkBnot(neg))
+        case _ => singleLeaf(neg, exprKey(e))
+    }
     case _ => singleLeaf(neg, exprKey(e))
 }
 
@@ -246,6 +254,10 @@ def eqLeavesOfTerms(e: Expr, acc: List[EqTerm]): List[EqTerm] = match e {
             case true => eqTermOf(l, r, acc)
             case false => acc
         }
+    }
+    case tbool(x) => match x {
+        case eAnd(l, r) => eqLeavesOfTerms(tbool(r), eqLeavesOfTerms(tbool(l), acc))
+        case _ => acc
     }
     case _ => acc
 }
@@ -688,6 +700,12 @@ def gdeclNamesOfKind(ds: List[GDecl], k: SigKind): List[String] = match ds {
 // The exprKey top-level dedup collapses the ~3x field-evaluation replays
 // exactly like phase-1 scanAll.
 
+/// Adds one pending read per name produced by a typed core expression.
+def addPendingNames(names: List[String], leaves: List[NegLeaf], eqs: List[EqTerm], acc: GraphAcc): GraphAcc = match names {
+    case lnil => acc
+    case lcons(n, t) => addPendingNames(t, leaves, eqs, accAddPending(acc, CondSrc.mk(n, leaves, eqs)))
+}
+
 /// Expression walker of the graph scan: recurses through indexes (`bitsel`/`partsel`/`memRead`) and the defensive statement shapes.
 /// For `mux(c, tv, fv)` it scans `c`, then `tv` with `leavesOf(c)` and the cond's ground atoms appended, then `fv` with `negLeavesOf(c)` appended - the atom list is deliberately NOT extended for the false branch. Every other named sub-expression becomes a `pending` `CondSrc` read.
 def scanExprEx(e: Expr, leaves: List[NegLeaf], eqs: List[EqTerm], acc: GraphAcc): GraphAcc = match e {
@@ -740,6 +758,7 @@ def scanExprEx(e: Expr, leaves: List[NegLeaf], eqs: List[EqTerm], acc: GraphAcc)
     case block(h, t) =>
         let a1 = scanExprEx(h, leaves, eqs, acc);
         scanExprEx(t, leaves, eqs, a1)
+    case tbool(x) => addPendingNames(cirReads(x, lnil), leaves, eqs, acc)
     case _ =>
         let nm = exprName(e);
         match str_eq(nm, "") {

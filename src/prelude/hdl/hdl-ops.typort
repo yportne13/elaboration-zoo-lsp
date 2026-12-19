@@ -354,28 +354,32 @@ impl Equal[Bool, Bool] for Bool {
 //  Bool Logic Operations
 // ============================================================
 
+// Bool logic operators emit typed core nodes (Expr.tbool) whenever both
+// operands convert (already-typed node, Bool signal leaf, 0/1 literal).
+// Unconvertible operand shapes keep the legacy binary/unary node; those
+// modules simply stay outside the verified subset.
 impl Bool {
     def &&(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "&&", that.expr))
+        Bool.mk(None, tboolBin(this.expr, that.expr, "&&", x => y => eAnd(x, y)))
     def ||(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "||", that.expr))
+        Bool.mk(None, tboolBin(this.expr, that.expr, "||", x => y => eOr(x, y)))
     def ! : Bool =
-        Bool.mk(None, unary("!", this.expr))
+        Bool.mk(None, tboolUn(this.expr, "!", x => eNot(x)))
 }
 
 impl And[Bool, Bool] for Bool {
     def &(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "&", that.expr))
+        Bool.mk(None, tboolBin(this.expr, that.expr, "&", x => y => eAnd(x, y)))
 }
 
 impl Or[Bool, Bool] for Bool {
     def |(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "|", that.expr))
+        Bool.mk(None, tboolBin(this.expr, that.expr, "|", x => y => eOr(x, y)))
 }
 
 impl Xor[Bool, Bool] for Bool {
     def ^(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "^", that.expr))
+        Bool.mk(None, tboolBin(this.expr, that.expr, "^", x => y => eXor(x, y)))
 }
 
 // ============================================================
