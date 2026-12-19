@@ -37,7 +37,11 @@ fn typed_core_prototype_normalizes_to_expected_proofs() {
 fn real_module_lowers_and_proves_full_adder_contract() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(MODULE_SRC, 0)
         .expect("examples/hdl_module_proof.typort must elaborate under the full prelude");
-    assert!(out.contains("Eq[Boolean]::refl(Boolean::true)"), "lowering check missing: {out}");
+    // lower checks: fullAdder1_lowers + boolMux_lowers + boolMux_ok (true case)
+    assert!(
+        out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 3,
+        "lower/when proof outputs missing: {out}"
+    );
     assert!(out.contains("Eq[Nat]::refl(2)"), "fullAdder1_ok proof missing: {out}");
 }
 

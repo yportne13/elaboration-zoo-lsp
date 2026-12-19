@@ -231,7 +231,7 @@ macro_rules blackbox {
             // BlackBoxCtx 每次求值从空开始：generic 语句逐条落入，随后一次性读走
             let _ = create_global("BlackBoxCtx", bbCtxFresh)
             let _prev: ModuleTree = get_global("ModuleTree")
-            let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, defaultClockDomain, 0, nil) :: nil))
+            let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, defaultClockDomain, 0, nil, emptyCoreCtl) :: nil))
             $( let _ = bbGenericAddNat(stringify $gk, $gv); )*
             $( let $pb: Bool = Bool.mk(Some(stringify $pb), createBoolPortExpr(stringify $db)); )*
             $( let $p: $t[$w] = $t.mk(Some(stringify $p), createPortExpr(stringify $d, stringify $t, $w)); )*
@@ -798,7 +798,7 @@ macro_rules module {
 			$( let _ = compatFoldPort(stringify $pb); )*
 			let __vcd: ClockDomain = compatCD(stringify $name)
 			let _prev: ModuleTree = get_global("ModuleTree")
-			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, __vcd, 0, nil) :: nil))
+			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, __vcd, 0, nil, emptyCoreCtl) :: nil))
 			$( let $ik: Bool = Bool.mk(Some(stringify $ik), createBoolPortExpr("input")); )*
 			$( let $p: UInt[1 + ($hi) - ($lo)] = UInt.mk(Some(stringify $p), createPortExpr(compatDir(stringify $dir), "UInt", 1 + ($hi) - ($lo))); )*
 			$( let $rp: UInt[1 + ($rhi) - ($rlo)] = UInt.mk(Some(stringify $rp), createOutRegPortExpr("UInt", 1 + ($rhi) - ($rlo))); )*
@@ -836,7 +836,7 @@ macro_rules module {
 			let _ = create_global("HdlLoopIdx", hdlLoopIdxEmpty)
 			let _ = fsmCtxModuleReset()
 			let _prev: ModuleTree = get_global("ModuleTree")
-			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, $cd, 0, nil) :: nil))
+			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, $cd, 0, nil, emptyCoreCtl) :: nil))
 			$( let $rp: $rt[$rw] = $rt.mk(Some(stringify $rp), createOutRegPortExprInit(stringify $rt, $rw, $rv)); )*
 			$( let $rp2: $rt2[$rw2] = $rt2.mk(Some(stringify $rp2), createOutRegPortExpr(stringify $rt2, $rw2)); )*
 			$( let $rb: Bool = Bool.mk(Some(stringify $rb), createOutRegBoolPortExprInit($rbv)); )*
@@ -870,7 +870,7 @@ macro_rules module {
 			// 记录再清空（对齐 WhenStack/HdlLoopIdx 的 per-module 重置纪律）
 			let _ = fsmCtxModuleReset()
 			let _prev: ModuleTree = get_global("ModuleTree")
-			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, defaultClockDomain, 0, nil) :: nil))
+			let _ = change_mutable("ModuleTree", x => ModuleTree.mk(0 + 1, ModuleDef.mk(stringify $name, defaultClockDomain, 0, nil, emptyCoreCtl) :: nil))
 			$( let $rp: $rt[$rw] = $rt.mk(Some(stringify $rp), createOutRegPortExprInit(stringify $rt, $rw, $rv)); )*
 			$( let $rp2: $rt2[$rw2] = $rt2.mk(Some(stringify $rp2), createOutRegPortExpr(stringify $rt2, $rw2)); )*
 			$( let $rb: Bool = Bool.mk(Some(stringify $rb), createOutRegBoolPortExprInit($rbv)); )*

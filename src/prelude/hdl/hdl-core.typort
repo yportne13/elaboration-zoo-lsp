@@ -162,6 +162,101 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
+// ---------- typed core builder state (S2b: Bool combinational + structured when) ----------
+//
+// Carried inside ModuleDef.core so the existing ModuleTree save/restore discipline
+// gives each module its own core state for free (parent state is restored when a
+// child module finishes). `cur` is the symbolic value map at the current program
+// point (only assigned Bool wires/outputs; absent = not yet defined on this path).
+// `frames` is the stack of open `when` chains (head = innermost). A branch starts
+// from its frame's `base` map; whenEnd merges branch maps into nested eMux using
+// the RAW branch conditions (nesting supplies the elsewhen negation; no Boolean
+// tautology proof is ever needed). Modules touching anything outside the slice
+// set supported=false and are rejected by lowering (None), never guessed.
+
+enum SigDir {
+    dIn
+    dOut
+    dInternal
+}
+
+struct CoreSig {
+    name: String
+    ty: HType
+    dir: SigDir
+}
+
+/// One Bool wire/output binding in the current symbolic map.
+struct CoreBind {
+    name: String
+    value: TExpr hBool
+}
+
+/// A completed when branch: its raw condition and the map it produced.
+struct CoreBranch {
+    cond: TExpr hBool
+    valueMap: List[CoreBind]
+}
+
+/// One open when chain: the map before it, completed earlier branches (most
+/// recent first), the current branch condition, and whether current is otherwise.
+struct CoreFrame {
+    base: List[CoreBind]
+    done: List[CoreBranch]
+    cond: TExpr hBool
+    isDefault: Boolean
+}
+
+struct CoreCtl {
+    supported: Boolean
+    sigs: List[CoreSig]
+    cur: List[CoreBind]
+    frames: List[CoreFrame]
+}
+
+def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil)
+
+def coreBindFind(map: List[CoreBind], name: String): Option[CoreBind] = match map {
+    case lnil => None
+    case lcons(b, t) => match str_eq(b.name, name) {
+        case true => Some b
+        case false => coreBindFind(t, name)
+    }
+}
+
+def coreBindDrop(map: List[CoreBind], name: String): List[CoreBind] = match map {
+    case lnil => lnil
+    case lcons(b, t) => match str_eq(b.name, name) {
+        case true => coreBindDrop t name
+        case false => lcons b (coreBindDrop t name)
+    }
+}
+
+/// Replace the binding of `name` (or prepend it); other bindings keep order.
+def coreBindSet(map: List[CoreBind], name: String, value: TExpr hBool): List[CoreBind] =
+    lcons (CoreBind.mk(name, value)) (coreBindDrop map name)
+
+/// Branch merge: a name survives only when defined on BOTH paths. Equal branch
+/// values (structural key) skip the mux; otherwise eMux(cond, then, else).
+def coreMergeMaps(cond: TExpr hBool, thenMap: List[CoreBind], elseMap: List[CoreBind]): List[CoreBind] =
+    match thenMap {
+        case lnil => lnil
+        case lcons(b, t) => match coreBindFind(elseMap, b.name) {
+            case None => coreMergeMaps(cond, t, elseMap)
+            case Some(e) => match str_eq(cirKey(b.value), cirKey(e.value)) {
+                case true => lcons (CoreBind.mk(b.name, b.value)) (coreMergeMaps(cond, t, elseMap))
+                case false => lcons (CoreBind.mk(b.name, eMux(cond, b.value, e.value))) (coreMergeMaps(cond, t, elseMap))
+            }
+        }
+    }
+
+/// Fold completed branches (most recent first) from the inside out: each older
+/// branch becomes an outer eMux over the already-merged later branches.
+def coreFoldBranches(done: List[CoreBranch], merged: List[CoreBind]): List[CoreBind] = match done {
+    case lnil => merged
+    case lcons(b, t) => coreFoldBranches(t, coreMergeMaps(b.cond, b.valueMap, merged))
+}
+
 // ---------- utility types ----------
 
 /// Special struct recognized by the compiler. When a function has an implicit
@@ -609,6 +704,8 @@ struct ModuleDef {
     expr_num: Nat
     /// The module statements in source order.
     expr: Vec[Expr] expr_num
+    /// Typed-core builder state (S2b); emptyCoreCtl = fresh module.
+    core: CoreCtl
 }
 
 /// The module tree being built: `data`'s HEAD is the module currently being
@@ -657,12 +754,136 @@ impl ModuleTree {
 /// docs/l13-perf-review-4.md §10; the macro-side `0 + 1` constants are already
 /// folded and stay as they are.
 def addExprToModuleHelper(num: Nat, data: Vec[ModuleDef] num, name: String, e: Expr): ModuleTree = match data {
-    case nil => ModuleTree.mk(succ(zero), ModuleDef.mk(name, defaultClockDomain, succ(zero), e :: nil) :: nil)
+    case nil => ModuleTree.mk(succ(zero), ModuleDef.mk(name, defaultClockDomain, succ(zero), e :: nil, emptyCoreCtl) :: nil)
     case cons(head, tail) =>
-        let new_module = ModuleDef.mk(head.name, head.cd, succ(head.expr_num), e :: head.expr);
+        let new_module = ModuleDef.mk(head.name, head.cd, succ(head.expr_num), e :: head.expr, head.core);
         ModuleTree.mk(num, new_module :: tail)
 }
 
+// ---------- typed core builder: statement / when hooks ----------
+
+/// Replace the head module's CoreCtl inside the ModuleTree global. The lambda
+/// captures only plain values (passing a function value through change_mutable
+/// trips the reference engine's dangling-level bug).
+def setHeadModuleCore[v: Nat](data: Vec[ModuleDef] v, newc: CoreCtl): Vec[ModuleDef] v = match data {
+    case nil => nil
+    case cons(h, tail) => cons (ModuleDef.mk(h.name, h.cd, h.expr_num, h.expr, newc)) tail
+}
+
+def updateCoreCtlWith(newc: CoreCtl): Unit =
+    let d2 = change_mutable("ModuleTree", x => ModuleTree.mk(x.num, setHeadModuleCore x.data newc));
+    unit
+
+def firstModuleCore[v: Nat](data: Vec[ModuleDef] v): CoreCtl = match data {
+    case nil => emptyCoreCtl
+    case cons(h, _) => h.core
+}
+
+def updateCoreCtl(f: CoreCtl -> CoreCtl): Unit =
+    let t = get_global_default("ModuleTree", ModuleTree.mk(zero, nil));
+    let c = firstModuleCore t.data;
+    match c.supported {
+        case false => unit
+        case true => updateCoreCtlWith (f c)
+    }
+
+def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames)
+
+def coreSigOfBoolDecl(e: Expr): Option[CoreSig] = match e {
+    case create(n) => Some (CoreSig.mk(n, hBool, dInternal))
+    case createIn(n) => Some (CoreSig.mk(n, hBool, dIn))
+    case createOut(n) => Some (CoreSig.mk(n, hBool, dOut))
+    case _ => None
+}
+
+def coreAssignLhsName(e: Expr): Option[String] = match e {
+    case create(n) => Some n
+    case createOut(n) => Some n
+    case _ => None
+}
+
+/// Record one statement/declaration into the typed Bool core state. Anything
+/// outside the slice flips supported=false (sticky); pure expression nodes that
+/// createSignalExpr may pass through are ignored.
+def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match coreSigOfBoolDecl e {
+        case Some(sig) => CoreCtl.mk(true, lcons sig c.sigs, c.cur, c.frames)
+        case None => match e {
+            case assign(lhs, rhs) => match coreAssignLhsName lhs {
+                case None => coreUnsupported c
+                case Some(n) => match tboolOf rhs {
+                    case None => coreUnsupported c
+                    case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n x, c.frames)
+                }
+            }
+            case nop => c
+            // pure expressions may reach createSignalExpr's early-return arms
+            case literal(_) => c
+            case sizedLiteral(_, _) => c
+            case mux(_, _, _) => c
+            case bitsel(_, _) => c
+            case partsel(_, _, _) => c
+            case memRead(_, _) => c
+            case subSignal(_, _) => c
+            case _ => coreUnsupported c
+        }
+    }
+}
+
+def coreRecord(e: Expr): Unit = updateCoreCtl(c => coreRecordStmt c e)
+
+/// Enter a when branch: push a frame whose base is the current map.
+def coreWhenBegin(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match tboolOf cond {
+        case None => coreUnsupported c
+        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames)
+    }
+}
+
+def coreWhenElse(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => coreUnsupported c
+        case lcons(f, rest) => match tboolOf cond {
+            case None => coreUnsupported c
+            case Some(x) => CoreCtl.mk(true, c.sigs, f.base,
+                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest)
+        }
+    }
+}
+
+def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => coreUnsupported c
+        case lcons(f, rest) => CoreCtl.mk(true, c.sigs, f.base,
+            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest)
+    }
+}
+
+/// Close the innermost when chain: merge branches into nested eMux (RAW branch
+/// conditions; nesting supplies negation). Without otherwise the base map is
+/// the implicit else branch (an unset target stays absent -> lowering rejects).
+def coreCloseWhenBranch(c: CoreCtl, f: CoreFrame, rest: List[CoreFrame]): CoreCtl = match f.isDefault {
+    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest)
+    case false => CoreCtl.mk(true, c.sigs,
+        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest)
+}
+
+def coreWhenEnd(c: CoreCtl): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => c
+        case lcons(f, rest) => coreCloseWhenBranch c f rest
+    }
+}
+
+def coreWhenBeginHook(cond: Expr): Unit = updateCoreCtl(c => coreWhenBegin c cond)
+def coreWhenElseHook(cond: Expr): Unit = updateCoreCtl(c => coreWhenElse c cond)
+def coreWhenOtherwiseHook(): Unit = updateCoreCtl(c => coreWhenOtherwise c)
+def coreWhenEndHook(): Unit = updateCoreCtl(c => coreWhenEnd c)
 // ---------- When context tracking ----------
 // Each assignment inside a when/elsewhen/otherwise scope is wrapped with a
 // when(cond, e, None) node whose cond is the assignment's FULL enable
@@ -735,6 +956,7 @@ def initWhenStack(): Unit =
 /// Paired with `whenEnd`; called by the `when`/`switch` macro arms and by the `when*`
 /// helpers throughout the HDL prelude.
 def whenBegin(cond: Expr): Unit =
+    let _ = coreWhenBeginHook(cond);
     let state = whenActive(cond, literal(1));
     let dummy = change_mutable_default("WhenStack", x => whenStackPush(state, x), whenStackPush(state, whenStackEmpty));
     unit
@@ -743,6 +965,7 @@ def whenBegin(cond: Expr): Unit =
 /// after the last branch. `dummy` is unused: the argument exists only to sequence the call
 /// inside the generated let chain.
 def whenEnd(dummy: Unit): Unit =
+    let _ = coreWhenEndHook();
     let d = dummy;
     let d2 = change_mutable("WhenStack", x => match x {
         case whenStackEmpty => x
@@ -755,6 +978,7 @@ def whenEnd(dummy: Unit): Unit =
 /// the effective enable becomes `cond && !prev && !prev2 ...`. On an empty stack it pushes
 /// a fresh level; on top of a `whenOtherwise` level it restarts `notPrev` at `literal(1)`.
 def whenElseBegin(cond: Expr): Unit =
+    let _ = coreWhenElseHook(cond);
     let d2 = change_mutable("WhenStack", x => match x {
         case whenStackEmpty => whenStackPush(whenActive(cond, literal(1)), whenStackEmpty)
         case whenStackPush(top, rest) => match top {
@@ -771,6 +995,7 @@ def whenElseBegin(cond: Expr): Unit =
 /// On an empty stack it pushes `whenOtherwise(literal(1))` (an unconditional else), and if
 /// the top already is `whenOtherwise` the stack is left untouched. `dummy` is unused.
 def whenOtherwiseBegin(dummy: Unit): Unit =
+    let _ = coreWhenOtherwiseHook();
     let d = dummy;
     let d2 = change_mutable("WhenStack", x => match x {
         case whenStackEmpty => whenStackPush(whenOtherwise(literal(1)), whenStackEmpty)
@@ -840,6 +1065,7 @@ def addWhenContext(e: Expr): Expr =
 /// have no explicit arm — falls into the default arm and is wrapped by `addWhenContext`
 /// before being appended.
 def createSignalExpr(name: String, e: Expr): Expr =
+    let _ = coreRecord(e);
     match e {
         case create(_) =>
             let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
@@ -1090,7 +1316,7 @@ def mkInstancePorts(instName: String, moduleName: String, ports: String): Unit =
 /// sentinel `ModuleDef.mk("", defaultClockDomain, 0, nil)`, whose empty name is what
 /// `registerModuleTree` and hdl-check use to skip empty trees.
 def headModuleDef[v: Nat](data: Vec[ModuleDef] v): ModuleDef = match data {
-    case nil => ModuleDef.mk("", defaultClockDomain, 0, nil)
+    case nil => ModuleDef.mk("", defaultClockDomain, 0, nil, emptyCoreCtl)
     case cons(first, _) => first
 }
 

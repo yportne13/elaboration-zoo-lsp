@@ -66,5 +66,53 @@ def fullAdder1_ok(a: Boolean, b: Boolean, cin: Boolean):
         case (true, true, true) => rfl
     }
 
+
+// ============================================================
+// Structured `when ... otherwise` -> eMux (S2b).
+// The legacy Verilog emission is unchanged (independent ifs with folded
+// conditions); the typed core merge uses the RAW branch condition.
+// ============================================================
+
+module boolMux {
+    input a = Bool
+    input b = Bool
+    input sel = Bool
+    output y = Bool
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def boolMuxBuilt: Option[CombCore] = lowerTopTree(boolMux.create.tree)
+
+def envBoolMux(a: Boolean, b: Boolean, sel: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "a") {
+            case true => vBool(a)
+            case false => match str_eq(name, "b") {
+                case true => vBool(b)
+                case false => match str_eq(name, "sel") {
+                    case true => vBool(sel)
+                    case false => zeroVal hBool
+                }
+            }
+        }
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def boolMux_lowers: Eq (builtIsSome boolMuxBuilt) true = rfl
+
+def boolMux_ok(a: Boolean, b: Boolean, sel: Boolean):
+    Eq (builtOutBool boolMuxBuilt (envBoolMux a b sel) "y") (if_then_else sel a b) =
+    match sel {
+        case true => rfl
+        case false => rfl
+    }
 println(fullAdder1_lowers)
+println(boolMux_lowers)
+println(boolMux_ok(true, false, true))
 println(fullAdder1_ok(true, true, false))

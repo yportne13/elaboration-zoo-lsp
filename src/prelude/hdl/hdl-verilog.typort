@@ -2192,7 +2192,7 @@ def instNamesOfDef[n: Nat](exprs: Vec[Expr] n): List[String] = match exprs {
 /// Find a `ModuleDef` by name, falling back to an EMPTY def (`""` name)
 /// when absent.
 def lookupModuleDef[n: Nat](defs: Vec[ModuleDef] n, name: String): ModuleDef = match defs {
-    case nil => ModuleDef.mk("", defaultClockDomain, 0, nil)
+    case nil => ModuleDef.mk("", defaultClockDomain, 0, nil, emptyCoreCtl)
     case cons(md, rest) => match str_eq(md.name, name) {
         case true => md
         case false => lookupModuleDef(rest, name)

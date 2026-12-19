@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）与 S2a Bool 组合切片（§13）已落地。when/宽度机制调查结论见 §11/§12；when 结构化与其余类型仍是 S2b。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux` 真实模块证明（§14）已落地。其余类型/算子仍待 S2c。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -505,3 +505,70 @@ module fullAdder1 {
 3. `when`/`switch` 的结构化 core 发射（§11）：在构造期直接形成 `eMux`/enable 次态，旧扁平记录不再用于降级；
    这是 `mux2`（`when ... otherwise`）模块进入可验证子集的前提；
 4. 层次实例与契约复合（S3 `Satisfies`/`Verified`），参数化纯构造子与 ripple 加法器定理。
+
+---
+
+## 14. S2b 结果（2026-12-20）：结构化 `when` 发射 + `boolMux` 真实模块证明
+
+### 14.1 设计：CoreCtl 随 ModuleDef 走
+
+`ModuleDef` 新增 `core: CoreCtl` 字段（`hdl-core.typort`），把 typed-core 构造状态和模块快照放在一起：
+
+- 现有 ModuleTree 的保存/恢复规律（`_prev`、子模块 create 推栈/弹栈）自动让每个模块拥有独立的 core 状态，
+  无需新全局、无需在模块宏里额外保存；`ModuleDef.mk` 各调用点补 `emptyCoreCtl`。
+- `CoreCtl { supported: Boolean; sigs: List[CoreSig]; cur: List[CoreBind]; frames: List[CoreFrame] }`；
+  只跟踪 Bool 子集（声明 `create/createIn/createOut`，赋值 `assign` 且 RHS 经 `tboolOf` 转成 `TExpr hBool`）。
+- **符号值地图** `cur`: 已赋值 Bool 线/输出 → `TExpr hBool`；未赋值 = 不在 map（表示该路径未定义，最终校验会拒绝锁存）。
+  输入不进 map；`eVar` 在 denot 时回落到外部 env。
+- **结构化 when 栈** `frames`: 每层 `CoreFrame { base; done; cond; isDefault }`。
+  分支开始从 `base` 复制语义（`cur=f.base`）；`whenBegin/ElseBegin/OtherwiseBegin/whenEnd` 钩子维护分支边界；
+  `whenEnd` 用**原始分支条件**把分支 map 合成嵌套 `eMux`（`whenElseBegin` 的条件不做否定——嵌套 mux 天然表达 else-if，
+  不需要证明 `sel ∨ ¬sel` 完备性）。
+- 合并规则 `coreMergeMaps(cond, thenMap, elseMap)`：名字只在两条路径都有定义时保留；两边结构键相同则不加 mux，
+  否则 `eMux(cond, then, else)`。没有 otherwise 时以 `base` 作隐式 else：仅在分支中赋值的未定义目标会消失 → lowering 拒绝（锁存）。
+- `coreFoldBranches(done, merged)`：`done` 是最近完成的分支在前的表；现在从旧到新包裹（先累计最近的，再让较早分支在外层）：
+  `when c0 {a} elsewhen c1 {b} otherwise {c}` → `eMux(c0,a,eMux(c1,b,c))`；嵌套 when 也正确。
+  （初版写成 head 最外层，探针发现优先序反转；已修正并验证三层/嵌套。）
+
+### 14.2 钩子与降级
+
+- `createSignalExpr` 入口调用 `coreRecord(e)`（在旧 `addWhenContext` 之前）：把声明/赋值写进 CoreCtl；
+  不可识别构造（`reg`、`createWidth`、`memWrite`、`instance`、`assert…` 等）粘性置 `supported=false`。
+- `whenBegin` / `whenElseBegin` / `whenOtherwiseBegin` / `whenEnd` 在原有 WhenStack 操作旁调用 core 钩子。
+  旧扁平条件、旧 Verilog 输出、自检逻辑均不动（`whenBegin` 的折叠条件照旧）。
+- `lowerCombCore` 不再从旧 Expr 记录里反推结构；它只校验 `md.core`：
+  `supported=true`、无未闭合 frame、`sigs`/`defs` 良构（输入无 def、每个内部/输出恰一 def、目标存在且非输入）、`coreAcyclic`。
+  任一不满足返回 `None`。`lowerTopTree` 读 `headModuleDef(t.data).core`。
+- `coreEvalBoolExpr` 仍沿 defs 求值（信任边界同 §13.1）；`coreOutBool` 不变。
+
+### 14.3 Reference 引擎的两个 quirk（实现时踩到，已规避）
+
+1. `change_mutable("ModuleTree", x => ModuleTree.mk(x.num, setHeadModuleCore x.data newc))` 可在 lambda 里捕获普通值
+   （`newc`）；但原先把**函数值** `f` 捕获进 lambda（`x => ... f h.core`）会让 Reference 引擎 quote 时 `lvl2ix` 下溢 panic。
+   现改为外层先算 `newc = f current`，再用 `setHeadModuleCore ... newc`（只捕获普通值）。
+2. 在 `updateCoreCtlWith` 里调用 `change_mutable_default("ModuleTree", x => x, ModuleTree.mk(zero,nil))` 也触发同一 panic；
+   该函数只在模块 create 期间由语句钩子调用（ModuleTree 必已存在），删除该默认初始化即可。
+   另外**零参 def 读全局**（`currentCoreCtl()`）会被求值缓存成初始空值：CoreCtl 每次都被覆盖成“只含最新语句”的状态；
+   根因是 Typort 无参 def 的 side-effect 重放规则不覆盖 `get_global_default` 纯读。修法：把读全局内联到带参 `updateCoreCtl(f)` 里。
+   这两条对今后在 builder 钩子里读写全局有参考价值。
+
+### 14.4 验收
+
+- 既有真实模块 `fullAdder1` 仍 `Some` 且 8 分支 `rfl`；
+- 新真实模块 `boolMux`：
+  ```typort
+  module boolMux { input a = Bool; input b = Bool; input sel = Bool; output y = Bool
+      when sel { y := a } otherwise { y := b } }
+  ```
+  旧 Verilog 输出仍是独立 `if (sel)`/`if (!sel)`（不变）；CoreCtl.cur = `y ↦ eMux(sel, a, b)`；
+  `boolMux_lowers : Eq (builtIsSome boolMuxBuilt) true = rfl`；
+  `boolMux_ok(a,b,sel) : Eq (coreOutBool ... "y") (if_then_else sel a b)`，两分支 `rfl`。
+- 探针验证 `elsewhen` 三层（`eMux(s0,a,eMux(s1,b,c))`）与嵌套 when（`eMux(s0,eMux(s1,a,b),c)`）。
+- `tests/hdl_typed_core_tests.rs` 4 测试全过（两引擎零 error，L13a 全量 prelude 输出包含三处 true refl 证明 + fullAdder 的 refl 2）。
+
+### 14.5 剩余（S2c）
+
+1. `tbool` → 通用 `tcore(box)`，Bool 比较 `===`/`=/=` 与带宽度常量迁移（`switch` 条件需要）；
+2. UInt/Bits/SInt 声明与算子（位选/切片/拼接/扩展、算术/比较）、泛型 `CoreDef`/`CombCore` 与通用 typed env；
+3. 把 `boolMux` 升级为文档最初设想的 `UInt[8]` mux2；
+4. 实例/契约复合（S3 `Satisfies`/`Verified`）与参数化/时序（S4/S5）。
