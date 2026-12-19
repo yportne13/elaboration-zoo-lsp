@@ -112,7 +112,74 @@ def boolMux_ok(a: Boolean, b: Boolean, sel: Boolean):
         case true => rfl
         case false => rfl
     }
+
+// ============================================================
+// S2c: real UInt[8] mux2 module -> typed core.
+// The legacy Expr leaves for width ports carry width but not kind; the S2c
+// slice treats unsigned-width leaves as raw Bits[8] (bit-transparent for mux
+// and wiring). UInt arithmetic needs the typed factory kind channel later.
+// ============================================================
+
+module mux2 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def mux2Built: Option[CombCore] = lowerTopTree(mux2.create.tree)
+
+def mux2_lowers: Eq (builtIsSome mux2Built) true = rfl
+
+def coreBits8Val[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hBits w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hBits 8, hBits w] (cong (x => hBits x) (symm h)) (vBits(8, bits)))
+        case no(_) => None
+    }
+
+def envMux2(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "sel") {
+            case true => vBool(sel)
+            case false => zeroVal hBool
+        }
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreBits8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def builtOutBits8(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match o {
+        case Some(c) => coreOutBits8 c env name
+        case None => zeros[8]
+    }
+
+def mux2_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Boolean):
+    Eq (builtOutBits8 mux2Built (envMux2 a b sel) "y") (if_then_else sel a b) =
+    match sel {
+        case true => rfl
+        case false => rfl
+    }
 println(fullAdder1_lowers)
+println(mux2_lowers)
+println(mux2_ok(vec_replicate 8 true, vec_replicate 8 false, true))
 println(boolMux_lowers)
 println(boolMux_ok(true, false, true))
 println(fullAdder1_ok(true, true, false))

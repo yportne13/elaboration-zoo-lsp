@@ -1,23 +1,24 @@
 // ============================================================
-// HDL typed core semantics (S2b slice): Bool combinational modules
-// with structured when lowering.
+// HDL typed core semantics (S2c): generic typed combinational modules
+// with structured when lowering, generic over HType.
 //
-// ModuleDef.core (hdl-core.typort) is populated by the builder hooks:
-//   declarations -> sigs; Bool assignments -> symbolic map `cur`;
-//   when begin/else/otherwise/end -> nested eMux merged branch maps using
-//   the RAW branch conditions (no folded-condition parsing, no Boolean
-//   tautology proof obligations). Anything outside the slice flips sticky
-//   supported=false. lowerCombCore only validates the resulting state and
-//   returns None unless it is a well-formed acyclic combinational core.
-//
-// S2b keeps core defs Bool-specialised (CoreDef.rhs : TExpr hBool): pattern
-// matching on a dependent CoreDef.ty does not refine projected fields, so the
-// general type-indexed defs/denotation wait for the typed-env step.
+// ModuleDef.core (hdl-core.typort) is populated by builder hooks:
+//   - declarations via createSignalExpr (Bool; signed width -> hSInt w;
+//     unsigned width -> raw hBits w because legacy Expr does not distinguish
+//     UInt from Bits; UInt-arithmetic kind tracking comes with typed operators);
+//   - assignments via coreRecordStmt: look up the declared signal's HType and
+//     convert the RHS with toCore[ty];
+//   - when begin/else/otherwise/end -> nested eMux merged branch maps using
+//     the RAW branch conditions.
+// Anything outside the slice flips sticky supported=false. lowerCombCore only
+// validates the resulting state and returns None unless it is a well-formed
+// acyclic combinational core with def types matching declared signal types.
 // ============================================================
 
 struct CoreDef {
     target: String
-    rhs: TExpr hBool
+    ty: HType
+    rhs: TExpr ty
 }
 
 struct CombCore {
@@ -28,7 +29,7 @@ struct CombCore {
 
 def coreDefsOfMap(map: List[CoreBind]): List[CoreDef] = match map {
     case lnil => lnil
-    case lcons(b, t) => lcons (CoreDef.mk(b.name, b.value)) (coreDefsOfMap t)
+    case lcons(b, t) => lcons (CoreDef.mk(b.name, b.ty, b.value)) (coreDefsOfMap t)
 }
 
 def coreFindSig(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs {
@@ -83,13 +84,24 @@ def coreDefsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = matc
     }
 }
 
+/// Every def's type equals its target signal's declared type.
+def coreDefsTyped(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreFindSig(sigs, d.target) {
+        case None => false
+        case Some(s) => match hTypeDecEq d.ty s.ty {
+            case yes(_) => coreDefsTyped(sigs, t)
+            case no(_) => false
+        }
+    }
+}
+
 def coreDefCount(defs: List[CoreDef]): Nat = match defs {
     case lnil => zero
     case lcons(_, t) => succ (coreDefCount t)
 }
 
 /// Does the RHS-reference closure of `pending` reach `target` within `fuel` steps?
-/// Fuel = def count + 1, so any cycle is seen before fuel runs out.
 def coreReaches(defs: List[CoreDef], pending: List[String], target: String, fuel: Nat): Boolean = match fuel {
     case zero => false
     case succ(k) => match pending {
@@ -117,8 +129,11 @@ def coreAcyclic(defs: List[CoreDef], fuel: Nat): Boolean = match defs {
 def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef]): Option[CombCore] =
     match coreSigsWellFormed sigs defs {
         case true => match coreDefsWellFormed sigs defs {
-            case true => match coreAcyclic defs (succ (coreDefCount defs)) {
-                case true => Some (CombCore.mk(name, sigs, defs))
+            case true => match coreDefsTyped sigs defs {
+                case true => match coreAcyclic defs (succ (coreDefCount defs)) {
+                    case true => Some (CombCore.mk(name, sigs, defs))
+                    case false => None
+                }
                 case false => None
             }
             case false => None
@@ -128,7 +143,7 @@ def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef]): 
 
 /// Validate the builder's core state and expose it as CombCore. Unsupported
 /// modules (sticky supported=false), unbalanced when frames, missing/duplicate
-/// drivers, input drivers and cycles all return None.
+/// drivers, input drivers, type mismatches and cycles all return None.
 def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
     case false => None
     case true => match md.core.frames {
@@ -140,35 +155,84 @@ def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
 /// Lower the head (current/top) module of a ModuleTree snapshot.
 def lowerTopTree(t: ModuleTree): Option[CombCore] = lowerCombCore (headModuleDef t.data)
 
-// ---------- denotation (Bool slice) ----------
+// ---------- denotation ----------
 
-/// Bool expression evaluation against a core: eVar first resolves an internal/def
-/// signal by recursively evaluating its equation (DAG; validated), otherwise it
-/// reads the external input environment.
+/// Generic typed expression evaluation against a core: eVar first resolves an
+/// internal/def signal by recursively evaluating its equation (DAG; validated),
+/// otherwise it reads the external input environment.
 //#[trusted] recursion follows core defs; lowerCombCore rejects cycles via coreAcyclic
-def coreEvalBoolExpr(core: CombCore, e: TExpr hBool, env: (t: HType) -> String -> HVal t): Boolean =
+def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String -> HVal t): HVal t =
     match e {
-        case eBool(b) => b
+        case eBool(b) => vBool b
+        case eBitsLit(w, bits) => vBits(w, bits)
+        case eUIntLit(w, bits) => vUInt(w, bits)
+        case eSIntLit(w, bits) => vSInt(w, bits)
         case eVar(name) => match coreFindDef(core.defs, name) {
-            case Some(d) => coreEvalBoolExpr(core, d.rhs, env)
-            case None => match env hBool name {
-                case vBool(b) => b
+            case None => ext t name
+            case Some(d) => match hTypeDecEq d.ty t {
+                case yes(h) => castHVal[d.ty, t] h (coreEvalExpr core d.rhs ext)
+                case no(_) => ext t name
             }
         }
-        case eNot(a) => (coreEvalBoolExpr(core, a, env)).not
-        case eAnd(a, b) => (coreEvalBoolExpr(core, a, env)) && (coreEvalBoolExpr(core, b, env))
-        case eOr(a, b) => (coreEvalBoolExpr(core, a, env)) || (coreEvalBoolExpr(core, b, env))
-        case eXor(a, b) => (coreEvalBoolExpr(core, a, env)) ^ (coreEvalBoolExpr(core, b, env))
-        case eMux(c, a, b) => match coreEvalBoolExpr(core, c, env) {
-            case true => coreEvalBoolExpr(core, a, env)
-            case false => coreEvalBoolExpr(core, b, env)
+        case eNot(a) => match coreEvalExpr core a ext {
+            case vBool(x) => vBool x.not
+        }
+        case eAnd(a, b) => match coreEvalExpr core a ext {
+            case vBool(x) => match coreEvalExpr core b ext {
+                case vBool(y) => vBool(x && y)
+            }
+        }
+        case eOr(a, b) => match coreEvalExpr core a ext {
+            case vBool(x) => match coreEvalExpr core b ext {
+                case vBool(y) => vBool(x || y)
+            }
+        }
+        case eXor(a, b) => match coreEvalExpr core a ext {
+            case vBool(x) => match coreEvalExpr core b ext {
+                case vBool(y) => vBool(x ^ y)
+            }
+        }
+        case eMux(c, a, b) => match coreEvalExpr core c ext {
+            case vBool(cc) => match cc {
+                case true => coreEvalExpr core a ext
+                case false => coreEvalExpr core b ext
+            }
         }
     }
 
-/// Bool output value of a validated core under env (validated cores define
-/// every output; the false fallback is unreachable for Some lower results).
-def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Boolean =
+/// Typed output value of a core at expected type t (None when absent/wrong type).
+def coreOut[t: HType](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Option[HVal t] =
     match coreFindDef(core.defs, name) {
+        case None => None
+        case Some(d) => match hTypeDecEq d.ty t {
+            case yes(h) => Some (castHVal[d.ty, t] h (coreEvalExpr core d.rhs env))
+            case no(_) => None
+        }
+    }
+
+/// Bool output value (validated cores define every output; false fallback is
+/// unreachable for Some lower results).
+def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match coreOut[hBool] core env name {
         case None => false
-        case Some(d) => coreEvalBoolExpr(core, d.rhs, env)
+        case Some(v) => match v {
+            case vBool(b) => b
+        }
+    }
+
+/// Bits[8] output bits helper (for the raw-Bits mux2 proof).
+def coreOutBits8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match coreOut[hBits 8] core env name {
+        case None => zeros[8]
+        case Some(v) => match v {
+            case vBits(w, bits) => bits
+        }
+    }
+/// UInt[8] output bits helper (for the mux2 proof).
+def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match coreOut[hUInt 8] core env name {
+        case None => zeros[8]
+        case Some(v) => match v {
+            case vUInt(w, bits) => bits
+        }
     }

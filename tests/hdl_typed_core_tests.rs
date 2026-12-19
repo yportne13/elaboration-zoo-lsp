@@ -29,6 +29,7 @@ fn typed_core_prototype_normalizes_to_expected_proofs() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_typed_core.typort must elaborate under the full prelude");
     assert!(out.contains("Eq[Nat]::refl(2)"), "fullAdder1_ok proof missing: {out}");
+    assert!(out.contains("Eq[Vec[Boolean]"), "mux2_ok proof missing: {out}");
     assert!(out.contains("Eq[Boolean]::refl(Boolean::false)"), "muxBool_ok proof missing: {out}");
     assert!(out.contains("Eq[Vec[Boolean]"), "mux2UInt8_ok proof missing: {out}");
 }
@@ -37,9 +38,9 @@ fn typed_core_prototype_normalizes_to_expected_proofs() {
 fn real_module_lowers_and_proves_full_adder_contract() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(MODULE_SRC, 0)
         .expect("examples/hdl_module_proof.typort must elaborate under the full prelude");
-    // lower checks: fullAdder1_lowers + boolMux_lowers + boolMux_ok (true case)
+    // lower checks: fullAdder1_lowers + mux2_lowers + boolMux_lowers + boolMux_ok (true case)
     assert!(
-        out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 3,
+        out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 4,
         "lower/when proof outputs missing: {out}"
     );
     assert!(out.contains("Eq[Nat]::refl(2)"), "fullAdder1_ok proof missing: {out}");

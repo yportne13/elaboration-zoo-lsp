@@ -5,7 +5,7 @@
 // ============================================================
 
 // ============================================================
-// Typed core IR (S2 slice): Bool-verified subset lives in Expr.tbool.
+// Typed core IR: CoreBox/TExpr are carried in Expr.tcore (S2c generalized).
 // HType/TExpr/HVal are the core's type-indexed syntax and value domain;
 // cirEval is the denotation on expressions. General CombCore lowering and
 // Satisfies/Verified live in hdl-core-sem.typort (loaded after hdl-verilog).
@@ -101,7 +101,7 @@ def natNonZero(v: Nat): Boolean = match v {
     case succ(_) => true
 }
 /// Verilog rendering of a core expression (self-determined; same shapes as the
-/// legacy binary/unary printing so tbool output stays byte-identical).
+/// legacy binary/unary printing so tcore output stays byte-identical).
 def cirVL[t: HType](e: TExpr t): String =
     match e {
         case eBool(b) => match b {
@@ -162,6 +162,150 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
+// ---------- decidable equality for Nat / HType + transport (S2c) ----------
+// These let core storage be type-indexed (CoreBox/CoreBind/CoreDef) and let
+// generic env lookup/insertion be type-correct: a `yes` proof transports the
+// value with `subst[HType, ...]`; `no` refutes with a predicate that reduces to
+// Unit on the left constructor and Void on the right.
+
+def natIsZeroType(n: Nat): Type 0 = match n {
+    case zero => Unit
+    case succ(_) => Void
+}
+
+def natZeroNotSucc(n: Nat, h: Eq zero (succ n)): Void = subst[Nat, natIsZeroType] h unit
+
+def natSuccInj[m: Nat, k: Nat](h: Eq (succ m) (succ k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+
+def natRefuteSucc[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (succ m) (succ k)): Void = neg (natSuccInj h)
+
+def natDecSucc[m: Nat, k: Nat](d: Dec[Eq m k]): Dec[Eq (succ m) (succ k)] = match d {
+    case yes(e) => yes (cong (x => succ x) e)
+    case no(neg) => no (natRefuteSucc[m, k] neg)
+}
+
+def natDecEq(a: Nat, b: Nat): Dec[Eq a b] = match a {
+    case zero => match b {
+        case zero => yes rfl
+        case succ(k) => no (h => natZeroNotSucc k h)
+    }
+    case succ(m) => match b {
+        case zero => no (h => natZeroNotSucc m (symm h))
+        case succ(k) => natDecSucc (natDecEq m k)
+    }
+}
+
+def htypeIsBool(t: HType): Type 0 = match t {
+    case hBool => Unit
+    case _ => Void
+}
+def htypeIsBits(t: HType): Type 0 = match t {
+    case hBits(_) => Unit
+    case _ => Void
+}
+def htypeIsUInt(t: HType): Type 0 = match t {
+    case hUInt(_) => Unit
+    case _ => Void
+}
+def htypeIsSInt(t: HType): Type 0 = match t {
+    case hSInt(_) => Unit
+    case _ => Void
+}
+
+def htypeRefuteBoolBits(w: Nat, h: Eq hBool (hBits w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBoolUInt(w: Nat, h: Eq hBool (hUInt w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBoolSInt(w: Nat, h: Eq hBool (hSInt w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBitsBool(w: Nat, h: Eq (hBits w) hBool): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteBitsUInt(w1: Nat, w2: Nat, h: Eq (hBits w1) (hUInt w2)): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteBitsSInt(w1: Nat, w2: Nat, h: Eq (hBits w1) (hSInt w2)): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteUIntBool(w: Nat, h: Eq (hUInt w) hBool): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteUIntBits(w1: Nat, w2: Nat, h: Eq (hUInt w1) (hBits w2)): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteUIntSInt(w1: Nat, w2: Nat, h: Eq (hUInt w1) (hSInt w2)): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteSIntBool(w: Nat, h: Eq (hSInt w) hBool): Void = subst[HType, htypeIsSInt] h unit
+def htypeRefuteSIntBits(w1: Nat, w2: Nat, h: Eq (hSInt w1) (hBits w2)): Void = subst[HType, htypeIsSInt] h unit
+def htypeRefuteSIntUInt(w1: Nat, w2: Nat, h: Eq (hSInt w1) (hUInt w2)): Void = subst[HType, htypeIsSInt] h unit
+
+def htypeBitsWidth[m: Nat, k: Nat](h: Eq (hBits m) (hBits k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+def htypeUIntWidth[m: Nat, k: Nat](h: Eq (hUInt m) (hUInt k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+def htypeSIntWidth[m: Nat, k: Nat](h: Eq (hSInt m) (hSInt k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+
+def htypeRefuteBitsWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hBits m) (hBits k)): Void = neg (htypeBitsWidth h)
+def htypeRefuteUIntWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hUInt m) (hUInt k)): Void = neg (htypeUIntWidth h)
+def htypeRefuteSIntWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hSInt m) (hSInt k)): Void = neg (htypeSIntWidth h)
+
+/// Decidable equality on HType (kinds by name, widths by natDecEq + transport).
+def hTypeDecEq(a: HType, b: HType): Dec[Eq a b] = match a {
+    case hBool => match b {
+        case hBool => yes rfl
+        case hBits(w) => no (htypeRefuteBoolBits w)
+        case hUInt(w) => no (htypeRefuteBoolUInt w)
+        case hSInt(w) => no (htypeRefuteBoolSInt w)
+    }
+    case hBits(w1) => match b {
+        case hBool => no (htypeRefuteBitsBool w1)
+        case hBits(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hBits x) e)
+            case no(neg) => no (htypeRefuteBitsWidth[w1, w2] neg)
+        }
+        case hUInt(w2) => no (htypeRefuteBitsUInt w1 w2)
+        case hSInt(w2) => no (htypeRefuteBitsSInt w1 w2)
+    }
+    case hUInt(w1) => match b {
+        case hBool => no (htypeRefuteUIntBool w1)
+        case hBits(w2) => no (htypeRefuteUIntBits w1 w2)
+        case hUInt(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hUInt x) e)
+            case no(neg) => no (htypeRefuteUIntWidth[w1, w2] neg)
+        }
+        case hSInt(w2) => no (htypeRefuteUIntSInt w1 w2)
+    }
+    case hSInt(w1) => match b {
+        case hBool => no (htypeRefuteSIntBool w1)
+        case hBits(w2) => no (htypeRefuteSIntBits w1 w2)
+        case hUInt(w2) => no (htypeRefuteSIntUInt w1 w2)
+        case hSInt(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hSInt x) e)
+            case no(neg) => no (htypeRefuteSIntWidth[w1, w2] neg)
+        }
+    }
+}
+
+/// Transport a typed core expression across an equality of its HType indices.
+def castTExpr[a: HType, b: HType](h: Eq a b, e: TExpr a): TExpr b = subst[HType, TExpr] h e
+
+/// Cast a typed expression in the reverse direction (b -> a given Eq a b).
+def castTExprR[a: HType, b: HType](h: Eq a b, e: TExpr b): TExpr a = subst[HType, TExpr] (symm h) e
+
+/// Transport a semantic value across an equality of its HType indices.
+def castHVal[a: HType, b: HType](h: Eq a b, v: HVal a): HVal b = subst[HType, HVal] h v
+
+/// A type-indexed core expression packaged with its HType for untyped Expr slots.
+/// Consumers recover a TExpr t with `coreBoxAt[t]` via HType decidable equality + transport.
+struct CoreBox {
+    ty: HType
+    expr: TExpr ty
+}
+
+def coreBoxAt[t: HType](box: CoreBox): Option[TExpr t] = match hTypeDecEq box.ty t {
+    case yes(h) => Some (castTExpr[box.ty, t] h box.expr)
+    case no(_) => None
+}
+
+def coreBoxVL(box: CoreBox): String = cirVL box.expr
+def coreBoxKey(box: CoreBox): String = cirKey box.expr
+def coreBoxReads(box: CoreBox): List[String] = cirReads box.expr lnil
+
+/// Wrap a typed core expression for storage in Expr.tcore.
+def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
+
 // ---------- typed core builder state (S2b: Bool combinational + structured when) ----------
 //
 // Carried inside ModuleDef.core so the existing ModuleTree save/restore discipline
@@ -186,10 +330,11 @@ struct CoreSig {
     dir: SigDir
 }
 
-/// One Bool wire/output binding in the current symbolic map.
+/// One wire/output binding in the current symbolic map (type-indexed value).
 struct CoreBind {
     name: String
-    value: TExpr hBool
+    ty: HType
+    value: TExpr ty
 }
 
 /// A completed when branch: its raw condition and the map it produced.
@@ -233,8 +378,23 @@ def coreBindDrop(map: List[CoreBind], name: String): List[CoreBind] = match map 
 }
 
 /// Replace the binding of `name` (or prepend it); other bindings keep order.
-def coreBindSet(map: List[CoreBind], name: String, value: TExpr hBool): List[CoreBind] =
-    lcons (CoreBind.mk(name, value)) (coreBindDrop map name)
+def coreBindSet(map: List[CoreBind], name: String, ty: HType, value: TExpr ty): List[CoreBind] =
+    lcons (CoreBind.mk(name, ty, value)) (coreBindDrop map name)
+
+def coreMuxBind(cond: TExpr hBool, b: CoreBind, elseVal: TExpr b.ty): CoreBind =
+    CoreBind.mk(b.name, b.ty,
+        match str_eq (cirKey b.value) (cirKey elseVal) {
+            case true => b.value
+            case false => eMux(cond, b.value, elseVal)
+        })
+
+/// Merge two bindings of the same name: their HType must be equal (decidable);
+/// otherwise None (the merge drops the binding, making validation reject).
+def coreMergeOne(cond: TExpr hBool, b: CoreBind, e: CoreBind): Option[CoreBind] =
+    match hTypeDecEq b.ty e.ty {
+        case yes(h) => Some (coreMuxBind cond b (castTExprR h e.value))
+        case no(_) => None
+    }
 
 /// Branch merge: a name survives only when defined on BOTH paths. Equal branch
 /// values (structural key) skip the mux; otherwise eMux(cond, then, else).
@@ -243,9 +403,9 @@ def coreMergeMaps(cond: TExpr hBool, thenMap: List[CoreBind], elseMap: List[Core
         case lnil => lnil
         case lcons(b, t) => match coreBindFind(elseMap, b.name) {
             case None => coreMergeMaps(cond, t, elseMap)
-            case Some(e) => match str_eq(cirKey(b.value), cirKey(e.value)) {
-                case true => lcons (CoreBind.mk(b.name, b.value)) (coreMergeMaps(cond, t, elseMap))
-                case false => lcons (CoreBind.mk(b.name, eMux(cond, b.value, e.value))) (coreMergeMaps(cond, t, elseMap))
+            case Some(e) => match coreMergeOne(cond, b, e) {
+                case None => coreMergeMaps(cond, t, elseMap)
+                case Some(m) => lcons m (coreMergeMaps(cond, t, elseMap))
             }
         }
     }
@@ -576,39 +736,127 @@ enum Expr {
     // (zero)) ≡ INSTANCE: collectInstHelp consumed the assert, polluting the
     // instance name with the msg). A dedicated variant ends the aliasing;
     // hdl-check keeps the zero-read/zero-drive discipline via its own arms.
-    /// Typed Bool core expression emitted by the verified-subset Bool operators
-    /// (hdl-ops `! && || & | ^`). Codegen renders it via cirVL; selfcheck reads
-    /// cirKey/cirReads; hdl-core-sem lowers it to CombCore. A module containing
-    /// only tbool-typed Bool expressions is in the S2 verifiable subset.
-    tbool(e: TExpr hBool)
+    /// Typed core expression (any HType) packaged with its type index. Boolean /
+    /// UInt / Bits / SInt operators emit this when operands convert. Codegen
+    /// renders via coreBoxVL; selfcheck uses coreBoxKey/coreBoxReads; lowering
+    /// consumes the typed core builder state (CoreCtl).
+    tcore(box: CoreBox)
     /// Blackbox parameter-marker emission channel.
     bbMarkerExpr(isInst: Boolean, params: String)
 }
 
-/// Convert a legacy Expr that is known to denote a single Bool into a TExpr.
-/// Recognizes already-typed nodes, Bool signal leaves and 0/1 literals; every
-/// other shape (unmigrated helpers, unsupported ops) returns None so callers
-/// keep emitting the legacy node and the module stays outside the verified
-/// subset (explicit diagnostic at lowering, never a guessed width).
-def tboolOf(e: Expr): Option[TExpr hBool] =
+// Legacy Expr -> typed core conversion at a known expected HType. Signal leaves
+// remember their width (create*Width) but not always their kind (Bits vs UInt);
+// the expected type from the typed wrapper / declared signal disambiguates it.
+// Anything not understood returns None (caller keeps legacy or marks unsupported).
+
+def coreVar[t: HType](name: String): TExpr t = eVar name
+
+def coreVarBits[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hBits w) =
+    subst[HType, TExpr] (cong (x => hBits x) (symm h)) (coreVar[hBits w2] name)
+
+def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
+    subst[HType, TExpr] (cong (x => hUInt x) (symm h)) (coreVar[hUInt w2] name)
+
+def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
+    subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
+
+def toCoreBool(e: Expr): Option[TExpr hBool] =
     match e {
-        case tbool(x) => Some x
-        case create(name) => Some (eVar name)
-        case createIn(name) => Some (eVar name)
-        case createOut(name) => Some (eVar name)
-        case createInOut(name) => Some (eVar name)
-        case createReg(name) => Some (eVar name)
-        case createOutReg(name) => Some (eVar name)
+        case tcore(box) => coreBoxAt[hBool] box
+        case create(name) => Some (coreVar[hBool] name)
+        case createIn(name) => Some (coreVar[hBool] name)
+        case createOut(name) => Some (coreVar[hBool] name)
+        case createInOut(name) => Some (coreVar[hBool] name)
+        case createReg(name) => Some (coreVar[hBool] name)
+        case createOutReg(name) => Some (coreVar[hBool] name)
         case literal(v) => Some (eBool (natNonZero v))
         case _ => None
     }
+
+def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hBits w] box
+        case createWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case _ => None
+    }
+
+def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hUInt w] box
+        case createWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case _ => None
+    }
+
+def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hSInt w] box
+        case createSIntWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case _ => None
+    }
+
+def toCore[t: HType](e: Expr): Option[TExpr t] =
+    match t {
+        case hBool => toCoreBool e
+        case hBits(w) => toCoreBits[w] e
+        case hUInt(w) => toCoreUInt[w] e
+        case hSInt(w) => toCoreSInt[w] e
+    }
+
+/// Legacy name kept for the Bool operator helpers.
+def tboolOf(e: Expr): Option[TExpr hBool] = toCoreBool e
 
 /// Emit `op` on two legacy Bool operands as a typed node when both operands
 /// convert; otherwise keep the legacy binary node unchanged.
 def tboolBin(a: Expr, b: Expr, op: String, f: TExpr hBool -> TExpr hBool -> TExpr hBool): Expr =
     match tboolOf a {
         case Some(x) => match tboolOf b {
-            case Some(y) => tbool(f x y)
+            case Some(y) => tcore(corePack[hBool] (f x y))
             case None => binary(a, op, b)
         }
         case None => binary(a, op, b)
@@ -617,10 +865,9 @@ def tboolBin(a: Expr, b: Expr, op: String, f: TExpr hBool -> TExpr hBool -> TExp
 /// Unary Bool counterpart of tboolBin.
 def tboolUn(a: Expr, op: String, f: TExpr hBool -> TExpr hBool): Expr =
     match tboolOf a {
-        case Some(x) => tbool(f x)
+        case Some(x) => tcore(corePack[hBool] (f x))
         case None => unary(op, a)
     }
-
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
 /// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on
 /// them must produce a clocked regAssign, and the Verilog port line declares
@@ -799,12 +1046,34 @@ def coreSigOfBoolDecl(e: Expr): Option[CoreSig] = match e {
 def coreAssignLhsName(e: Expr): Option[String] = match e {
     case create(n) => Some n
     case createOut(n) => Some n
+    case createWidth(n, _) => Some n
+    case createOutWidth(n, _) => Some n
+    case createSIntWidth(n, _) => Some n
+    case createSIntOutWidth(n, _) => Some n
     case _ => None
 }
 
-/// Record one statement/declaration into the typed Bool core state. Anything
-/// outside the slice flips supported=false (sticky); pure expression nodes that
-/// createSignalExpr may pass through are ignored.
+def coreSigFind(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs {
+    case lnil => None
+    case lcons(s, t) => match str_eq(s.name, name) {
+        case true => Some s
+        case false => coreSigFind(t, name)
+    }
+}
+
+def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = match c.supported {
+    case false => c
+    case true => match coreSigFind c.sigs name {
+        case Some(_) => c
+        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames)
+    }
+}
+/// Record one statement/declaration into the typed core state. Bool declarations
+/// are recorded here; width-carrying declarations are registered here too —
+/// unsigned-width leaves are raw hBits w (legacy Expr cannot distinguish Bits
+/// from UInt), SInt leaves keep hSInt w. Assignments look up the declared signal
+/// type and convert the RHS at that expected HType. Anything outside the slice
+/// flips supported=false (sticky). Pure expression nodes are ignored.
 def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigOfBoolDecl e {
@@ -812,12 +1081,28 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
         case None => match e {
             case assign(lhs, rhs) => match coreAssignLhsName lhs {
                 case None => coreUnsupported c
-                case Some(n) => match tboolOf rhs {
+                case Some(n) => match coreSigFind c.sigs n {
                     case None => coreUnsupported c
-                    case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n x, c.frames)
+                    case Some(sig) => match toCore[sig.ty] rhs {
+                        case None => coreUnsupported c
+                        case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames)
+                    }
                 }
             }
             case nop => c
+            // Width-carrying declarations: the legacy Expr leaf carries kind only
+            // as signed/unsigned-width, and Bits/UInt share create*Width. In this
+            // slice they are registered as raw hBits w (bit-transparent for mux/
+            // wiring); SInt keeps hSInt w. Typed UInt arithmetic needs the factory
+            // kind channel, added when numeric operators are migrated.
+            case createWidth(n, w) => coreAddSig c n (hBits w) dInternal
+            case createInWidth(n, w) => coreAddSig c n (hBits w) dIn
+            case createOutWidth(n, w) => coreAddSig c n (hBits w) dOut
+            case createSIntWidth(n, w) => coreAddSig c n (hSInt w) dInternal
+            case createSIntInWidth(n, w) => coreAddSig c n (hSInt w) dIn
+            case createSIntOutWidth(n, w) => coreAddSig c n (hSInt w) dOut
+            case createInOutWidth(_, _) => coreUnsupported c
+            case createSIntInOutWidth(_, _) => coreUnsupported c
             // pure expressions may reach createSignalExpr's early-return arms
             case literal(_) => c
             case sizedLiteral(_, _) => c
@@ -831,6 +1116,18 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     }
 }
 
+def coreCtlDeclare(c: CoreCtl, ty: HType, name: String, dir: SigDir): CoreCtl = match c.supported {
+    case false => c
+    case true => match coreSigFind c.sigs name {
+        case Some(_) => c
+        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames)
+    }
+}
+
+/// Register a typed declaration from a factory that knows the kind (reserved
+/// for the UInt-arithmetic slice; coreRecordStmt currently uses raw hBits).
+def coreDeclareTyped(ty: HType, name: String, dir: SigDir): Unit =
+    updateCoreCtl(c => coreCtlDeclare c ty name dir)
 def coreRecord(e: Expr): Unit = updateCoreCtl(c => coreRecordStmt c e)
 
 /// Enter a when branch: push a frame whose base is the current map.

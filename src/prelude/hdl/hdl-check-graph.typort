@@ -121,6 +121,18 @@ def eqLeavesOf(l: Expr, r: Expr, neg: Boolean): List[NegLeaf] = match r {
 ///   - an equality keeps the eq-encoding with the current polarity, which is
 ///     what makes `when c {} otherwise {}` and switch arms mutually exclusive
 ///     under the T2/contradiction rules.
+/// Leaf decomposition for a typed Bool core expression (structural on TExpr,
+/// so recursion is visibly terminating). Leaf keys match exprKey of the tcore
+/// wrapper: "tc:" + (cirKey e).
+def leavesOfT(e: TExpr hBool, neg: Boolean): List[NegLeaf] = match e {
+    case eAnd(l, r) => match neg {
+        case true => singleLeaf(true, "tc:" + (cirKey e))
+        case false => nlAppend(leavesOfT l false) (leavesOfT r false)
+    }
+    case eNot(a) => leavesOfT a (chkBnot neg)
+    case _ => singleLeaf(neg, "tc:" + (cirKey e))
+}
+
 def leavesOfN(e: Expr, neg: Boolean): List[NegLeaf] = match e {
     case binary(l, op, r) => match str_eq(op, "&&") {
         case true => match neg {
@@ -136,13 +148,9 @@ def leavesOfN(e: Expr, neg: Boolean): List[NegLeaf] = match e {
         case true => leavesOfN(x, chkBnot(neg))
         case false => singleLeaf(neg, exprKey(e))
     }
-    case tbool(x) => match x {
-        case eAnd(l, r) => match neg {
-            case true => singleLeaf(true, exprKey(e))
-            case false => nlAppend(leavesOfN(tbool(l), false), leavesOfN(tbool(r), false))
-        }
-        case eNot(a) => leavesOfN(tbool(a), chkBnot(neg))
-        case _ => singleLeaf(neg, exprKey(e))
+    case tcore(box) => match coreBoxAt[hBool] box {
+        case Some(x) => leavesOfT x neg
+        case None => singleLeaf(neg, exprKey(e))
     }
     case _ => singleLeaf(neg, exprKey(e))
 }
@@ -254,10 +262,6 @@ def eqLeavesOfTerms(e: Expr, acc: List[EqTerm]): List[EqTerm] = match e {
             case true => eqTermOf(l, r, acc)
             case false => acc
         }
-    }
-    case tbool(x) => match x {
-        case eAnd(l, r) => eqLeavesOfTerms(tbool(r), eqLeavesOfTerms(tbool(l), acc))
-        case _ => acc
     }
     case _ => acc
 }
@@ -758,7 +762,7 @@ def scanExprEx(e: Expr, leaves: List[NegLeaf], eqs: List[EqTerm], acc: GraphAcc)
     case block(h, t) =>
         let a1 = scanExprEx(h, leaves, eqs, acc);
         scanExprEx(t, leaves, eqs, a1)
-    case tbool(x) => addPendingNames(cirReads(x, lnil), leaves, eqs, acc)
+    case tcore(box) => addPendingNames(coreBoxReads(box), leaves, eqs, acc)
     case _ =>
         let nm = exprName(e);
         match str_eq(nm, "") {

@@ -350,7 +350,7 @@ def exprKey(e: Expr): String = match e {
         case None => "w:(" + exprKey(c) + "," + exprKey(b) + ",N)"
         case Some(x) => "w:(" + exprKey(c) + "," + exprKey(b) + ",S" + exprKey(x) + ")"
     }
-    case tbool(x) => "tb:" + cirKey(x)
+    case tcore(box) => "tc:" + coreBoxKey(box)
     case switch(v, cs) => "sw:(" + exprKey(v) + "," + exprKey(cs) + ")"
     case block(h, t) => "k:(" + exprKey(h) + "," + exprKey(t) + ")"
     case nop => "n"
@@ -510,7 +510,7 @@ def scanExpr(e: Expr, acc: ModFacts): ModFacts = match e {
     case instanceWithPorts(_, _, _) => acc
     // blackbox parameter marker: pure emission-channel payload, zero reads
     case bbMarkerExpr(_, _) => acc
-    case tbool(x) => mfAddReads(cirReads(x, lnil), acc)
+    case tcore(box) => mfAddReads(coreBoxReads(box), acc)
     case _ =>
         let nm = exprName(e);
         match str_eq(nm, "") {

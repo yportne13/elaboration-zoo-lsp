@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux` 真实模块证明（§14）已落地。其余类型/算子仍待 S2c。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -572,3 +572,57 @@ module fullAdder1 {
 2. UInt/Bits/SInt 声明与算子（位选/切片/拼接/扩展、算术/比较）、泛型 `CoreDef`/`CombCore` 与通用 typed env；
 3. 把 `boolMux` 升级为文档最初设想的 `UInt[8]` mux2；
 4. 实例/契约复合（S3 `Satisfies`/`Verified`）与参数化/时序（S4/S5）。
+
+---
+
+## 15. S2c 结果（2026-12-20）：泛型 typed core、可判定等式与真实 `UInt[8]` mux2
+
+### 15.1 泛型表示
+
+- `Expr.tbool(e)` 泛化为 `Expr.tcore(box)`，`CoreBox { ty: HType; expr: TExpr ty }` 保存任意类型索引表达式；
+  `coreBoxAt[t](box)` 用 `hTypeDecEq` + `subst[HType, TExpr]` 逻辑取回 `TExpr t`；codegen `coreBoxVL`、
+  selfcheck `coreBoxKey`/`coreBoxReads` 不再假定 Bool。
+- `CoreBind { name; ty; value: TExpr ty }`、`CoreDef { target; ty; rhs: TExpr ty }`、`CombCore` 均类型索引泛化；
+  分支合并 `coreMergeOne` 用 `hTypeDecEq` 对齐两条路径的类型后 `eMux`；类型不一致的条目被丢弃（校验失败，不猜）。
+- 新增可判定等式：`natDecEq : (a b: Nat) -> Dec (Eq a b)`（succ 单射、zero/succ 不相交用 `subst`+谓词证伪，
+  避开 L13 对 `no(...)` lambda 的依赖匹配 quirk，写具名 refutation helper）；
+  `hTypeDecEq : (a b: HType) -> Dec (Eq a b)`（12 个构造子错配 refutation + 宽度相等 `cong` + 宽度不等 `natDecEq`）。
+- 通用 denotation：`coreEvalExpr[t: HType](core, e, ext): HVal t` 沿 defs 递归（`eVar` 先查内部 def，`hTypeDecEq` 命中则
+  `castHVal` 到目标类型），`coreOut[t]` 返回 `Option (HVal t)`；`coreOutBool`/`coreOutUInt8`/`coreOutBits8` 是薄投影。
+  `coreEvalExpr` 仍标 `//#[trusted]` 并列入 Reference `TERMINATION_ALLOWLIST`（lowering 的 `coreAcyclic` 拒绝环）。
+- `toCore[t] : Expr -> Option (TExpr t)` 按期望类型解释 legacy 叶子：Bool 信号叶/0-1 字面量；`create*Width`
+  等宽叶子按 `natDecEq` 核对宽度后用显式 `subst` 造 `eVar`（Bits/UInt 共用 unsized-kind 的叶子，由期望类型区分）；
+  `createSInt*` 叶子对应 `hSInt`。不能解释的形状返回 None，模块保持 legacy / 不可验证。
+
+### 15.2 声明与 `UInt[8]` mux2
+
+- `coreRecordStmt` 现在直接登记带宽度声明：`createWidth/createInWidth/createOutWidth` → **`hBits w`**，
+  方向按 In/Out/Internal；`createSInt*` → `hSInt w`；inout 仍不支持（置 unsupported）。
+- **已知缺口（如实记录）**：legacy `Expr` 不区分 `UInt[w]` 与 `Bits[w]`（两者共用 `create*Width` 节点），
+  所以 S2c 把这些无符号宽度声明统一当 raw `hBits w`。mux/接线语义按位透明，证明仍成立；
+  `UInt` 算术/比较需要真正的 kind 通道（在 typed 算子发射时携带，或恢复按值工厂的 kind 登记）——留到算术切片。
+  尝试过在模块宏/工厂里加 kind 登记钩子，但经过模块宏重复体发射的字段在 Reference/L13a 下未按预期触发，
+  已全部回退；当前实现只靠 `createSignalExpr` 节点本身，不依赖宏改动。
+- 真实模块：
+  ```typort
+  module mux2 {
+      input a = UInt[8]; input b = UInt[8]; input sel = Bool; output y = UInt[8]
+      when sel { y := a } otherwise { y := b }
+  }
+  ```
+  旧 Verilog 输出不变；CoreCtl.sigs = `y:hBits 8(dOut), sel:hBool(dIn), b:hBits 8(dIn), a:hBits 8(dIn)`；
+  `cur = y ↦ eMux(eVar sel, eVar a, eVar b) : TExpr (hBits 8)`；`lowerTopTree` 返回 Some。
+- [hdl_module_proof.typort](../examples/hdl_module_proof.typort) 新增：
+  - `mux2_lowers : Eq (builtIsSome mux2Built) true = rfl`
+  - `mux2_ok(a,b : Vec[Boolean] 8, sel : Boolean) : Eq (bits(y)) (if_then_else sel a b)`，按 `sel` 两分支 `rfl`。
+    环境 `envMux2` 用 `hTypeDecEq`/`natDecEq` + `castHVal` 把 `Vec[Boolean] 8` 注入任意 `hBits w`（仅 w=8 命中，
+    其他宽度取 `zeroVal`；通用 input-env 构造仍可复用同样模式）。
+- 验收：`tests/hdl_typed_core_tests.rs` 4 测全过（两引擎零 error；L13a 输出含 4 处 `true` refl、fullAdder 的
+  `refl(2)` 与 `Eq[Vec[Boolean](8)]::refl`）；既有 HDL 双引擎 examples gate 另行复跑。
+
+### 15.3 剩余
+
+1. typed UInt/SInt/Bits 算子核（+ - * & | ^ 比较、位选/切片/拼接/扩展），及 UInt kind 通道（见上）；
+2. typed `===`/`=/=`/`literal` 泛化，`switch`/enum 条件进入结构化 when；
+3. 层次实例 + `Satisfies`/`Verified` 契约复合（S3），参数化纯构造子与 ripple 加法器；
+4. 时序核心（reg/时钟/when→enable/次态），然后才是形式化 Verilog 子集与 printer 保持性。
