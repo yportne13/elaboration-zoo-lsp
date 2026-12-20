@@ -12,7 +12,7 @@
 // UInt arithmetic
 impl[width: Nat] Add[UInt[width], UInt[width]] for UInt[width] {
     def +(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "+", that.expr))
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubAdd "+")
 }
 
 impl[width: Nat] Add[Nat, UInt[width]] for UInt[width] {
@@ -22,12 +22,12 @@ impl[width: Nat] Add[Nat, UInt[width]] for UInt[width] {
 
 impl[width: Nat] Mul[Nat, UInt[width]] for UInt[width] {
     def *(that: Nat): UInt[width] =
-        UInt.mk(None, binary(this.expr, "*", literal(that)))
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubMul "*")
 }
 
 impl[width: Nat] Sub[UInt[width], UInt[width]] for UInt[width] {
     def -(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "-", that.expr))
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubSub "-")
 }
 
 impl[width: Nat] Sub[Nat, UInt[width]] for UInt[width] {
@@ -164,13 +164,13 @@ impl[width: Nat] Bits[width] {
 
 impl[width: Nat] UInt[width] {
     def not: UInt[width] =
-        UInt.mk(None, unary("~", this.expr))
+        UInt.mk(None, tcoreUNot[width] this.expr)
     def &(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "&", that.expr))
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubAnd "&")
     def |(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "|", that.expr))
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubOr "|")
     def ^(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "^", that.expr))
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubXor "^")
 }
 
 // --- SInt bitwise ---
@@ -257,27 +257,26 @@ impl[width: Nat] Bits[width] {
 // --- UInt comparisons ---
 impl[width: Nat] Compare[UInt[width], Bool] for UInt[width] {
     def <(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "<", that.expr))
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucLt "<")
     def <=(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "<=", that.expr))
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucLe "<=")
     def >(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, ">", that.expr))
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucGt ">")
     def >=(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, ">=", that.expr))
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucGe ">=")
 }
 
 impl[width: Nat] Compare[Nat, Bool] for UInt[width] {
     def <(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "<", literal(that)))
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucLt "<")
     def <=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "<=", literal(that)))
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucLe "<=")
     def >(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, ">", literal(that)))
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucGt ">")
     def >=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, ">=", literal(that)))
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucGe ">=")
 }
 
-// UInt equality emits typed eEq/eNeq when both operands convert at hUInt width.
 // UInt equality emits typed eEq/eNeq at raw hBits width: legacy Expr cannot
 // distinguish UInt from Bits declarations (see S2c raw-Bits note), and unsigned
 // bit equality is kind-transparent. This keeps operands aligned with the

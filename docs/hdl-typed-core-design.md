@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -674,3 +674,83 @@ module switchMux {
 1. UInt 算术/比较（`+ - *`、`< <= > >=`、位选/切片/拼接/扩展）与 kind 通道（UInt 声明统一 hUInt）；
 2. `switch`/enum 穷尽性、条件完备性（目前无 default 的 switch 按 when 语义保持旧值 → 若目标未定义则 lowering 拒绝）；
 3. 层次实例 + `Satisfies`/`Verified` 契约复合（原 S3 主体）；参数化 ripple；时序（S5）。
+
+---
+
+## 17. S3b 结果（2026-12-20）：raw-bit `UInt` 算术 / 位运算 / 比较
+
+### 17.1 核心算子
+
+沿用 S2c/S3a 的 raw-Bits 表示：UInt 声明和 UInt 操作都落在 `hBits w` 上（无符号语义由算子决定；Bits 无算术语法，不混淆）。
+`TExpr` 新增：
+
+- `enum UBinOp { ubAdd; ubSub; ubMul; ubAnd; ubOr; ubXor }`
+- `enum UCmpOp { ucLt; ucLe; ucGt; ucGe }`
+- `eUNot[w](a: TExpr (hBits w)) -> TExpr (hBits w)`
+- `eUBin[w](op, a, b: TExpr (hBits w)) -> TExpr (hBits w)`
+- `eUCmp[w](op, a, b: TExpr (hBits w)) -> TExpr hBool`
+
+语义（`ubinBits`/`ucmpBits`）：
+- `ubAdd`/`ubSub` 用**结构递归 ripple-carry**：`bitsAddCarry` 沿 LSB→MSB 的 Boolean 全加器链
+  （`p=a^b; s=p^cin; c=(a&b)|(cin&p)`）；`ubSub x y = add x (~y) 1`（补码）。为避免 Vec 长度索引求逆，
+  进位链在无索引 `List[Boolean]` 上计算，再恢复成 `Vec[Boolean] w`；输入 vec 与列表等长时一一消费，
+  `listToBits` 的 `lnil` padding 与 `listAddGo` 的长度错配分支只为穷尽匹配，合法调用永不触发（文档 §17.5 记录）。
+- `ubMul` 暂用 `natToBits w (bitsToNat x * bitsToNat y)`；`ubAnd/Or/Xor` 逐位；`eUNot` 逐位取反；
+- `ucLt` = `nat_lt (toNat a) (toNat b)`，`ucLe`/`ucGt`/`ucGe` 由 `nat_lt` 与取反导出。
+`cirVL` 打印仍为旧形态 `(a + b)`、`(a & b)`、`(a < b)`、`~a`；`cirCondVL` 对 `eUCmp` 顶层去括号；
+`cirKey`/`cirReads`/`cirEval` 与 `coreEvalExpr` 同步。
+
+### 17.2 `hdl-ops` 迁移
+
+- UInt：`+`、`-`（UInt/UInt、Nat/UInt 委托）、`*`（Nat/UInt 常量乘）、`& | ^ ~`、`< <= > >=`
+（UInt 与 Nat 形式）。可转换则发 `tcore(eUBin/eUCmp/eUNot)`，否则保留 legacy。
+- 仍未迁移（legacy，模块落出可验证子集）：UInt `/`、`%`、移位、跨宽 `UInt * UInt`/加宽乘、`+^ -^`、
+  SInt/Bits 的全部算术/比较（SInt 相等除外），以及位选/切片/拼接/扩展。
+- 代码生成形状检查：`assign y = (a + b); assign an = (a & b); assign lt = (a < b);` 与旧一致。
+
+### 17.3 真实 `arith8` 模块证明
+
+```typort
+module arith8 {
+    input a = UInt[8]; input b = UInt[8];
+    output y = UInt[8]; output an = UInt[8]; output lt = Bool
+    y := a + b;  an := a & b;  lt := a < b
+}
+```
+
+lowering 后 `y ↦ eUBin(8, ubAdd, a, b)`、`an ↦ eUBin(8, ubAnd, a, b)`、`lt ↦ eUCmp(8, ucLt, a, b)`；
+`examples/hdl_module_proof.typort` 新增：
+
+- `arith8_lowers : Eq (builtIsSome arith8Built) true = rfl`
+- `arith8_sum_ok(a,b : Vec[Boolean] 8) : Eq (bits y) (ubinBits[8] ubAdd a b) = rfl`
+- `arith8_and_ok : Eq (bits an) (ubinBits[8] ubAnd a b) = rfl`
+- `arith8_lt_ok : Eq (bool lt) (ucmpBits[8] ucLt a b) = rfl`
+
+即字级 UInt 模块的 denotation 展开到核心算子语义表（`ubinBits`/`ucmpBits`）后按定义相等；env 只按 sig 的
+raw hBits 8 / hBool 注入。`tests/hdl_typed_core_tests.rs` 4 测全过（true refl ≥ 6、Vec refl ≥ 4）；既有 examples gate 复跑。
+
+### 17.5 引擎归一化差异与有界诚实说明
+
+- 直接的 Nat 展开式（如 RHS 写 `natToBits 8 (bitsToNat a + bitsToNat b)` 或 `nat_lt ...`）在 Reference 下 `rfl`
+  通过；在 L13a 下**符号输入甚至具体 200+100 的 `rfl` 都失败**：两个引擎对 Nat 原语（`nat_div/nat_rem/nat_add`
+  与递归定义展开）的归一化产物不同，报 `can't unify Eq[Vec[Boolean](8)]` 并展开出巨项。本切片不修改任一引擎的归一化，
+  只把 `ubAdd/ubSub` 改成纯 Bool/Vec 结构递归（两引擎都按同一 reduction 路径）；`ucmp` 仍用 `nat_lt`，
+  本轮的 `arith8_lt_ok` 在 L13a 下通过（表形式不强制展开 `ucmpBits` 内层；直接写 `nat_lt` 的早期版本也能过）。
+- `ubinBits wx ubMul` 仍走 Nat 乘；若对其做 L13a 的 `rfl` 合同，预计同样受差异影响，因此未列入双引擎验证范围。
+  这是已知限制，不是已验证结论。
+- `bitsAdd` 的 padding/长度错配分支只保证 total/穷尽；`bitsAdd` 只对等长 Vec 调用（`ubinBits` 的 `x,y` 同型
+  `Vec[Boolean] w`），因此合法求值不会走 padding。若以后把 `listAddGo`/`listToBits` 暴露给不等长输入，需要另加长度前提。
+- **算子操作数转换不走宽度判定**：`tcoreUBin/UCmp/UNot/tcoreCmp` 用 `toCoreBitsOp`/`toCoreSIntOp`/`toCoreOp`，
+  对白名单叶节点直接按 wrapper 的 `width` 构造 `eVar`（不调用 `natDecEq`）。理由：算子的操作数来自类型化 wrapper
+  `UInt[width]`/`SInt[width]`，工厂不变量保证叶节点宽度 = wrapper 宽度；而 `width` 在参数化 module 类体中可能是
+  中性变量，`natDecEq width width2` 卡在 `match width` 后把 neutral match 嵌进类字段，Reference 在 quote 时触发
+  dangling level（`examples/hdl/01-basics.typort` 的 `basicDecls[w]` 实际踩到）。赋值 lowering 仍用带判定等式的
+  `toCore` 并拒绝宽度错配，不放宽。
+
+### 17.4 仍需完成
+
+1. UInt 剩余算子：`/ %`、移位（<< >> |<< |>>）、`+^ -^`、跨宽乘、位选/切片/拼接/resize（显式零/符号扩展/截断）；
+   SInt 有符号算术/比较与补码语义、Bits 位运算迁移；
+2. UInt 声明 kind（现统一作 raw hBits；算术已无碍，但 `UInt` 与 `Bits` 在类型层面的区分/转换仍缺）；
+3. 参数化生成子/for 展开与契约层 `Satisfies`/`Verified`、层次实例复合；
+4. 时序核心（reg/时钟/次态）与形式化 Verilog 子集。

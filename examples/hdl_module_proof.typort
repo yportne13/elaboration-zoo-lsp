@@ -251,7 +251,57 @@ def switchMux_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Vec[Boolean] 2): Swi
             }
         }
     }
+// ============================================================
+// S3b: UInt raw-bit arithmetic/bitwise/comparison operators.
+// UInt declarations still map to raw hBits w; unsigned ops live on hBits w:
+//   eUBin{ubAdd,ubSub,ubMul,ubAnd,ubOr,ubXor}, eUCmp{ucLt,ucLe,ucGt,ucGe},
+//   eUNot. Semantics: add/sub/mul wrap mod 2^w; comparisons decode bitsToNat.
+// ============================================================
+
+module arith8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    output y = UInt[8]
+    output an = UInt[8]
+    output lt = Bool
+    y := a + b
+    an := a & b
+    lt := a < b
+}
+
+def arith8Built: Option[CombCore] = lowerTopTree(arith8.create.tree)
+def arith8_lowers: Eq (builtIsSome arith8Built) true = rfl
+
+def envArith(a: Vec[Boolean] 8, b: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreBits8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def arith8_sum_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBits8 arith8Built (envArith a b) "y") (ubinBits[8] ubAdd a b) = rfl
+
+def arith8_and_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBits8 arith8Built (envArith a b) "an") (ubinBits[8] ubAnd a b) = rfl
+
+def arith8_lt_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBool arith8Built (envArith a b) "lt") (ucmpBits[8] ucLt a b) = rfl
 println(fullAdder1_lowers)
+println(arith8_lowers)
+println(arith8_sum_ok(vec_replicate 8 true, vec_replicate 8 false))
+println(arith8_and_ok(vec_replicate 8 true, vec_replicate 8 true))
+println(arith8_lt_ok(vec_replicate 8 true, vec_replicate 8 false))
 println(switchMux_lowers)
 println(switchMux_ok(vec_replicate 8 true, vec_replicate 8 false, cons(false, cons(false, nil))))
 println(mux2_lowers)

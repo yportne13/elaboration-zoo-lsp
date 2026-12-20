@@ -39,11 +39,11 @@ fn real_module_lowers_and_proves_full_adder_contract() {
         .expect("examples/hdl_module_proof.typort must elaborate under the full prelude");
     // lower checks: fullAdder1_lowers + mux2_lowers + boolMux_lowers + boolMux_ok (true case)
     assert!(
-        out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 5,
+        out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 6,
         "lower/when proof outputs missing: {out}"
     );
     assert!(out.contains("Eq[Nat]::refl(2)"), "fullAdder1_ok proof missing: {out}");
-    assert!(out.matches("Eq[Vec[Boolean]").count() >= 2, "mux2/switchMux proof missing: {out}");
+    assert!(out.matches("Eq[Vec[Boolean]").count() >= 4, "mux2/switchMux/arith8 proof missing: {out}");
 }
 
 #[test]

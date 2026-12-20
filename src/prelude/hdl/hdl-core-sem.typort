@@ -194,6 +194,9 @@ def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String
         }
         case eEq(a, b) => vBool (hvalEq (coreEvalExpr core a ext) (coreEvalExpr core b ext))
         case eNeq(a, b) => vBool ((hvalEq (coreEvalExpr core a ext) (coreEvalExpr core b ext)).not)
+        case eUNot(a) => unotVal (coreEvalExpr core a ext)
+        case eUBin(op, a, b) => ubinVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext)
+        case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext))
         case eMux(c, a, b) => match coreEvalExpr core c ext {
             case vBool(cc) => match cc {
                 case true => coreEvalExpr core a ext

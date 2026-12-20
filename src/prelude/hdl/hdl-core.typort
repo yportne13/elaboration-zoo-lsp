@@ -19,9 +19,25 @@ enum HType {
     hSInt(w: Nat)
 }
 
-/// Typed core expression, indexed by its result type. S2-emitted nodes are
-/// the Bool subset (eBool/eVar/eNot/eAnd/eOr/eXor/eMux); literal/arithmetic
-/// constructors are reserved for the next slices.
+/// Unsigned bit-vector arithmetic/bitwise operator tags (S3b).
+enum UBinOp {
+    ubAdd
+    ubSub
+    ubMul
+    ubAnd
+    ubOr
+    ubXor
+}
+
+/// Unsigned bit-vector comparison tags (result hBool).
+enum UCmpOp {
+    ucLt
+    ucLe
+    ucGt
+    ucGe
+}
+
+/// Typed core expression, indexed by its result type.
 enum TExpr(t: HType) {
     eBool(b: Boolean) -> TExpr hBool
     eBitsLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hBits w)
@@ -34,6 +50,9 @@ enum TExpr(t: HType) {
     eXor(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
     eEq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
     eNeq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
+    eUNot[w: Nat](a: TExpr (hBits w)) -> TExpr (hBits w)
+    eUBin[w: Nat](op: UBinOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    eUCmp[w: Nat](op: UCmpOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr hBool
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -70,6 +89,138 @@ def bitsEq[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean = match x {
 def bitsToNat[w: Nat](bits: Vec[Boolean] w): Nat = match bits {
     case nil => zero
     case cons(b, rest) => (double (bitsToNat rest)) + (bool_to_nat b)
+}
+/// Nat literal -> width-lsb bits (truncates modulo 2^w).
+def natToBits[w: Nat](v: Nat): Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => cons (nat_eq (nat_rem v (succ (succ zero))) (succ zero)) (natToBits[k] (nat_div v (succ (succ zero))))
+}
+
+def pow2Nat[w: Nat]: Nat = match w {
+    case zero => succ zero
+    case succ(k) => double (pow2Nat[k])
+}
+
+def bitsAnd[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a && b) (bitsAnd xs ys)
+    }
+}
+def bitsOr[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a || b) (bitsOr xs ys)
+    }
+}
+def bitsXor[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a ^ b) (bitsXor xs ys)
+    }
+}
+def bitsNot[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => cons (a.not) (bitsNot xs)
+}
+
+/// Unindexed carry result for structural ripple addition (List carrier).
+struct ListCarry {
+    bits: List[Boolean]
+    carry: Boolean
+}
+
+def bitsToList[w: Nat](x: Vec[Boolean] w): List[Boolean] = match x {
+    case nil => lnil
+    case cons(a, xs) => lcons(a, bitsToList xs)
+}
+
+def listToBits[w: Nat](xs: List[Boolean]): Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => match xs {
+        case lnil => cons(false, listToBits[k] lnil)
+        case lcons(x, rest) => cons(x, listToBits[k] rest)
+    }
+}
+
+def listCarryZero(cin: Boolean): ListCarry = ListCarry.mk(lnil, cin)
+
+def listCarryBits(r: ListCarry): List[Boolean] = r.bits
+
+def listAddGo(x: List[Boolean], y: List[Boolean], cin: Boolean): ListCarry = match x {
+    case lnil => match y {
+        case lnil => listCarryZero cin
+        case lcons(_, _) => listCarryZero cin
+    }
+    case lcons(a, xs) => match y {
+        case lnil => listCarryZero cin
+        case lcons(b, ys) =>
+            let p = a ^ b;
+            let s = p ^ cin;
+            let c = (a && b) || (cin && p);
+            let r: ListCarry = listAddGo xs ys c;
+            ListCarry.mk(lcons(s, r.bits), r.carry)
+    }
+}
+
+/// Structural ripple-carry add over LSB-first Boolean vectors (engine-neutral;
+/// List carrier only to keep length indices out of the recursion). Both inputs
+/// have the same width w: the list view consumes exactly w bits and listToBits
+/// restores w bits, so its lnil padding branch is unreachable for valid calls.
+def bitsAddWithCarry[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w, cin: Boolean): Vec[Boolean] w =
+    listToBits[w] (listCarryBits (listAddGo (bitsToList x) (bitsToList y) cin))
+
+def bitsAdd[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    bitsAddWithCarry x y false
+
+/// Two's-complement subtract: x + ~y + 1 (mod 2^w).
+def bitsSub[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    bitsAddWithCarry x (bitsNot y) true
+
+/// Evaluate an unsigned bit-vector binary op (result width = w; add/sub/mul wrap).
+def ubinBits[w: Nat](op: UBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match op {
+    case ubAdd => bitsAdd x y
+    case ubSub => bitsSub x y
+    case ubMul => natToBits[w] ((bitsToNat x) * (bitsToNat y))
+    case ubAnd => bitsAnd x y
+    case ubOr => bitsOr x y
+    case ubXor => bitsXor x y
+}
+
+def ucmpBits[w: Nat](op: UCmpOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean = match op {
+    case ucLt => nat_lt (bitsToNat x) (bitsToNat y)
+    case ucLe => (nat_lt (bitsToNat y) (bitsToNat x)).not
+    case ucGt => nat_lt (bitsToNat y) (bitsToNat x)
+    case ucGe => (nat_lt (bitsToNat x) (bitsToNat y)).not
+}
+
+def ubinVal[w: Nat](op: UBinOp, a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, ubinBits op xa xb)
+    }
+}
+def ucmpVal[w: Nat](op: UCmpOp, a: HVal (hBits w), b: HVal (hBits w)): Boolean = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => ucmpBits op xa xb
+    }
+}
+def unotVal[w: Nat](a: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, x) => vBits(w, bitsNot x)
+}
+
+def ubinOpStr(op: UBinOp): String = match op {
+    case ubAdd => "+"
+    case ubSub => "-"
+    case ubMul => "*"
+    case ubAnd => "&"
+    case ubOr => "|"
+    case ubXor => "^"
+}
+def ucmpOpStr(op: UCmpOp): String = match op {
+    case ucLt => "<"
+    case ucLe => "<="
+    case ucGt => ">"
+    case ucGe => ">="
 }
 /// Semantic equality on values of the same HType.
 def hvalEq[t: HType](x: HVal t, y: HVal t): Boolean = match t {
@@ -124,6 +275,9 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         }
         case eEq(a, b) => vBool (hvalEq (cirEval a env) (cirEval b env))
         case eNeq(a, b) => vBool ((hvalEq (cirEval a env) (cirEval b env)).not)
+        case eUNot(a) => unotVal (cirEval a env)
+        case eUBin(op, a, b) => ubinVal op (cirEval a env) (cirEval b env)
+        case eUCmp(op, a, b) => vBool (ucmpVal op (cirEval a env) (cirEval b env))
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -160,6 +314,9 @@ def cirVL[t: HType](e: TExpr t): String =
         case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
         case eEq(a, b) => "(" + (cirVL a) + " == " + (cirVL b) + ")"
         case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
+        case eUNot(a) => "~" + (cirVL a)
+        case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
+        case eUCmp(op, a, b) => "(" + (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b) + ")"
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -172,6 +329,7 @@ def cirCondVL[t: HType](e: TExpr t): String =
         case eXor(a, b) => (cirVL a) + " ^ " + (cirVL b)
         case eEq(a, b) => (cirVL a) + " == " + (cirVL b)
         case eNeq(a, b) => (cirVL a) + " != " + (cirVL b)
+        case eUCmp(op, a, b) => (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b)
         case _ => cirVL e
     }
 
@@ -192,6 +350,9 @@ def cirKey[t: HType](e: TExpr t): String =
         case eXor(a, b) => "X(" + (cirKey a) + "," + (cirKey b) + ")"
         case eEq(a, b) => "E(" + (cirKey a) + "," + (cirKey b) + ")"
         case eNeq(a, b) => "D(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUNot(a) => "Un(" + (cirKey a) + ")"
+        case eUBin(op, a, b) => "UB(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUCmp(op, a, b) => "UC(" + (cirKey a) + "," + (cirKey b) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -209,6 +370,9 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eXor(a, b) => cirReads b (cirReads a acc)
         case eEq(a, b) => cirReads b (cirReads a acc)
         case eNeq(a, b) => cirReads b (cirReads a acc)
+        case eUNot(a) => cirReads a acc
+        case eUBin(_, a, b) => cirReads b (cirReads a acc)
+        case eUCmp(_, a, b) => cirReads b (cirReads a acc)
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -811,12 +975,6 @@ def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
 def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
     subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
 
-/// Nat literal -> width-lsb bits (truncates modulo 2^w).
-def natToBits[w: Nat](v: Nat): Vec[Boolean] w = match w {
-    case zero => nil
-    case succ(k) => cons (nat_eq (nat_rem v (succ (succ zero))) (succ zero)) (natToBits[k] (nat_div v (succ (succ zero))))
-}
-
 def toCoreBool(e: Expr): Option[TExpr hBool] =
     match e {
         case tcore(box) => coreBoxAt[hBool] box
@@ -899,6 +1057,41 @@ def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
         case _ => None
     }
 
+/// Typed-operator operand conversion. Unlike `toCore` (used at assignment
+/// lowering where an implicit width mismatch must be rejected), operators
+/// receive operands through the typed wrapper `UInt[width]`/`SInt[width]`,
+/// whose factories maintain the invariant leaf-width == wrapper-width. So no
+/// `natDecEq` is needed here (crucially: it would get stuck on a module's
+/// generic width parameter during class elaboration and leak a neutral match).
+def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hBits w] box
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))
+        case createWidth(n, _) => Some (coreVar[hBits w] n)
+        case createInWidth(n, _) => Some (coreVar[hBits w] n)
+        case createOutWidth(n, _) => Some (coreVar[hBits w] n)
+        case createInOutWidth(n, _) => Some (coreVar[hBits w] n)
+        case _ => None
+    }
+
+def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hSInt w] box
+        case literal(v) => Some (eSIntLit w (natToBits[w] v))
+        case createSIntWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntInWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntInOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        case _ => None
+    }
+
+def toCoreOp[t: HType](e: Expr): Option[TExpr t] =
+    match t {
+        case hBool => toCoreBool e
+        case hBits(w) => toCoreBitsOp[w] e
+        case hUInt(w) => toCoreUInt[w] e
+        case hSInt(w) => toCoreSIntOp[w] e
+    }
 def toCore[t: HType](e: Expr): Option[TExpr t] =
     match t {
         case hBool => toCoreBool e
@@ -936,9 +1129,32 @@ def coreCmpExpr[t: HType](x: TExpr t, y: TExpr t, isNeq: Boolean): TExpr hBool =
     }
 
 def tcoreCmp[t: HType](a: Expr, b: Expr, isNeq: Boolean, legacyOp: String): Expr =
-    match toCore[t] a {
-        case Some(x) => match toCore[t] b {
+    match toCoreOp[t] a {
+        case Some(x) => match toCoreOp[t] b {
             case Some(y) => tcore(corePack[hBool] (coreCmpExpr x y isNeq))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+def tcoreUBin[w: Nat](a: Expr, b: Expr, op: UBinOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreUNot[w: Nat](a: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eUNot(x)))
+        case None => unary("~", a)
+    }
+
+def tcoreUCmp[w: Nat](a: Expr, b: Expr, op: UCmpOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBool] (eUCmp(op, x, y)))
             case None => binary(a, legacyOp, b)
         }
         case None => binary(a, legacyOp, b)
