@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -731,11 +731,15 @@ raw hBits 8 / hBool 注入。`tests/hdl_typed_core_tests.rs` 4 测全过（true 
 
 ### 17.5 引擎归一化差异与有界诚实说明
 
+> 两个问题的现象、最小复现、代码位置、根因链、修法与残余风险详细实录：
+> [hdl-typed-core-engine-issues.md](hdl-typed-core-engine-issues.md)。以下只列摘要与当前测试口径。
+
 - 直接的 Nat 展开式（如 RHS 写 `natToBits 8 (bitsToNat a + bitsToNat b)` 或 `nat_lt ...`）在 Reference 下 `rfl`
-  通过；在 L13a 下**符号输入甚至具体 200+100 的 `rfl` 都失败**：两个引擎对 Nat 原语（`nat_div/nat_rem/nat_add`
-  与递归定义展开）的归一化产物不同，报 `can't unify Eq[Vec[Boolean](8)]` 并展开出巨项。本切片不修改任一引擎的归一化，
+  通过；在 L13a 下**符号输入甚至具体 200+100 的 `rfl` 都失败**：Root cause 是 Reference 用原生 prim 替换
+  `nat_add/mul/sub/div/rem`（`src/L13_namespace/cxt.rs:1151-1166`），而 L13a 保留递归 def（`src/L13a_hybrid/cxt.rs:319-324`），
+  归一化产物不同，报 `can't unify Eq[Vec[Boolean](8)]` 并展开出巨项。本切片不修改任一引擎的归一化，
   只把 `ubAdd/ubSub` 改成纯 Bool/Vec 结构递归（两引擎都按同一 reduction 路径）；`ucmp` 仍用 `nat_lt`，
-  本轮的 `arith8_lt_ok` 在 L13a 下通过（表形式不强制展开 `ucmpBits` 内层；直接写 `nat_lt` 的早期版本也能过）。
+  已验证的是表形式 `ucmpBits[8] ucLt a b` 在双引擎通过；直接写 `nat_lt (...)` 展开式在 Reference 通过，L13a 未单独作为通过项。
 - `ubinBits wx ubMul` 仍走 Nat 乘；若对其做 L13a 的 `rfl` 合同，预计同样受差异影响，因此未列入双引擎验证范围。
   这是已知限制，不是已验证结论。
 - `bitsAdd` 的 padding/长度错配分支只保证 total/穷尽；`bitsAdd` 只对等长 Vec 调用（`ubinBits` 的 `x,y` 同型
@@ -747,10 +751,70 @@ raw hBits 8 / hBool 注入。`tests/hdl_typed_core_tests.rs` 4 测全过（true 
   dangling level（`examples/hdl/01-basics.typort` 的 `basicDecls[w]` 实际踩到）。赋值 lowering 仍用带判定等式的
   `toCore` 并拒绝宽度错配，不放宽。
 
-### 17.4 仍需完成
+### 17.6 仍需完成
 
 1. UInt 剩余算子：`/ %`、移位（<< >> |<< |>>）、`+^ -^`、跨宽乘、位选/切片/拼接/resize（显式零/符号扩展/截断）；
    SInt 有符号算术/比较与补码语义、Bits 位运算迁移；
 2. UInt 声明 kind（现统一作 raw hBits；算术已无碍，但 `UInt` 与 `Bits` 在类型层面的区分/转换仍缺）；
 3. 参数化生成子/for 展开与契约层 `Satisfies`/`Verified`、层次实例复合；
 4. 时序核心（reg/时钟/次态）与形式化 Verilog 子集。
+
+---
+
+## 18. S3c 结果（2026-12-20）：typed bit select / slice
+
+### 18.1 核心节点与语义
+
+- `TExpr` 新增：
+  - `eBitSel[w](a: TExpr (hBits w), idx: Nat) -> TExpr hBool`
+  - `eSlice[w](a: TExpr (hBits w), hi: Nat, lo: Nat) -> TExpr (hBits ((hi - lo) + 1))`
+    （`hi/lo` 是显式构造字段，模式匹配可取回；`w` 仍为隐式索引）。
+- 语义（`bitsBitAt` / `bitsSlice`）：Vec→List 后用结构递归 `boolListDrop` / `boolListTake`；
+  `bitsBitAt x idx` = 第 idx 位（越界返回 `false`，合法 Verilog 索引在范围内；作为 total 定义）；
+  `bitsSlice x hi lo` = 取 `[lo .. hi]` 的 LSB-first 位并 `listToBits` 回长度 `((hi - lo) + 1)`。
+  同样避免 Vec 的 Nat 索引求逆；`listToBits` padding 在合法范围外才出现。
+- 打印：`cirVL` 输出 `a[idx]` / `a[hi:lo]`（`nat_to_dec`，与旧 `bitsel`/`partsel` 的 Verilog 形状逐字一致：
+  `assign lo = a[3:0]; assign m = a[7];`）；`eBitSel` 在条件位置无冗余括号（走 `cirCondVL` 默认 `cirVL`，
+  对应旧 `emitCondStr` 对 bitsel 的 fallback）；`cirKey` 为 `B(k,idx)` / `S(k,hi,lo)`；`cirReads` 只递归 `a`；
+  `cirEval` 与通用 `coreEvalExpr` 加对应 arm。
+- 通用输出 helper：`coreOutBits[w]`（返回 `Vec[Boolean] w`）加入 `hdl-core-sem`。
+
+### 18.2 操作符迁移与参数化宽度
+
+- `hdl-ops` 中 `Bits[width]` 与 `UInt[width]` 的 `msb`、`lsb`、`apply[idx]`、`slice[hi,lo]` 迁移：
+  经 `tcoreBitSel[width]` / `tcoreSlice[width]` 用 `toCoreBitsOp[width]`（§17.5 / issues 文档问题 B 的不走宽度判定转换），
+  成功则发 `tcore(eBitSel/eSlice)`，否则保留 legacy `bitsel/partsel`。`SInt` 的 bit select/slice 暂留 legacy。
+- 参数化 module 实测：`module pbit[w: Nat] { input a=UInt[w]; ... b0 := a.apply[0]; bm := a.msb; y := a.slice[3,0] }`
+  在 `create[8]` 下正常生成 `a[0]`/`a[7]`/`a[3:0]`，无 dangling（已并入 `parameterized_width_uint_ops_do_not_dangle` 回归）。
+- **残余风险**：相对宽度的切片/索引（例如参数化类里 `a.slice[w - 1, 0]`，hi 是中性宽度上的 Nat 运算）
+  会把该 Nat 表达式嵌入 `eSlice.hi` 数据；本轮只验证了常数 idx/hi/lo 的参数化 module。上游修复
+  `docs/l13-typeclass-instance-nat-param-bug.md` 的冻结宽度前，不保证这类坐标可安全进入 typed core；
+  若在既有例子中遇到需按问题 B 的方式回避/回退 legacy。
+
+### 18.3 真实 `slice8` 模块证明
+
+```typort
+module slice8 {
+    input a = UInt[8]
+    output lo = UInt[4]; output hi = UInt[4]
+    output b0 = Bool; output b3 = Bool; output m = Bool; output l = Bool
+    lo := a.slice[3, 0]; hi := a.slice[7, 4]
+    b0 := a.apply[0]; b3 := a.apply[3]; m := a.msb; l := a.lsb
+}
+```
+
+- lowering 后输出分别对应 `eSlice(8)(a,3,0)`、`eSlice(8)(a,7,4)`、`eBitSel(8)(a,{0,3,7,0})`；旧 Verilog 输出
+  `a[3:0]` / `a[7:4]` / `a[0]` / `a[3]` / `a[7]` / `a[0]` 形状不变。
+- `examples/hdl_module_proof.typort` 新增 `slice8_lowers` 与：
+  `slice8_lo_ok(a) : Eq (bits lo) (bitsSlice a 3 0) = rfl`、`slice8_hi_ok(a) : Eq (bits hi) (bitsSlice a 7 4) = rfl`、
+  `slice8_b0_ok/b3_ok/msb_ok/lsb_ok(a) : Eq (bool out) (bitsBitAt a {0,3,7,0}) = rfl`；
+  env 只按 raw hBits 8 / hBool 注入。
+- `tests/hdl_typed_core_tests.rs` 5 测全过：`true refl ≥ 8`、`Eq[Vec[Boolean]` refl ≥ 6；含参数化宽度回归
+  （+、<、apply、msb、slice）；examples gate 复跑。
+
+### 18.4 下一步
+
+1. `##` 拼接与宽度 `+` 索引、显式扩展/截断（`resize` 的零/符号扩展语义）、布尔作为 1-bit 的拼接；
+2. UInt 剩余算子：`/ %`（含 Nat 常除）、移位族（常量/变量、算术右移）、`+^ -^`、跨宽乘法；
+3. SInt 有符号算术/比较与 `el`；Bits 的算术 split；
+4. 参数化生成子/for、层次实例与 `Satisfies`/`Verified`；时序核心。
