@@ -58,6 +58,24 @@ enum TExpr(t: HType) {
     eWord1(a: TExpr hBool) -> TExpr (hBits 1)
     eConcat[l: Nat, r: Nat](a: TExpr (hBits l), b: TExpr (hBits r)) -> TExpr (hBits (l + r))
     eResize[w: Nat](a: TExpr (hBits w), w2: Nat) -> TExpr (hBits w2)
+    /// Constant logical left shift of a raw bit-vector by `n` positions: the
+    /// low `n` bits are filled with false, bits shifted past `w` are dropped.
+    eShl[w: Nat](a: TExpr (hBits w), n: Nat) -> TExpr (hBits w)
+    /// Constant logical right shift: drop the low `n` bits, zero-fill the top.
+    eShr[w: Nat](a: TExpr (hBits w), n: Nat) -> TExpr (hBits w)
+    /// Variable logical left shift; `amount` is an LSB-first bit vector whose
+    /// Boolean bits select sequential shifts by 1,2,4,... (shiftLeftBitsVar).
+    eShlVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s)) -> TExpr (hBits w)
+    /// Variable logical right shift; same amount encoding as eShlVar.
+    eShrVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s)) -> TExpr (hBits w)
+    /// Signed left shift: bit movement identical to eShl on the hSInt payload.
+    eSIntShl[w: Nat](a: TExpr (hSInt w), n: Nat) -> TExpr (hSInt w)
+    /// Signed arithmetic right shift: drop low bits, fill with the sign bit.
+    eSIntShr[w: Nat](a: TExpr (hSInt w), n: Nat) -> TExpr (hSInt w)
+    /// Signed variable left shift (amount is an hBits bit vector).
+    eSIntShlVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
+    /// Signed variable arithmetic right shift (sign extension, Verilog `>>>`).
+    eSIntShrVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -222,6 +240,67 @@ def concatBits[l: Nat, r: Nat](a: Vec[Boolean] l, b: Vec[Boolean] r): Vec[Boolea
 def resizeUBits[w: Nat](x: Vec[Boolean] w, w2: Nat): Vec[Boolean] w2 =
     listToBits[w2] (bitsToList x)
 
+/// `b` repeated `n` times as a Boolean list (shift fill helper).
+def boolListReplicate(n: Nat, b: Boolean): List[Boolean] = match n {
+    case zero => lnil
+    case succ(k) => lcons(b, boolListReplicate k b)
+}
+
+/// Constant logical left shift over LSB-first bits: prepend `n` false bits at
+/// the low end (listToBits consumes the first w entries and drops overflow).
+def shiftLeftBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListAppend (boolListReplicate n false) (bitsToList x))
+
+/// Constant logical right shift: drop the low n bits; listToBits zero-pads
+/// the missing high positions (and n >= w yields all false).
+def shiftRightBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListDrop n (bitsToList x))
+
+/// Variable-shift fold step: amount bit i selects a shift by 2^i. Logical
+/// shifts compose (zero fill), so sequential selection equals the shift by
+/// the numeric value of the amount bits. The recursion is driven by the
+/// amount list; `step` is always a concrete Nat after unfolding.
+def shiftLeftBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftLeftBitsVarGo[w] (shiftLeftBits[w] x step) rest (step + step)
+        case false => shiftLeftBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftLeftBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftLeftBitsVarGo[w] x (bitsToList amount) (succ zero)
+
+def shiftRightBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftRightBitsVarGo[w] (shiftRightBits[w] x step) rest (step + step)
+        case false => shiftRightBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftRightBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftRightBitsVarGo[w] x (bitsToList amount) (succ zero)
+
+/// Sign bit (MSB) of an LSB-first vector; false for the empty vector.
+def bitsSignBit[w: Nat](x: Vec[Boolean] w): Boolean = bitsBitAt x (pred w)
+
+/// Constant arithmetic right shift: drop the low n bits and fill the top
+/// with the sign bit (listToBits zero-pads only what is left unappended).
+def shiftRightArithBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListAppend (boolListDrop n (bitsToList x)) (boolListReplicate n (bitsSignBit x)))
+
+def shiftRightArithBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftRightArithBitsVarGo[w] (shiftRightArithBits[w] x step) rest (step + step)
+        case false => shiftRightArithBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftRightArithBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftRightArithBitsVarGo[w] x (bitsToList amount) (succ zero)
+
 def word1Val(a: HVal hBool): HVal (hBits 1) = match a {
     case vBool(b) => vBits(1, word1Bits b)
 }
@@ -354,6 +433,38 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eResize(a, w2) => match cirEval a env {
             case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
         }
+        case eShl(a, n) => match cirEval a env {
+            case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
+        }
+        case eShr(a, n) => match cirEval a env {
+            case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
+        }
+        case eShlVar(a, amount) => match cirEval a env {
+            case vBits(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eShrVar(a, amount) => match cirEval a env {
+            case vBits(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
+            }
+        }
+        case eSIntShl(a, n) => match cirEval a env {
+            case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
+        }
+        case eSIntShr(a, n) => match cirEval a env {
+            case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
+        }
+        case eSIntShlVar(a, amount) => match cirEval a env {
+            case vSInt(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eSIntShrVar(a, amount) => match cirEval a env {
+            case vSInt(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
+            }
+        }
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -404,6 +515,14 @@ def cirVL[t: HType](e: TExpr t): String =
         }
         case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
         case eResize(a, _) => cirVL a
+        case eShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eShr(a, n) => "(" + (cirVL a) + " >> " + (nat_to_dec n) + ")"
+        case eShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eShrVar(a, amount) => "(" + (cirVL a) + " >> " + (cirVL amount) + ")"
+        case eSIntShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
+        case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -420,6 +539,14 @@ def cirCondVL[t: HType](e: TExpr t): String =
         case _ => cirVL e
     }
 
+def bitToKeyChar(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def bitsKeyStr[w: Nat](bits: Vec[Boolean] w): String = match bits {
+    case nil => ""
+    case cons(b, rest) => (bitToKeyChar b) + (bitsKeyStr rest)
+}
 /// Stable structural key for dedup/exprKey consumers.
 def cirKey[t: HType](e: TExpr t): String =
     match e {
@@ -427,9 +554,9 @@ def cirKey[t: HType](e: TExpr t): String =
             case true => "B1"
             case false => "B0"
         }
-        case eBitsLit(w, _) => "BL:" + nat_to_dec(w)
-        case eUIntLit(w, _) => "UL:" + nat_to_dec(w)
-        case eSIntLit(w, _) => "SL:" + nat_to_dec(w)
+        case eBitsLit(w, bits) => "BL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
+        case eUIntLit(w, bits) => "UL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
+        case eSIntLit(w, bits) => "SL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
         case eVar(name) => "V:" + name
         case eNot(a) => "N(" + (cirKey a) + ")"
         case eAnd(a, b) => "A(" + (cirKey a) + "," + (cirKey b) + ")"
@@ -438,13 +565,21 @@ def cirKey[t: HType](e: TExpr t): String =
         case eEq(a, b) => "E(" + (cirKey a) + "," + (cirKey b) + ")"
         case eNeq(a, b) => "D(" + (cirKey a) + "," + (cirKey b) + ")"
         case eUNot(a) => "Un(" + (cirKey a) + ")"
-        case eUBin(op, a, b) => "UB(" + (cirKey a) + "," + (cirKey b) + ")"
-        case eUCmp(op, a, b) => "UC(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUBin(op, a, b) => "UB[" + (ubinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUCmp(op, a, b) => "UC[" + (ucmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
         case eBitSel(a, idx) => "B(" + (cirKey a) + "," + (nat_to_dec idx) + ")"
         case eSlice(a, hi, lo) => "S(" + (cirKey a) + "," + (nat_to_dec hi) + "," + (nat_to_dec lo) + ")"
         case eWord1(a) => "W1(" + (cirKey a) + ")"
         case eConcat(a, b) => "C(" + (cirKey a) + "," + (cirKey b) + ")"
         case eResize(a, w2) => "R(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
+        case eShl(a, n) => "SHL(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eShr(a, n) => "SHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eShlVar(a, amount) => "SHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eShrVar(a, amount) => "SHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntShl(a, n) => "SSHL(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eSIntShr(a, n) => "SSHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eSIntShlVar(a, amount) => "SSHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntShrVar(a, amount) => "SSHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -470,6 +605,14 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eWord1(a) => cirReads a acc
         case eConcat(a, b) => cirReads b (cirReads a acc)
         case eResize(a, _) => cirReads a acc
+        case eShl(a, _) => cirReads a acc
+        case eShr(a, _) => cirReads a acc
+        case eShlVar(a, amount) => cirReads amount (cirReads a acc)
+        case eShrVar(a, amount) => cirReads amount (cirReads a acc)
+        case eSIntShl(a, _) => cirReads a acc
+        case eSIntShr(a, _) => cirReads a acc
+        case eSIntShlVar(a, amount) => cirReads amount (cirReads a acc)
+        case eSIntShrVar(a, amount) => cirReads amount (cirReads a acc)
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -1306,6 +1449,72 @@ def tcoreUResize[w: Nat, w2: Nat](e: Expr): Expr =
     match toCoreBitsOp[w] e {
         case Some(x) => tcore(corePack[hBits w2] (eResize(x, w2)))
         case None => e
+    }
+
+/// Typed constant logical shifts: operand converts -> tcore(eShl/eShr), else
+/// keep the legacy binary node with the same printed shape.
+def tcoreShiftLeft[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eShl(x, n)))
+        case None => binary(a, "<<", literal(n))
+    }
+
+def tcoreShiftRight[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eShr(x, n)))
+        case None => binary(a, ">>", literal(n))
+    }
+
+/// Typed variable shifts: the amount is a UInt[s] wrapper, so it converts via
+/// toCoreBitsOp[s] (no width natDecEq; see hdl-typed-core-engine-issues B).
+def tcoreShiftLeftVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eShlVar(x, y)))
+            case None => binary(a, "<<", amount)
+        }
+        case None => binary(a, "<<", amount)
+    }
+
+def tcoreShiftRightVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eShrVar(x, y)))
+            case None => binary(a, ">>", amount)
+        }
+        case None => binary(a, ">>", amount)
+    }
+
+/// Typed signed shifts: left is plain bit movement, right is arithmetic
+/// (sign-extending) with the same `$signed(...) >>> ...` printed shape.
+def tcoreSIntShiftLeft[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntShl(x, n)))
+        case None => binary(a, "<<", literal(n))
+    }
+
+def tcoreSIntShiftRight[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntShr(x, n)))
+        case None => binary(a, ">>>", literal(n))
+    }
+
+def tcoreSIntShiftLeftVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntShlVar(x, y)))
+            case None => binary(a, "<<", amount)
+        }
+        case None => binary(a, "<<", amount)
+    }
+
+def tcoreSIntShiftRightVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntShrVar(x, y)))
+            case None => binary(a, ">>>", amount)
+        }
+        case None => binary(a, ">>>", amount)
     }
 
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)

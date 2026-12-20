@@ -1,0 +1,326 @@
+// ============================================================
+// S3e: typed shift operators on raw-bit UInt / Bits (hBits).
+//
+//   a << n   a >> n     constant logical shifts (Nat amount)
+//   a |<< sh a |>> sh   variable logical shifts (UInt[s] amount)
+//
+// All four shift nodes are eShl/eShr/eShlVar/eShrVar over hBits; their
+// semantics are the structural Boolean-list functions shiftLeftBits,
+// shiftRightBits, shiftLeftBitsVar and shiftRightBitsVar (hdl-core).
+// The theorem below only rfl-reduces when lowering yields Some core whose
+// outputs are denotationally equal to those semantic functions.
+// ============================================================
+
+module shift8 {
+    input a = UInt[8]
+    input sh = UInt[3]
+    output yl = UInt[8]
+    output yr = UInt[8]
+    output vl = UInt[8]
+    output vr = UInt[8]
+    yl := a << 2
+    yr := a >> 2
+    vl := a |<< sh
+    vr := a |>> sh
+}
+
+def shift8Built: Option[CombCore] = lowerTopTree(shift8.create.tree)
+
+def builtIsSome(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+def shift8_lowers: Eq (builtIsSome shift8Built) true = rfl
+
+def coreBits8Val[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hBits w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hBits 8, hBits w] (cong (x => hBits x) (symm h)) (vBits(8, bits)))
+        case no(_) => None
+    }
+
+def coreBits3Val[w: Nat](bits: Vec[Boolean] 3): Option[HVal (hBits w)] =
+    match natDecEq w 3 {
+        case yes(h) => Some (castHVal[hBits 3, hBits w] (cong (x => hBits x) (symm h)) (vBits(3, bits)))
+        case no(_) => None
+    }
+
+def envShift8(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "sh") {
+                case true => match coreBits3Val[w] sh {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def builtOutBitsN[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutBits[w] c env name
+        case None => zeros[w]
+    }
+
+def Shift8ShlSpec(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] shift8Built (envShift8 a sh) "yl") (shiftLeftBits a 2)
+
+def Shift8ShrSpec(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] shift8Built (envShift8 a sh) "yr") (shiftRightBits a 2)
+
+def Shift8ShlVarSpec(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] shift8Built (envShift8 a sh) "vl") (shiftLeftBitsVar a sh)
+
+def Shift8ShrVarSpec(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] shift8Built (envShift8 a sh) "vr") (shiftRightBitsVar a sh)
+
+def shift8_shl_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Shift8ShlSpec a sh = rfl
+def shift8_shr_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Shift8ShrSpec a sh = rfl
+def shift8_shlvar_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Shift8ShlVarSpec a sh = rfl
+def shift8_shrvar_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Shift8ShrVarSpec a sh = rfl
+
+// Constant shifts at or past the width zero-fill every bit (both directions).
+module shiftEdge8 {
+    input a = UInt[8]
+    output zl = UInt[8]
+    output zr = UInt[8]
+    output ol = UInt[8]
+    output orr = UInt[8]
+    zl := a << 8
+    zr := a >> 8
+    ol := a << 12
+    orr := a >> 12
+}
+
+def shiftEdge8Built: Option[CombCore] = lowerTopTree(shiftEdge8.create.tree)
+def shiftEdge8_lowers: Eq (builtIsSome shiftEdge8Built) true = rfl
+
+def envShiftEdge8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def ShiftEdgeZlSpec(a: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutBitsN[8] shiftEdge8Built (envShiftEdge8 a) "zl") (shiftLeftBits a 8)
+
+def ShiftEdgeZrSpec(a: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutBitsN[8] shiftEdge8Built (envShiftEdge8 a) "zr") (shiftRightBits a 8)
+
+def ShiftEdgeOlSpec(a: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutBitsN[8] shiftEdge8Built (envShiftEdge8 a) "ol") (shiftLeftBits a 12)
+
+def ShiftEdgeOrrSpec(a: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutBitsN[8] shiftEdge8Built (envShiftEdge8 a) "orr") (shiftRightBits a 12)
+
+def shiftEdge8_zl_ok(a: Vec[Boolean] 8): ShiftEdgeZlSpec a = rfl
+def shiftEdge8_zr_ok(a: Vec[Boolean] 8): ShiftEdgeZrSpec a = rfl
+def shiftEdge8_ol_ok(a: Vec[Boolean] 8): ShiftEdgeOlSpec a = rfl
+def shiftEdge8_orr_ok(a: Vec[Boolean] 8): ShiftEdgeOrrSpec a = rfl
+
+// The same raw-hBits shift nodes serve Bits (logical shift is kind-transparent).
+module bitsShift8 {
+    input b = Bits[8]
+    input sh = UInt[3]
+    output yl = Bits[8]
+    output yr = Bits[8]
+    output vl = Bits[8]
+    output vr = Bits[8]
+    yl := b << 1
+    yr := b >> 3
+    vl := b |<< sh
+    vr := b |>> sh
+}
+
+def bitsShift8Built: Option[CombCore] = lowerTopTree(bitsShift8.create.tree)
+def bitsShift8_lowers: Eq (builtIsSome bitsShift8Built) true = rfl
+
+def envBitsShift8(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "b") {
+            case true => match coreBits8Val[w] b {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "sh") {
+                case true => match coreBits3Val[w] sh {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def BitsShift8ShlSpec(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] bitsShift8Built (envBitsShift8 b sh) "yl") (shiftLeftBits b 1)
+
+def BitsShift8ShrSpec(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] bitsShift8Built (envBitsShift8 b sh) "yr") (shiftRightBits b 3)
+
+def BitsShift8ShlVarSpec(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] bitsShift8Built (envBitsShift8 b sh) "vl") (shiftLeftBitsVar b sh)
+
+def BitsShift8ShrVarSpec(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsN[8] bitsShift8Built (envBitsShift8 b sh) "vr") (shiftRightBitsVar b sh)
+
+def bitsShift8_shl_ok(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): BitsShift8ShlSpec b sh = rfl
+def bitsShift8_shr_ok(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): BitsShift8ShrSpec b sh = rfl
+def bitsShift8_shlvar_ok(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): BitsShift8ShlVarSpec b sh = rfl
+def bitsShift8_shrvar_ok(b: Vec[Boolean] 8, sh: Vec[Boolean] 3): BitsShift8ShrVarSpec b sh = rfl
+
+// SInt shifts: left is plain bit movement, right is arithmetic (sign extension,
+// printed as $signed(...) >>> ... exactly like the legacy emitter).
+module sintShift8 {
+    input sa = SInt[8]
+    input sh = UInt[3]
+    output yl = SInt[8]
+    output yr = SInt[8]
+    output vl = SInt[8]
+    output vr = SInt[8]
+    output yz = SInt[8]
+    output zo = SInt[8]
+    yl := sa << 2
+    yr := sa >> 2
+    vl := sa |<< sh
+    vr := sa |>> sh
+    yz := sa >> 8
+    zo := sa >> 12
+}
+
+def sintShift8Built: Option[CombCore] = lowerTopTree(sintShift8.create.tree)
+def sintShift8_lowers: Eq (builtIsSome sintShift8Built) true = rfl
+
+def coreSInt8Val[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hSInt w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hSInt 8, hSInt w] (cong (x => hSInt x) (symm h)) (vSInt(8, bits)))
+        case no(_) => None
+    }
+
+def coreOutSIntBits8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match coreOut[hSInt 8] core env name {
+        case None => zeros[8]
+        case Some(v) => match v {
+            case vSInt(_, bits) => bits
+        }
+    }
+
+def builtOutSIntBits8(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match o {
+        case Some(c) => coreOutSIntBits8 c env name
+        case None => zeros[8]
+    }
+
+def envSIntShift8(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "sh") {
+            case true => match coreBits3Val[w] sh {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "sa") {
+            case true => match coreSInt8Val[w] sa {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def SIntShift8ShlSpec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "yl") (shiftLeftBits sa 2)
+
+def SIntShift8ShrSpec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "yr") (shiftRightArithBits sa 2)
+
+def SIntShift8ShlVarSpec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "vl") (shiftLeftBitsVar sa sh)
+
+def SIntShift8ShrVarSpec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "vr") (shiftRightArithBitsVar sa sh)
+
+def SIntShift8Shr8Spec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "yz") (shiftRightArithBits sa 8)
+
+def SIntShift8Shr12Spec(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutSIntBits8 sintShift8Built (envSIntShift8 sa sh) "zo") (shiftRightArithBits sa 12)
+
+def sintShift8_shl_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8ShlSpec sa sh = rfl
+def sintShift8_shr_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8ShrSpec sa sh = rfl
+def sintShift8_shlvar_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8ShlVarSpec sa sh = rfl
+def sintShift8_shrvar_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8ShrVarSpec sa sh = rfl
+def sintShift8_shr8_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8Shr8Spec sa sh = rfl
+def sintShift8_shr12_ok(sa: Vec[Boolean] 8, sh: Vec[Boolean] 3): SIntShift8Shr12Spec sa sh = rfl
+
+println("shift8_lowers")
+println(shift8_lowers)
+println(shift8_shl_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(shift8_shr_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(shift8_shlvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(shift8_shrvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println("shiftEdge8_lowers")
+println(shiftEdge8_lowers)
+println(shiftEdge8_zl_ok (vec_replicate 8 true))
+println(shiftEdge8_zr_ok (vec_replicate 8 true))
+println(shiftEdge8_ol_ok (vec_replicate 8 true))
+println(shiftEdge8_orr_ok (vec_replicate 8 true))
+println("bitsShift8_lowers")
+println(bitsShift8_lowers)
+println(bitsShift8_shl_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(bitsShift8_shr_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(bitsShift8_shlvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(bitsShift8_shrvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println("sintShift8_lowers")
+println(sintShift8_lowers)
+println(sintShift8_shl_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(sintShift8_shr_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(sintShift8_shlvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(sintShift8_shrvar_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(sintShift8_shr8_ok (vec_replicate 8 true) (natToBits[3] 2))
+println(sintShift8_shr12_ok (vec_replicate 8 true) (natToBits[3] 2))
+// Legacy fallback: an operand that toCoreBitsOp cannot convert (here a
+// SInt-derived Expr leaf, createSIntInWidth) must keep the old binary shape
+// `(sa << 1)` and the module simply stays outside the typed subset.
+module shiftLegacy8 {
+    input sa = SInt[8]
+    output y = UInt[8]
+    y := sa.asUInt << 1
+}
+
+def shiftLegacy8Built: Option[CombCore] = lowerTopTree(shiftLegacy8.create.tree)
+def shiftLegacy8_not_lowered: Eq (builtIsSome shiftLegacy8Built) false = rfl
+
+println("shiftLegacy8_not_lowered")
+println(shiftLegacy8_not_lowered)
+println("=== shift8 Verilog ===")
+println(moduleTreeVL(shift8.create.tree))
+println("=== bitsShift8 Verilog ===")
+println(moduleTreeVL(bitsShift8.create.tree))
+println("=== sintShift8 Verilog ===")
+println(moduleTreeVL(sintShift8.create.tree))
+println("=== shiftLegacy8 Verilog ===")
+println(moduleTreeVL(shiftLegacy8.create.tree))

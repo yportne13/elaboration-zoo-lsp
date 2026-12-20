@@ -208,6 +208,38 @@ def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String
         case eResize(a, w2) => match coreEvalExpr core a ext {
             case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
         }
+        case eShl(a, n) => match coreEvalExpr core a ext {
+            case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
+        }
+        case eShr(a, n) => match coreEvalExpr core a ext {
+            case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
+        }
+        case eShlVar(a, amount) => match coreEvalExpr core a ext {
+            case vBits(wa, bits) => match coreEvalExpr core amount ext {
+                case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eShrVar(a, amount) => match coreEvalExpr core a ext {
+            case vBits(wa, bits) => match coreEvalExpr core amount ext {
+                case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
+            }
+        }
+        case eSIntShl(a, n) => match coreEvalExpr core a ext {
+            case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
+        }
+        case eSIntShr(a, n) => match coreEvalExpr core a ext {
+            case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
+        }
+        case eSIntShlVar(a, amount) => match coreEvalExpr core a ext {
+            case vSInt(wa, bits) => match coreEvalExpr core amount ext {
+                case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eSIntShrVar(a, amount) => match coreEvalExpr core a ext {
+            case vSInt(wa, bits) => match coreEvalExpr core amount ext {
+                case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
+            }
+        }
         case eMux(c, a, b) => match coreEvalExpr core c ext {
             case vBool(cc) => match cc {
                 case true => coreEvalExpr core a ext

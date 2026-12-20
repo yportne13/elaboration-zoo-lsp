@@ -192,23 +192,23 @@ impl[width: Nat] SInt[width] {
 
 impl[width: Nat] UInt[width] {
     def <<(that: Nat): UInt[width] =
-        UInt.mk(None, binary(this.expr, "<<", literal(that)))
+        UInt.mk(None, tcoreShiftLeft[width] this.expr that)
     def >>(that: Nat): UInt[width] =
-        UInt.mk(None, binary(this.expr, ">>", literal(that)))
+        UInt.mk(None, tcoreShiftRight[width] this.expr that)
 }
 
 impl[width: Nat] SInt[width] {
     def <<(that: Nat): SInt[width] =
-        SInt.mk(None, binary(this.expr, "<<", literal(that)))
+        SInt.mk(None, tcoreSIntShiftLeft[width] this.expr that)
     def >>(that: Nat): SInt[width] =
-        SInt.mk(None, binary(this.expr, ">>>", literal(that)))
+        SInt.mk(None, tcoreSIntShiftRight[width] this.expr that)
 }
 
 impl[width: Nat] Bits[width] {
     def <<(that: Nat): Bits[width] =
-        Bits.mk(None, binary(this.expr, "<<", literal(that)))
+        Bits.mk(None, tcoreShiftLeft[width] this.expr that)
     def >>(that: Nat): Bits[width] =
-        Bits.mk(None, binary(this.expr, ">>", literal(that)))
+        Bits.mk(None, tcoreShiftRight[width] this.expr that)
 }
 
 // ---- width-preserving variable shifts (SpinalHDL `|<<` / `|>>`) ----
@@ -220,24 +220,24 @@ impl[width: Nat] Bits[width] {
 
 impl[width: Nat] UInt[width] {
     def |<<[s: Nat](that: UInt[s]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "<<", that.expr))
+        UInt.mk(None, tcoreShiftLeftVar[width, s] this.expr that.expr)
     def |>>[s: Nat](that: UInt[s]): UInt[width] =
-        UInt.mk(None, binary(this.expr, ">>", that.expr))
+        UInt.mk(None, tcoreShiftRightVar[width, s] this.expr that.expr)
 }
 
 impl[width: Nat] SInt[width] {
     def |<<[s: Nat](that: UInt[s]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "<<", that.expr))
+        SInt.mk(None, tcoreSIntShiftLeftVar[width, s] this.expr that.expr)
     // 算术右移（符号扩展）
     def |>>[s: Nat](that: UInt[s]): SInt[width] =
-        SInt.mk(None, binary(this.expr, ">>>", that.expr))
+        SInt.mk(None, tcoreSIntShiftRightVar[width, s] this.expr that.expr)
 }
 
 impl[width: Nat] Bits[width] {
     def |<<[s: Nat](that: UInt[s]): Bits[width] =
-        Bits.mk(None, binary(this.expr, "<<", that.expr))
+        Bits.mk(None, tcoreShiftLeftVar[width, s] this.expr that.expr)
     def |>>[s: Nat](that: UInt[s]): Bits[width] =
-        Bits.mk(None, binary(this.expr, ">>", that.expr))
+        Bits.mk(None, tcoreShiftRightVar[width, s] this.expr that.expr)
 }
 
 // ---- rotate ----
