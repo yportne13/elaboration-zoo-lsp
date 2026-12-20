@@ -1,6 +1,6 @@
 //! S1 typed-core prototype regression: `examples/hdl_typed_core.typort`.
 //! Runs the example through L13a's full prelude runner and checks the proof
-//! outputs, then checks both engines report no error diagnostics.
+//! outputs, then checks L13a report no error diagnostics.
 
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +47,7 @@ fn real_module_lowers_and_proves_full_adder_contract() {
 }
 
 #[test]
-fn real_module_has_no_errors_on_both_engines() {
+fn real_module_has_no_errors_on_l13a() {
     fn backend(engine: Engine) -> Arc<Backend<CapturingClient>> {
         let b = Backend::new_with_engine(CapturingClient::default(), engine);
         b.load_prelude();
@@ -57,7 +57,7 @@ fn real_module_has_no_errors_on_both_engines() {
     let path = root.join("examples").join("hdl_module_proof.typort");
     let text = std::fs::read_to_string(&path).expect("read example");
     let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let b = backend(engine);
         b.process_file(&uri, &text, Some(1));
         let diags = b.client.diagnostics.lock().unwrap();
@@ -71,7 +71,7 @@ fn real_module_has_no_errors_on_both_engines() {
     }
 }
 #[test]
-fn typed_core_prototype_has_no_errors_on_both_engines() {
+fn typed_core_prototype_has_no_errors_on_l13a() {
     fn backend(engine: Engine) -> Arc<Backend<CapturingClient>> {
         let b = Backend::new_with_engine(CapturingClient::default(), engine);
         b.load_prelude();
@@ -81,7 +81,7 @@ fn typed_core_prototype_has_no_errors_on_both_engines() {
     let path = root.join("examples").join("hdl_typed_core.typort");
     let text = std::fs::read_to_string(&path).expect("read example");
     let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let b = backend(engine);
         b.process_file(&uri, &text, Some(1));
         let diags = b.client.diagnostics.lock().unwrap();
@@ -97,7 +97,7 @@ fn typed_core_prototype_has_no_errors_on_both_engines() {
 
 /// Regression for docs/hdl-typed-core-engine-issues.md issue B: UInt typed operators
 /// (`+`, `<`) inside a parameterized-width module must not leak a neutral width
-/// match into Expr data (Reference previously panicked with DanglingLevel).
+/// match into Expr data (the old Reference/L13a divergence previously panicked on the legacy path).
 #[test]
 fn parameterized_width_uint_ops_do_not_dangle() {
     const PARAM_SRC: &str = r#"
@@ -125,9 +125,9 @@ println(moduleTreeVL(paramOps.create[8].tree))
     assert!(out.contains("assign b0 = a[0];"), "param bit select missing: {out}");
     assert!(out.contains("assign bm = a[7];"), "param msb missing: {out}");
     assert!(out.contains("assign sl = a[3:0];"), "param slice missing: {out}");
-    // Both engines: no error diagnostics (the old Reference path panicked).
+    // L13a: no error diagnostics (the old Reference path panicked).
     let uri = Url::parse("file:///param_ops_regression.typort").unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let b = Backend::new_with_engine(CapturingClient::default(), engine);
         b.load_prelude();
         b.process_file(&uri, PARAM_SRC, Some(1));

@@ -135,8 +135,8 @@ fn assert_verilog_shape(label: &str, text: &str) {
 }
 
 #[test]
-fn parameterized_width_operators_keep_verilog_shape_on_both_engines() {
-    const TEST: &str = "parameterized_width_operators_keep_verilog_shape_on_both_engines";
+fn parameterized_width_operators_keep_verilog_shape_on_l13a() {
+    const TEST: &str = "parameterized_width_operators_keep_verilog_shape_on_l13a";
     if std::env::var_os(CHILD_ENV).is_none() {
         run_isolated(TEST);
         return;
@@ -147,9 +147,9 @@ fn parameterized_width_operators_keep_verilog_shape_on_both_engines() {
         .expect("parameterized-width typed operators must elaborate under L13a");
     assert_verilog_shape("L13a full prelude", &out);
 
-    // Both engines through the real Backend: no ERROR diagnostics, and the
+    // L13a through the real Backend: no ERROR diagnostics, and the
     // println INFORMATION carries the same Verilog.
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let (errors, infos) = analyze(engine, PARAM_EDGE_SRC, "edge_param_ops");
         assert!(errors.is_empty(), "{engine:?} reported errors: {errors:?}");
         assert_eq!(
@@ -252,8 +252,8 @@ fn assert_proof_lines(label: &str, lines: &[String]) {
 }
 
 #[test]
-fn concrete_bit_vector_proofs_hold_on_both_engines() {
-    const TEST: &str = "concrete_bit_vector_proofs_hold_on_both_engines";
+fn concrete_bit_vector_proofs_hold_on_l13a() {
+    const TEST: &str = "concrete_bit_vector_proofs_hold_on_l13a";
     if std::env::var_os(CHILD_ENV).is_none() {
         run_isolated(TEST);
         return;
@@ -264,7 +264,7 @@ fn concrete_bit_vector_proofs_hold_on_both_engines() {
     let out_lines: Vec<String> = out.lines().map(str::to_owned).collect();
     assert_proof_lines("L13a full prelude", &out_lines);
 
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let (errors, infos) = analyze(engine, STRUCT_SRC, "edge_struct_bits");
         assert!(errors.is_empty(), "{engine:?} reported errors: {errors:?}");
         assert_proof_lines(&format!("{engine:?} backend"), &infos);

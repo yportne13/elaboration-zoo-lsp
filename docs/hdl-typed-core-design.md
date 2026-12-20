@@ -1,5 +1,7 @@
 # HDL 类型化电路核心（typed core）设计草案
 
+> 测试口径（2026-12-20 起）：所有 typed-core 回归与示例 gate **统一用 L13a 引擎**编译/运行；较早章节中的“两引擎 / Reference”只作历史对照记录。见 §22。
+>
 > 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
@@ -943,14 +945,14 @@ def resize8_trunc_ok(a) : Eq (bits t) (resizeUBits a 4) = rfl
 
 共 4 个 true lowering + 1 个 false 的 legacy 证明 + 18 条 `Eq[Vec[Boolean]]` rfl。env 只按 raw hBits/hSInt/hBool 注入。
 
-独立测试（均为双引擎）：
+独立测试（统一 L13a）：
 
-- `tests/hdl_shift_proof_tests.rs`（3 测）：L13a 全 prelude 输出证明与 Verilog 形状断言；L13a+Reference 零 ERROR；参数化宽度 `paramShift[w]` 无 dangling（`assign yl = (a << 2);` 等）；
-- `tests/hdl_typed_core_edge_tests.rs`（`edge-tests` 子 agent，2 测）：参数化宽度 `+ < == apply msb slice resize[w+4]` 形状与零 error；15 条具体位向量结构语义 rfl（`bitsAdd/bitsSub/bitsBitAt/bitsSlice/concatBits/resizeUBits`）；
+- `tests/hdl_shift_proof_tests.rs`（3 测）：L13a 全 prelude 输出证明与 Verilog 形状断言；L13a 零 ERROR；参数化宽度 `paramShift[w]` 无 dangling（`assign yl = (a << 2);` 等）；
+- `tests/hdl_typed_core_edge_tests.rs`（`edge-tests` 子 agent，2 测，现统一 L13a）：参数化宽度 `+ < == apply msb slice resize[w+4]` 形状与零 error；15 条具体位向量结构语义 rfl（`bitsAdd/bitsSub/bitsBitAt/bitsSlice/concatBits/resizeUBits`）；
 - **健全性修复（问题 C，见 issues 文档）**：`cirKey` 补上字面量位串与 `eUBin/eUCmp` operator tag，修复
   `coreMuxBind` 把 `y:=0`/`y:=1` 或 `a+b`/`a&b` 错误去重成同一分支的漏洞；新增 `tests/hdl_typed_core_cirkey_tests.rs`
-  （litMux 真假两分支 + opMux 两分支双引擎 proof/无 error）。所有新增节点（含 8 个 shift 节点）已逐一复核 key。
-- 负责人复跑：`cargo test --test hdl_typed_core_tests --test hdl_shift_proof_tests --test hdl_typed_core_edge_tests` → 5 + 3 + 2 全部通过（2026-12-20）；`l13_twin_examples_gate` 2 测全过。
+  （litMux 真假两分支 + opMux 两分支 L13a proof/无 error）。所有新增节点（含 8 个 shift 节点）已逐一复核 key。
+- 负责人复跑：`cargo test --test hdl_typed_core_tests --test hdl_shift_proof_tests --test hdl_typed_core_edge_tests --test hdl_typed_core_cirkey_tests --test hdl_contract_proof_tests` → 5 + 3 + 2 + 1 + 1 全部通过；`hdl_l13a_examples_gate` 1 测通过（32 示例全部 L13a Ok）。
 
 ### 20.4 残余限制（诚实清单）
 
@@ -1006,7 +1008,7 @@ struct Verified[spec: CoreSpec] {
   `Arith8Y/An/Lt` 各自 `Eq (coreOut...) (Some (ubinVal/ucmpVal...))`，`Arith8Contract = Tuple3[...]`；
   `arith8Satisfies(env) = (rfl, rfl, rfl)` → `arith8Verified : Verified[Arith8Contract]`。
 - 覆盖 `mux2_lowers` / `arith8_lowers` 两条 `true` rfl 与泛型 `verifiedProofUse` 下游投影；打印 `contract: Verified mux2 + arith8`。
-- 独立测试 `tests/hdl_contract_proof_tests.rs`：L13a full-prelude 成功且输出含 marker / 2 条 true rfl；L13a + Reference Backend 均无 ERROR。
+- 独立测试 `tests/hdl_contract_proof_tests.rs`：L13a full-prelude 成功且输出含 marker / 2 条 true rfl；L13a Backend 无 ERROR（Reference 循环已移除，见 §22）。
 
 ### 21.3 尚未落地（S3-B / S3-C，设计见 [hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md)）
 
@@ -1018,3 +1020,51 @@ struct Verified[spec: CoreSpec] {
 4. 可选 S3-D：让 `u.y` 进入 typed 算子（`toCoreBitsOp` 等加 `subSignal` 分支）并扩展 refs 校验；
 5. 可选端口级量化 `HVals`（probe3 已通过），env-level 先行；
 6. 参数化实例/生成器仍受冻结宽度问题限制。
+
+---
+
+## 22. 测试口径统一：全部用 L13a 编译器（2026-12-20）
+
+此前部分回归同时跑 `Engine::Reference`（L13 参考版）或 CLI `typort check`（固定 Reference），主例子 gate 也是
+`l13_twin_examples_gate`（Reference vs Twin）。自本节起，**typed-core 的全部验证统一以 L13a 为编译器**：
+
+### 22.1 测试改动
+
+- `tests/hdl_typed_core_tests.rs`：测试名 `*_on_both_engines` → `*_on_l13a`；所有循环改为仅 `Engine::L13a`；
+  `parameterized_width_uint_ops_do_not_dangle` 只验证 L13a Backend；
+- `tests/hdl_shift_proof_tests.rs`、`tests/hdl_typed_core_edge_tests.rs`、`tests/hdl_typed_core_cirkey_tests.rs`、
+  `tests/hdl_contract_proof_tests.rs`：全部测试/子进程断言只创建 `Engine::L13a` Backend（或 `L13a_hybrid::prelude::run_with_full_prelude`），
+  不再构造 `Engine::Reference` / `Engine::Twin`；测试注释与名称同步改为 `*_on_l13a`；
+- **新增 `tests/hdl_l13a_examples_gate.rs`**：一个 L13a Backend（`load_prelude` 一次）依次处理 4 个 typed-core 示例 + 28 个 `examples/hdl/*.typort`，
+  断言每个文件零 ERROR 诊断；实测 **1 passed（32 个示例）**，约 9s。
+
+### 22.2 命令（L13a 为编译器）
+
+```text
+# 所有 typed-core 回归（12 测，全部 L13a）
+cargo test --test hdl_typed_core_tests --test hdl_shift_proof_tests \
+           --test hdl_typed_core_edge_tests --test hdl_typed_core_cirkey_tests \
+           --test hdl_contract_proof_tests
+
+# L13a 示例门禁（32 个 examples/*.typort，全部 L13a）
+cargo test --test hdl_l13a_examples_gate -- --nocapture
+
+# 需要直接跑 L13a CLI 时（注意 `typort check` 是 Reference，不可用于本口径）
+cargo build --features l13a --bin l13a
+target/debug/l13a.exe check <file.typort> --full-prelude --json   # 看 verdict == Ok
+```
+
+### 22.3 实测结果（2026-12-20）
+
+- 5 个测试套件：`hdl_typed_core_tests`(5)、`hdl_shift_proof_tests`(3)、`hdl_typed_core_edge_tests`(2)、
+  `hdl_typed_core_cirkey_tests`(1)、`hdl_contract_proof_tests`(1) → **12 passed, 0 failed**（全部 Engine::L13a；不再跑 Reference）；
+- `hdl_l13a_examples_gate` → **1 passed**（32 示例，全部 `Engine::L13a` 无 ERROR）；
+- 直接 L13a 二进制复核：`l13a.exe check` 以上 4 个 typed-core 示例 + `examples/hdl/*.typort`（28 个，含 23–27 曾标 REF-FAILED 的）
+  `--full-prelude --json`：**32/32 verdict Ok**。
+
+### 22.4 说明
+
+- 文档 §13–§21 及 [hdl-typed-core-engine-issues.md](hdl-typed-core-engine-issues.md) 中出现的 Reference/双引擎语句是当时定位问题（如问题 A 的
+  Nat 归一化差异、问题 C 的 Reference dangling panic）的历史记录，保留不改写；它们**不再代表当前测试入口**。
+- `typort check`（Reference）只用于历史上的快速诊断；今后提交前以 L13a 测试套件 + L13a examples gate 为准。
+- 既有仓库测试 `l13_twin_examples_gate` 仍存在，但它是 Reference/Twin 的旧门禁，不属于 typed-core 的新验证口径。

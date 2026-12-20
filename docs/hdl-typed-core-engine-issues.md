@@ -2,6 +2,8 @@
 
 > 范围：S3b（raw-bit UInt 算术/比较，提交 `ee67fa82`）落地时实测、定位并规避的两个问题。
 > 相关设计见 [hdl-typed-core-design.md](hdl-typed-core-design.md) §17；未提交的 L13a 工作树改动不在本文讨论范围。
+>
+> **测试口径更新（2026-12-20）**：自设计文档 §22 起，所有 typed-core 回归/示例 gate 统一用 **L13a** 引擎；本文中的 Reference/双引擎段落是问题发现时的历史对照记录，不再是当前测试入口。
 
 ## 问题 A：Reference 与 L13a 对 Nat 算术的归一化不一致，`rfl` 在 L13a 下失败
 

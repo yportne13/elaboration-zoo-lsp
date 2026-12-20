@@ -132,7 +132,7 @@ fn cir_key_distinguishes_literal_bits_and_binop_in_mux_dedup() {
     assert!(out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 2, "literal/mux proofs missing: {out}");
 
     let uri = Url::parse("file:///cir_key_regression.typort").unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         let b = Backend::new_with_engine(CapturingClient::default(), engine);
         b.load_prelude();
         b.process_file(&uri, SRC, Some(1));

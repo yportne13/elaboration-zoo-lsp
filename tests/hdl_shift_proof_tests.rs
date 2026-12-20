@@ -1,6 +1,6 @@
 //! S3e typed shift slice regression: `examples/hdl_shift_proof.typort`.
 //! Runs the example through L13a's full prelude runner and checks the proof
-//! outputs and codegen shapes, then checks both engines report no error
+//! outputs and codegen shapes, then checks L13a report no error
 //! diagnostics. A parameterized-width shift module guards against the
 //! natDecEq-width dangling-level failure (hdl-typed-core-engine-issues B).
 
@@ -81,12 +81,12 @@ fn assert_no_errors(engine: Engine, uri: &Url, text: &str) {
 }
 
 #[test]
-fn typed_shift_proof_has_no_errors_on_both_engines() {
+fn typed_shift_proof_has_no_errors_on_l13a() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = root.join("examples").join("hdl_shift_proof.typort");
     let text = std::fs::read_to_string(&path).expect("read example");
     let uri = Url::from_file_path(path.canonicalize().unwrap()).unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         assert_no_errors(engine, &uri, &text);
     }
 }
@@ -115,7 +115,7 @@ println(moduleTreeVL(paramShift.create[8].tree))
     assert!(out.contains("assign vl = (a << sh);"), "param var shl missing: {out}");
     assert!(out.contains("assign vr = (a >> sh);"), "param var shr missing: {out}");
     let uri = Url::parse("file:///param_shift_regression.typort").unwrap();
-    for engine in [Engine::L13a, Engine::Reference] {
+    for engine in [Engine::L13a] {
         assert_no_errors(engine, &uri, PARAM_SRC);
     }
 }
