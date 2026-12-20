@@ -76,6 +76,7 @@ enum TExpr(t: HType) {
     eSIntShlVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
     /// Signed variable arithmetic right shift (sign extension, Verilog `>>>`).
     eSIntShrVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
+    eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -465,6 +466,7 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
                 case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
             }
         }
+        case eInstOut(inst, port) => env t (inst + "_" + port)
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -523,6 +525,7 @@ def cirVL[t: HType](e: TExpr t): String =
         case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
         case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
         case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
+        case eInstOut(inst, port) => inst + "_" + port
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -580,6 +583,7 @@ def cirKey[t: HType](e: TExpr t): String =
         case eSIntShr(a, n) => "SSHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
         case eSIntShlVar(a, amount) => "SSHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
         case eSIntShrVar(a, amount) => "SSHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -613,6 +617,7 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eSIntShr(a, _) => cirReads a acc
         case eSIntShlVar(a, amount) => cirReads amount (cirReads a acc)
         case eSIntShrVar(a, amount) => cirReads amount (cirReads a acc)
+        case eInstOut(inst, port) => lcons (inst + "_" + port) acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -784,6 +789,29 @@ struct CoreSig {
     dir: SigDir
 }
 
+/// One parent expression bound to a child input port (hierarchical core S3-B).
+struct CoreConn {
+    port: String
+    value: CoreBox
+}
+
+/// One combinational signal equation in a validated core.
+struct CoreDef {
+    target: String
+    ty: HType
+    rhs: TExpr ty
+}
+
+/// Validated combinational core with typed signal equations. `insts` entries are
+/// triples (instance name, child core value snapshot, input connection list).
+/// Self-recursive List[Tuple3[...]] avoids Typort's lack of mutual struct recursion.
+struct CombCore {
+    name: String
+    sigs: List[CoreSig]
+    defs: List[CoreDef]
+    insts: List[Tuple3[String, CombCore, List[CoreConn]]]
+}
+
 /// One wire/output binding in the current symbolic map (type-indexed value).
 struct CoreBind {
     name: String
@@ -811,9 +839,10 @@ struct CoreCtl {
     sigs: List[CoreSig]
     cur: List[CoreBind]
     frames: List[CoreFrame]
+    insts: List[Tuple3[String, CombCore, List[CoreConn]]]
 }
 
-def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil)
+def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil, lnil)
 
 def coreBindFind(map: List[CoreBind], name: String): Option[CoreBind] = match map {
     case lnil => None
@@ -1683,7 +1712,7 @@ def updateCoreCtl(f: CoreCtl -> CoreCtl): Unit =
         case true => updateCoreCtlWith (f c)
     }
 
-def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames)
+def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames, c.insts)
 
 def coreSigOfBoolDecl(e: Expr): Option[CoreSig] = match e {
     case create(n) => Some (CoreSig.mk(n, hBool, dInternal))
@@ -1714,7 +1743,7 @@ def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = matc
     case false => c
     case true => match coreSigFind c.sigs name {
         case Some(_) => c
-        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames)
+        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
     }
 }
 /// Record one statement/declaration into the typed core state. Bool declarations
@@ -1726,7 +1755,7 @@ def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = matc
 def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigOfBoolDecl e {
-        case Some(sig) => CoreCtl.mk(true, lcons sig c.sigs, c.cur, c.frames)
+        case Some(sig) => CoreCtl.mk(true, lcons sig c.sigs, c.cur, c.frames, c.insts)
         case None => match e {
             case assign(lhs, rhs) => match coreAssignLhsName lhs {
                 case None => coreUnsupported c
@@ -1734,7 +1763,7 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
                     case None => coreUnsupported c
                     case Some(sig) => match toCore[sig.ty] rhs {
                         case None => coreUnsupported c
-                        case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames)
+                        case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
                     }
                 }
             }
@@ -1769,7 +1798,7 @@ def coreCtlDeclare(c: CoreCtl, ty: HType, name: String, dir: SigDir): CoreCtl = 
     case false => c
     case true => match coreSigFind c.sigs name {
         case Some(_) => c
-        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames)
+        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
     }
 }
 
@@ -1784,7 +1813,7 @@ def coreWhenBegin(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
     case false => c
     case true => match tboolOf cond {
         case None => coreUnsupported c
-        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames)
+        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames, c.insts)
     }
 }
 
@@ -1795,7 +1824,7 @@ def coreWhenElse(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
         case lcons(f, rest) => match tboolOf cond {
             case None => coreUnsupported c
             case Some(x) => CoreCtl.mk(true, c.sigs, f.base,
-                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest)
+                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest, c.insts)
         }
     }
 }
@@ -1805,7 +1834,7 @@ def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
     case true => match c.frames {
         case lnil => coreUnsupported c
         case lcons(f, rest) => CoreCtl.mk(true, c.sigs, f.base,
-            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest)
+            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest, c.insts)
     }
 }
 
@@ -1813,9 +1842,9 @@ def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
 /// conditions; nesting supplies negation). Without otherwise the base map is
 /// the implicit else branch (an unset target stays absent -> lowering rejects).
 def coreCloseWhenBranch(c: CoreCtl, f: CoreFrame, rest: List[CoreFrame]): CoreCtl = match f.isDefault {
-    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest)
+    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest, c.insts)
     case false => CoreCtl.mk(true, c.sigs,
-        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest)
+        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest, c.insts)
 }
 
 def coreWhenEnd(c: CoreCtl): CoreCtl = match c.supported {

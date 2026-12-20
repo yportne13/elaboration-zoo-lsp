@@ -2,7 +2,7 @@
 
 > 测试口径（2026-12-20 起）：所有 typed-core 回归与示例 gate **统一用 L13a 引擎**编译/运行；较早章节中的“两引擎 / Reference”只作历史对照记录。见 §22。
 >
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）、S3-B 层次核心数据/denotation/校验（§23）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -1068,3 +1068,76 @@ target/debug/l13a.exe check <file.typort> --full-prelude --json   # 看 verdict 
   Nat 归一化差异、问题 C 的 Reference dangling panic）的历史记录，保留不改写；它们**不再代表当前测试入口**。
 - `typort check`（Reference）只用于历史上的快速诊断；今后提交前以 L13a 测试套件 + L13a examples gate 为准。
 - 既有仓库测试 `l13_twin_examples_gate` 仍存在，但它是 Reference/Twin 的旧门禁，不属于 typed-core 的新验证口径。
+
+---
+
+## 23. S3-B 结果（2026-12-20）：层次实例核心数据、denotation 与校验（手工 core）
+
+> 蓝图来自 [hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md) §3–§4；本切片先做数据/语义/校验，不碰 builder（S3-C 留给下一步）。
+
+### 23.1 核心数据移动与扩展（`hdl-core.typort`）
+
+- `CoreDef` 与 `CombCore` 从 `hdl-core-sem.typort` 上移到 `hdl-core.typort`（`CoreSig` 之后、`CoreBind` 之前）；
+  因为 `CoreCtl.insts` 需要引用 `CombCore`，Typort 无前向引用。`CombCore` 新增字段：
+  `insts: List[Tuple3[String, CombCore, List[CoreConn]]]`（实例名、子 core 值快照、子输入连接列表）。
+- 新增 `struct CoreConn { port: String; value: CoreBox }`。
+- `CoreCtl` 新增 `insts` 字段（S3-C builder 会填充；当前 builder 路径恒为 `lnil`），11 处 `CoreCtl.mk` 补参数；
+  `CombCore.mk` 调用点（`lowerValidatedCore`、`examples/hdl_typed_core.typort`、`examples/hdl_contract_proof.typort`）补 `lnil`。
+- `TExpr` 新增 `eInstOut[t: HType](inst: String, port: String) -> TExpr t`；
+  - `cirEval`：无 core 上下文时按合成名 `inst_port` 从 env 查值（不静默返回 0）；
+  - `cirVL`：打印 `inst_port`（对齐旧 Verilog `subSignal` 的 `inst_signal` 形状）；
+  - `cirKey`：`IO(inst,port)`；`cirReads`：把 `inst_port` 进读取表（现有 hdl-check 路径）。
+
+### 23.2 Denotation：单一递归 query 打破互递归（`hdl-core-sem.typort`）
+
+- 直接互递归顺序不可定义（`coreEvalExpr → coreInstOut → coreInstEnv → coreEvalExpr`），因此引入：
+  - `enum CoreQuery(t: HType) { qExpr[t](e); qOut[t](name) }`（构造子的 GADT 索引参数必须写成 `[t: HType]`）；
+  - `def CoreExprEval: Type 0 = (t: HType) -> CombCore -> CoreEnv -> TExpr t -> HVal t`；
+  - `coreInstEnvWith(parent, env, ci, evalFn)`（以及 `coreConnEval` helper）：按子 sig 方向构造子 env；
+    `dIn` 找连接并用 `hTypeDecEq`/`castHVal` 对齐类型，`dOut/dInternal` 回落父 env；
+  - `//#[trusted] def coreEvalQuery[t](core, env, q)`：单一自递归函数；`qExpr` 处理全部 TExpr 构造子，
+    `eInstOut` 查 `coreInstFind(core.insts, inst)` 得到 `ci`，用 `coreInstEnvWith core env ci (递归 lambda)` 得到子 env，
+    再 `coreEvalQuery ci._2 childEnv (qOut port)`；`qOut` 按 `coreFindDef` 找 def 并 cast 求值；
+  - `coreEvalExpr` 保留原签名（`coreEvalQuery core ext (qExpr e)` 的薄 wrapper），现有 `coreOut/coreOutBits...` 不变；
+  - 公开给证明复合的 helper：`coreInstEnv`（按 `ci`）、`coreInstEnvByName(parent,env,inst)`、`coreInstOut[t](parent,env,inst,port)`。
+- `src/L13_namespace/elaboration.rs` 的 Reference `TERMINATION_ALLOWLIST` 增加 `coreEvalQuery`（保留 `coreEvalExpr`）。
+- 正确性依赖校验拒绝实例环；`coreAcyclicInst` 等见下节。
+
+### 23.3 校验扩展
+
+- **单趟事实 walker**：`CoreExprFacts { instOK; hasInstOut; instNames; varNames }` + `coreExprFacts[t](core,e)`：
+  - `eInstOut` 必须找到实例、子 sig 为 `dOut` 且 `hTypeDecEq sig.ty t` 通过（`instOK`）；记录实例名；
+  - `eVar` 收集名字；其它构造子结构合并（`&&/||`/list_append）；
+- `lowerValidatedCore(name, sigs, defs, insts)` 现依次检查：sig 良构、def 良构/类型对齐、
+  `coreDefsRefsDeclared`（所有 `eVar` 必须是声明 sig 或 def target；堵住 `probe-ghost` 缺口）、
+  `coreDefsInstOK`（全部 `eInstOut` 合法）、`coreInstsWellFormed`、`coreAcyclicC`；
+- `coreInstsWellFormed`：实例名唯一（`coreInstNameCount == succ zero`）、子 core 基础检查（sigs/defs 良构与类型对齐，
+  不递归校验孙实例——builder 产生的子 core 已经过 `lowerValidatedCore`，手搭测试用真实 leaf core）、
+  每个子 `dIn` 恰好一条连接且 `conn.value.ty` 与 sig.ty 匹配、连接表达式不含 `eInstOut` 且变量名在父声明（sig 或 def target）；
+  每个 conn 的 port 必须是子 `dIn`；重复连接/缺连接/错类型/错 port 全部拒绝；
+- `coreAcyclicC`：对 def 的待查集合 = 直接 `eVar` 读取 ∪ 该 def 中 `eInstOut` 所引用实例的**全部连接表达式读取**
+  （保守超近似：任一子输出可能依赖所有输入）；展开 def 时用同样公式，fuel = def 数 + 1；
+  这样 `x := u.y` 且 `u.a` 由 `x` 驱动 → 环被拒。
+- 第 9 项安全网（instance 计数 = insts 长度）留到 S3-C 与 builder hook 一起；当前非 hook 路径的 `instance` 节点仍不被 S3-B 涉及。
+
+### 23.4 手工层次 core 示例/测试（`examples/hdl_hierarchy_core.typort`、`tests/hdl_hierarchy_core_tests.rs`）
+
+- leaf：真实 module `hierLeafMux2` 经 `lowerTopTree` 得 `leafCore`；`LeafContract` 用 `hvalMuxBool2` 写 env-level 规格，
+  `leafSatisfies(env) = rfl`，`leafVerified : Verified[LeafContract]`；
+- parent（手搭）：sigs `a,b: hBits8 dIn, sel: hBool dIn, y: hBits8 dOut`；defs `y ↦ eInstOut hBits8 "u" "y"`；
+  insts `u ↦ (leafCore, [a↦eVar a, b↦eVar b, sel↦eVar sel])`；`lowerValidatedCore "hierTop" ...` `Some`；
+  `hier_ok : Eq (isSomeCore hierOption) true = rfl`；
+- 复合证明：`hierSatisfies(env) : HierContract hierCore env = leafSatisfies (coreInstEnvByName hierCore env "u")`
+  （直接在父 env 导出的子 env 上应用子合同；`hierVerified`；另有 `hierRfl` 验证定义性 denotation）；
+- 负例 4 条均 `Eq ... false = rfl`：缺 `u.sel` 连接；`u.a` 连接 Bool 错类型；`eInstOut` 指向子非 out 端口 `a`；
+  `x := u.y` 且 `u.a := x` 的实例依赖环；
+- `tests/hdl_hierarchy_core_tests.rs`（L13a only）：full-prelude 成功、2 个 true refl + 4 个 false refl、L13a Backend 无 ERROR。
+
+### 23.5 残余限制
+
+- **S3-C 未做**：module macro 的 `_res` hook、`mkInstanceIfParentCore`、`coreRecordStmt` 记录父子连接/读输出、instance 计数安全网尚未落地；
+  因此真实源代码层次模块仍不会自动进入 typed core（手搭 core 测试通过）。
+- 子 core 的校验只做基础 sig/def 检查，不递归校验子 core 内部实例；builder 路径的子 core 来自已验证 `lowerTopTree`。
+- `coreAcyclicC` 保守近似：子输出按所有输入依赖处理，可能拒绝实际无环的跨实例反馈（返回 None，不会错证）。
+- `cirReads` 对 `eInstOut` 用合成名 `inst_port`，后续 S3-C 接入 hdl-check read-set 时需确认不产生假警告/错误。
+- 测试继续统一 L13a（§22）；手工 core 例子不含 Reference 验证。

@@ -15,18 +15,6 @@
 // acyclic combinational core with def types matching declared signal types.
 // ============================================================
 
-struct CoreDef {
-    target: String
-    ty: HType
-    rhs: TExpr ty
-}
-
-struct CombCore {
-    name: String
-    sigs: List[CoreSig]
-    defs: List[CoreDef]
-}
-
 // ============================================================
 // S3-A contract layer: Satisfies/Verified over generic CombCore.
 // A spec is a predicate on a core and an arbitrary input environment;
@@ -71,6 +59,113 @@ def coreFindDef(defs: List[CoreDef], name: String): Option[CoreDef] = match defs
     }
 }
 
+/// List of instances in a core: (instance name, child core, input connections).
+def coreInstFind(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Option[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => None
+    case lcons(c, t) => match str_eq(c._1, name) {
+        case true => Some c
+        case false => coreInstFind(t, name)
+    }
+}
+
+def coreInstNameCount(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Nat = match insts {
+    case lnil => zero
+    case lcons(c, t) => match str_eq(c._1, name) {
+        case true => succ (coreInstNameCount(t, name))
+        case false => coreInstNameCount(t, name)
+    }
+}
+
+def coreConnFind(conns: List[CoreConn], name: String): Option[CoreConn] = match conns {
+    case lnil => None
+    case lcons(c, t) => match str_eq(c.port, name) {
+        case true => Some c
+        case false => coreConnFind(t, name)
+    }
+}
+
+def coreConnCount(conns: List[CoreConn], name: String): Nat = match conns {
+    case lnil => zero
+    case lcons(c, t) => match str_eq(c.port, name) {
+        case true => succ (coreConnCount(t, name))
+        case false => coreConnCount(t, name)
+    }
+}
+
+/// Facts collected from one typed core expression (used by hierarchy validation).
+struct CoreExprFacts {
+    instOK: Boolean
+    hasInstOut: Boolean
+    instNames: List[String]
+    varNames: List[String]
+}
+
+def coreFactsMerge(a: CoreExprFacts, b: CoreExprFacts): CoreExprFacts =
+    CoreExprFacts.mk((a.instOK && b.instOK), (a.hasInstOut || b.hasInstOut), list_append(a.instNames, b.instNames), list_append(a.varNames, b.varNames))
+
+/// Walk an expression: validate `eInstOut` against `core.insts` (must name a
+/// dOut child port with matching HType), collect instance names and eVar names.
+def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e {
+    case eBool(_) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eBitsLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eUIntLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eSIntLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eVar(name) => CoreExprFacts.mk(true, false, lnil, lcons(name, lnil))
+    case eNot(a) => coreExprFacts core a
+    case eAnd(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eOr(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eXor(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eEq(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eNeq(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eUNot(a) => coreExprFacts core a
+    case eUBin(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eUCmp(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eBitSel(a, _) => coreExprFacts core a
+    case eSlice(a, _, _) => coreExprFacts core a
+    case eWord1(a) => coreExprFacts core a
+    case eConcat(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eResize(a, _) => coreExprFacts core a
+    case eShl(a, _) => coreExprFacts core a
+    case eShr(a, _) => coreExprFacts core a
+    case eShlVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eShrVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eSIntShl(a, _) => coreExprFacts core a
+    case eSIntShr(a, _) => coreExprFacts core a
+    case eSIntShlVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eSIntShrVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
+        case None => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+        case Some(ci) => match coreFindSig(ci._2.sigs, port) {
+            case None => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+            case Some(sig) => match sig.dir {
+                case dOut => match hTypeDecEq sig.ty t {
+                    case yes(_) => CoreExprFacts.mk(true, true, lcons(inst, lnil), lnil)
+                    case no(_) => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                }
+                case dIn => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                case dInternal => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+            }
+        }
+    }
+    case eMux(c, a, b) => coreFactsMerge (coreFactsMerge (coreExprFacts core c) (coreExprFacts core a)) (coreExprFacts core b)
+}
+
+def coreConnReads(conns: List[CoreConn]): List[String] = match conns {
+    case lnil => lnil
+    case lcons(c, t) => list_append(cirReads(c.value.expr, lnil), coreConnReads(t))
+}
+
+def coreInstNamesReads(core: CombCore, names: List[String]): List[String] = match names {
+    case lnil => lnil
+    case lcons(inst, rest) => match coreInstFind(core.insts, inst) {
+        case None => coreInstNamesReads(core, rest)
+        case Some(ci) => list_append(coreConnReads(ci._3), coreInstNamesReads(core, rest))
+    }
+}
+
+def corePendingOf[t: HType](core: CombCore, e: TExpr t): List[String] =
+    let f = coreExprFacts core e;
+    list_append(f.varNames, coreInstNamesReads(core, f.instNames))
 def coreCountDefs(defs: List[CoreDef], name: String): Nat = match defs {
     case lnil => zero
     case lcons(d, t) => match str_eq(d.target, name) {
@@ -148,13 +243,160 @@ def coreAcyclic(defs: List[CoreDef], fuel: Nat): Boolean = match defs {
     }
 }
 
-/// Validate a prospective core (sigs/defs) and return CombCore or None.
-def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef]): Option[CombCore] =
+def coreNameDeclared(sigs: List[CoreSig], defs: List[CoreDef], name: String): Boolean =
+    match coreFindSig(sigs, name) {
+        case Some(_) => true
+        case None => match coreFindDef(defs, name) {
+            case Some(_) => true
+            case None => false
+        }
+    }
+
+def coreNamesDeclared(sigs: List[CoreSig], defs: List[CoreDef], names: List[String]): Boolean = match names {
+    case lnil => true
+    case lcons(n, rest) => match coreNameDeclared(sigs, defs, n) {
+        case true => coreNamesDeclared(sigs, defs, rest)
+        case false => false
+    }
+}
+
+/// Every eVar read in a def must be a declared signal or another def target.
+def coreDefsRefsDeclared(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let f = coreExprFacts core d.rhs;
+        match coreNamesDeclared(core.sigs, core.defs, f.varNames) {
+            case true => coreDefsRefsDeclared(core, t)
+            case false => false
+        }
+}
+
+def coreDefsInstOK(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let f = coreExprFacts core d.rhs;
+        match f.instOK {
+            case true => coreDefsInstOK(core, t)
+            case false => false
+        }
+}
+
+/// Reachability with instance dependencies: expanding a def adds direct eVar reads
+/// plus every connection expression read of every instance referenced by eInstOut.
+def coreReachesC(core: CombCore, defs: List[CoreDef], pending: List[String], target: String, fuel: Nat): Boolean = match fuel {
+    case zero => false
+    case succ(k) => match pending {
+        case lnil => false
+        case lcons(n, rest) => match str_eq(n, target) {
+            case true => true
+            case false => match coreFindDef(defs, n) {
+                case None => coreReachesC(core, defs, rest, target, k)
+                case Some(d) => coreReachesC(core, defs, list_append(corePendingOf(core, d.rhs), rest), target, k)
+            }
+        }
+    }
+}
+
+def coreAcyclicC(core: CombCore, defs: List[CoreDef], fuel: Nat): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreReachesC(core, defs, corePendingOf(core, d.rhs), d.target, fuel) {
+        case true => false
+        case false => coreAcyclicC(core, t, fuel)
+    }
+}
+
+def coreConnValueOK(core: CombCore, conn: CoreConn, sig: CoreSig): Boolean =
+    match hTypeDecEq conn.value.ty sig.ty {
+        case yes(_) =>
+            let f = coreExprFacts core conn.value.expr;
+            match f.hasInstOut {
+                case true => false
+                case false => coreNamesDeclared(core.sigs, core.defs, f.varNames)
+            }
+        case no(_) => false
+    }
+
+def coreSigConnOK(core: CombCore, sig: CoreSig, conns: List[CoreConn]): Boolean = match sig.dir {
+    case dIn => match coreConnCount(conns, sig.name) {
+        case succ(zero) => match coreConnFind(conns, sig.name) {
+            case None => false
+            case Some(conn) => coreConnValueOK(core, conn, sig)
+        }
+        case _ => false
+    }
+    case dOut => true
+    case dInternal => true
+}
+
+def coreSigsConnsOK(core: CombCore, sigs: List[CoreSig], conns: List[CoreConn]): Boolean = match sigs {
+    case lnil => true
+    case lcons(s, t) => match coreSigConnOK(core, s, conns) {
+        case true => coreSigsConnsOK(core, t, conns)
+        case false => false
+    }
+}
+
+def coreConnTargetOK(sigs: List[CoreSig], conn: CoreConn): Boolean = match coreFindSig(sigs, conn.port) {
+    case None => false
+    case Some(sig) => match sig.dir {
+        case dIn => true
+        case dOut => false
+        case dInternal => false
+    }
+}
+
+def coreConnsTargetOK(sigs: List[CoreSig], conns: List[CoreConn]): Boolean = match conns {
+    case lnil => true
+    case lcons(c, t) => match coreConnTargetOK(sigs, c) {
+        case true => coreConnsTargetOK(sigs, t)
+        case false => false
+    }
+}
+
+def coreChildBasicOK(child: CombCore): Boolean = match coreSigsWellFormed(child.sigs, child.defs) {
+    case true => match coreDefsWellFormed(child.sigs, child.defs) {
+        case true => coreDefsTyped(child.sigs, child.defs)
+        case false => false
+    }
+    case false => false
+}
+
+def coreInstEntriesOK(core: CombCore, insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Boolean = match insts {
+    case lnil => true
+    case lcons(entry, rest) => match coreInstNameCount(core.insts, entry._1) {
+        case succ(zero) => match coreChildBasicOK entry._2 {
+            case true => match coreSigsConnsOK(core, entry._2.sigs, entry._3) {
+                case true => match coreConnsTargetOK(entry._2.sigs, entry._3) {
+                    case true => coreInstEntriesOK(core, rest)
+                    case false => false
+                }
+                case false => false
+            }
+            case false => false
+        }
+        case _ => false
+    }
+}
+
+def coreInstsWellFormed(core: CombCore): Boolean = coreInstEntriesOK(core, core.insts)
+
+/// Validate a prospective core (sigs/defs/insts) and return CombCore or None.
+def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Option[CombCore] =
+    let candidate: CombCore = CombCore.mk(name, sigs, defs, insts);
     match coreSigsWellFormed sigs defs {
         case true => match coreDefsWellFormed sigs defs {
             case true => match coreDefsTyped sigs defs {
-                case true => match coreAcyclic defs (succ (coreDefCount defs)) {
-                    case true => Some (CombCore.mk(name, sigs, defs))
+                case true => match coreDefsRefsDeclared candidate defs {
+                    case true => match coreDefsInstOK candidate defs {
+                        case true => match coreInstsWellFormed candidate {
+                            case true => match coreAcyclicC(candidate, defs, succ (coreDefCount defs)) {
+                                case true => Some candidate
+                                case false => None
+                            }
+                            case false => None
+                        }
+                        case false => None
+                    }
                     case false => None
                 }
                 case false => None
@@ -166,110 +408,163 @@ def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef]): 
 
 /// Validate the builder's core state and expose it as CombCore. Unsupported
 /// modules (sticky supported=false), unbalanced when frames, missing/duplicate
-/// drivers, input drivers, type mismatches and cycles all return None.
+/// drivers, input drivers, type mismatches, undeclared reads, bad instance
+/// connections and cycles (including instance dependency) all return None.
 def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
     case false => None
     case true => match md.core.frames {
         case lcons(_, _) => None
-        case lnil => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur)
+        case lnil => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts
     }
 }
-
 /// Lower the head (current/top) module of a ModuleTree snapshot.
 def lowerTopTree(t: ModuleTree): Option[CombCore] = lowerCombCore (headModuleDef t.data)
 
 // ---------- denotation ----------
 
-/// Generic typed expression evaluation against a core: eVar first resolves an
-/// internal/def signal by recursively evaluating its equation (DAG; validated),
-/// otherwise it reads the external input environment.
-//#[trusted] recursion follows core defs; lowerCombCore rejects cycles via coreAcyclic
-def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String -> HVal t): HVal t =
+// ---------- hierarchy query / helper types ----------
+
+enum CoreQuery(t: HType) {
+    qExpr[t: HType](e: TExpr t) -> CoreQuery t
+    qOut[t: HType](name: String) -> CoreQuery t
+}
+
+/// Callback used by coreInstEnvWith: evaluate an expression in a parent core/env.
+def CoreExprEval: Type 0 = (t: HType) -> CombCore -> CoreEnv -> TExpr t -> HVal t
+
+/// Evaluate one connection expression in the parent core/env at expected type t.
+def coreConnEval[t: HType](parent: CombCore, env: CoreEnv, conn: CoreConn, evalFn: CoreExprEval): HVal t =
+    match coreBoxAt[t] conn.value {
+        case Some(e) => evalFn t parent env e
+        case None => zeroVal t
+    }
+
+/// Build the child environment from parent env + child input connections.
+/// Connection expressions are evaluated in the parent (no eInstOut allowed there).
+def coreInstEnvWith(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, List[CoreConn]], evalFn: CoreExprEval): CoreEnv =
+    t => name => match coreFindSig(ci._2.sigs, name) {
+        case None => env t name
+        case Some(sig) => match sig.dir {
+            case dIn => match coreConnFind(ci._3, name) {
+                case None => zeroVal t
+                case Some(conn) => match hTypeDecEq sig.ty t {
+                    case yes(h) => castHVal[sig.ty, t] h (coreConnEval[sig.ty] parent env conn evalFn)
+                    case no(_) => zeroVal t
+                }
+            }
+            case dOut => env t name
+            case dInternal => env t name
+        }
+    }
+
+/// Generic evaluator with hierarchical eInstOut support. eVar first resolves an
+/// internal/def signal by recursively evaluating its equation; otherwise reads env.
+//#[trusted] recursion follows core defs and instance graph; lowerValidatedCore rejects cycles
+def coreEvalQuery[t: HType](core: CombCore, env: CoreEnv, q: CoreQuery t): HVal t =
+    match q {
+        case qExpr(e) =>
     match e {
         case eBool(b) => vBool b
         case eBitsLit(w, bits) => vBits(w, bits)
         case eUIntLit(w, bits) => vUInt(w, bits)
         case eSIntLit(w, bits) => vSInt(w, bits)
         case eVar(name) => match coreFindDef(core.defs, name) {
-            case None => ext t name
+            case None => env t name
             case Some(d) => match hTypeDecEq d.ty t {
-                case yes(h) => castHVal[d.ty, t] h (coreEvalExpr core d.rhs ext)
-                case no(_) => ext t name
+                case yes(h) => castHVal[d.ty, t] h (coreEvalQuery core env (qExpr d.rhs))
+                case no(_) => env t name
             }
         }
-        case eNot(a) => match coreEvalExpr core a ext {
+        case eNot(a) => match coreEvalQuery core env (qExpr a) {
             case vBool(x) => vBool x.not
         }
-        case eAnd(a, b) => match coreEvalExpr core a ext {
-            case vBool(x) => match coreEvalExpr core b ext {
+        case eAnd(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
                 case vBool(y) => vBool(x && y)
             }
         }
-        case eOr(a, b) => match coreEvalExpr core a ext {
-            case vBool(x) => match coreEvalExpr core b ext {
+        case eOr(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
                 case vBool(y) => vBool(x || y)
             }
         }
-        case eXor(a, b) => match coreEvalExpr core a ext {
-            case vBool(x) => match coreEvalExpr core b ext {
+        case eXor(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
                 case vBool(y) => vBool(x ^ y)
             }
         }
-        case eEq(a, b) => vBool (hvalEq (coreEvalExpr core a ext) (coreEvalExpr core b ext))
-        case eNeq(a, b) => vBool ((hvalEq (coreEvalExpr core a ext) (coreEvalExpr core b ext)).not)
-        case eUNot(a) => unotVal (coreEvalExpr core a ext)
-        case eUBin(op, a, b) => ubinVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext)
-        case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext))
-        case eBitSel(a, idx) => match coreEvalExpr core a ext {
+        case eEq(a, b) => vBool (hvalEq (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eNeq(a, b) => vBool ((hvalEq (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))).not)
+        case eUNot(a) => unotVal (coreEvalQuery core env (qExpr a))
+        case eUBin(op, a, b) => ubinVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eBitSel(a, idx) => match coreEvalQuery core env (qExpr a) {
             case vBits(_, bits) => vBool (bitsBitAt bits idx)
         }
-        case eSlice(a, hi, lo) => match coreEvalExpr core a ext {
+        case eSlice(a, hi, lo) => match coreEvalQuery core env (qExpr a) {
             case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
         }
-        case eWord1(a) => word1Val (coreEvalExpr core a ext)
-        case eConcat(a, b) => concatVal (coreEvalExpr core a ext) (coreEvalExpr core b ext)
-        case eResize(a, w2) => match coreEvalExpr core a ext {
+        case eWord1(a) => word1Val (coreEvalQuery core env (qExpr a))
+        case eConcat(a, b) => concatVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eResize(a, w2) => match coreEvalQuery core env (qExpr a) {
             case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
         }
-        case eShl(a, n) => match coreEvalExpr core a ext {
+        case eShl(a, n) => match coreEvalQuery core env (qExpr a) {
             case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
         }
-        case eShr(a, n) => match coreEvalExpr core a ext {
+        case eShr(a, n) => match coreEvalQuery core env (qExpr a) {
             case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
         }
-        case eShlVar(a, amount) => match coreEvalExpr core a ext {
-            case vBits(wa, bits) => match coreEvalExpr core amount ext {
+        case eShlVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => match coreEvalQuery core env (qExpr amount) {
                 case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
             }
         }
-        case eShrVar(a, amount) => match coreEvalExpr core a ext {
-            case vBits(wa, bits) => match coreEvalExpr core amount ext {
+        case eShrVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => match coreEvalQuery core env (qExpr amount) {
                 case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
             }
         }
-        case eSIntShl(a, n) => match coreEvalExpr core a ext {
+        case eSIntShl(a, n) => match coreEvalQuery core env (qExpr a) {
             case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
         }
-        case eSIntShr(a, n) => match coreEvalExpr core a ext {
+        case eSIntShr(a, n) => match coreEvalQuery core env (qExpr a) {
             case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
         }
-        case eSIntShlVar(a, amount) => match coreEvalExpr core a ext {
-            case vSInt(wa, bits) => match coreEvalExpr core amount ext {
+        case eSIntShlVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => match coreEvalQuery core env (qExpr amount) {
                 case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
             }
         }
-        case eSIntShrVar(a, amount) => match coreEvalExpr core a ext {
-            case vSInt(wa, bits) => match coreEvalExpr core amount ext {
+        case eSIntShrVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => match coreEvalQuery core env (qExpr amount) {
                 case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
             }
         }
-        case eMux(c, a, b) => match coreEvalExpr core c ext {
+        case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
+            case None => zeroVal t
+            case Some(ci) => coreEvalQuery ci._2 (coreInstEnvWith core env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))) (qOut port)
+        }
+        case eMux(c, a, b) => match coreEvalQuery core env (qExpr c) {
             case vBool(cc) => match cc {
-                case true => coreEvalExpr core a ext
-                case false => coreEvalExpr core b ext
+                case true => coreEvalQuery core env (qExpr a)
+                case false => coreEvalQuery core env (qExpr b)
             }
         }
     }
+
+        case qOut(name) => match coreFindDef(core.defs, name) {
+            case None => zeroVal t
+            case Some(d) => match hTypeDecEq d.ty t {
+                case yes(h) => castHVal[d.ty, t] h (coreEvalQuery core env (qExpr d.rhs))
+                case no(_) => zeroVal t
+            }
+        }
+    }
+
+/// Non-instance evaluator wrapper (hierarchical roots use coreOut/coreInstOut).
+def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: CoreEnv): HVal t =
+    coreEvalQuery core ext (qExpr e)
 
 /// Typed output value of a core at expected type t (None when absent/wrong type).
 def coreOut[t: HType](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Option[HVal t] =
@@ -281,6 +576,25 @@ def coreOut[t: HType](core: CombCore, env: (t: HType) -> String -> HVal t, name:
         }
     }
 
+/// Public child environment from a tuple returned by coreInstFind (for contract composition).
+def coreInstEnv(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, List[CoreConn]]): CoreEnv =
+    coreInstEnvWith parent env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))
+
+def coreInstEnvByName(parent: CombCore, env: CoreEnv, inst: String): CoreEnv =
+    match coreInstFind(parent.insts, inst) {
+        case Some(ci) => coreInstEnv parent env ci
+        case None => env
+    }
+
+/// Hierarchical child output value (zeroVal only on invalid/unvalidated cores).
+def coreInstOut[t: HType](parent: CombCore, env: CoreEnv, inst: String, port: String): HVal t =
+    match coreInstFind(parent.insts, inst) {
+        case None => zeroVal t
+        case Some(ci) => match coreOut[t] ci._2 (coreInstEnv parent env ci) port {
+            case Some(v) => v
+            case None => zeroVal t
+        }
+    }
 /// Bool output value (validated cores define every output; false fallback is
 /// unreachable for Some lower results).
 def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Boolean =

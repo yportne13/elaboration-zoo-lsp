@@ -138,11 +138,12 @@ const TERMINATION_ALLOWLIST: &[&str] = &[
     "metaDiv", "countOnesExprAt", "designVisit",
     "bbParamsDeclStr", "bbInstItemsStr", "NonEmpty.last",
     "adder_tree",
-    // hdl-core-sem: typed core evaluator recurses through CombCore defs; the
-    // lowering gate rejects cyclic cores (coreAcyclic), so every actual
-    // evaluation follows a finite DAG (same trust as the `//#[trusted]` marker
-    // that the L13a preprocessor recognises for this prelude definition).
+    // hdl-core-sem: typed core evaluator recurses through CombCore defs and
+    // hierarchical instances; the lowering gate rejects cyclic cores (coreAcyclicC
+    // / coreInstsWellFormed), so every actual evaluation follows a finite graph
+    // (same trust as the `//#[trusted]` marker on coreEvalQuery in L13a prelude).
     "coreEvalExpr",
+    "coreEvalQuery",
 ];
 
 /// 走查器：decl 表（构造器判定）+ 自身限定键 + 模式变量层标记。层

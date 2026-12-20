@@ -34,7 +34,7 @@ module contractMux2 {
 def mux2Built: Option[CombCore] = lowerTopTree(contractMux2.create.tree)
 def mux2Core: CombCore = match mux2Built {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil)
 }
 def mux2_lowers: Eq (builtIsSome mux2Built) true = rfl
 
@@ -65,7 +65,7 @@ module contractArith8 {
 def arith8Built: Option[CombCore] = lowerTopTree(contractArith8.create.tree)
 def arith8Core: CombCore = match arith8Built {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil)
 }
 def arith8_lowers: Eq (builtIsSome arith8Built) true = rfl
 

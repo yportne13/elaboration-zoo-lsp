@@ -1,0 +1,111 @@
+// ============================================================
+// S3-B: hand-built hierarchical CombCore (no builder hooks yet).
+// A parent core instantiates a real lowered mux2 child core and binds
+// its input ports with CoreConn; the parent y := eInstOut "u" "y".
+// Includes negative validation checks: missing conn, type mismatch,
+// instance dependency cycle, eInstOut to a non-output port.
+// ============================================================
+
+def hvalMuxBool2[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t =
+    match c {
+        case vBool(cc) => match cc {
+            case true => a
+            case false => b
+        }
+    }
+
+def isSomeCore(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+def evBits8(n: String): TExpr (hBits 8) = eVar n
+def evBool(n: String): TExpr hBool = eVar n
+def instOutBits8(inst: String, port: String): TExpr (hBits 8) = eInstOut inst port
+
+// ---- real child module -> validated child core ----
+module hierLeafMux2 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def leafBuilt: Option[CombCore] = lowerTopTree(hierLeafMux2.create.tree)
+def leafCore: CombCore = match leafBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def leaf_lowers: Eq (isSomeCore leafBuilt) true = rfl
+
+def LeafContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBool2[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
+def leafSatisfies(env: CoreEnv): LeafContract leafCore env = rfl
+def leafVerified: Verified[LeafContract] = Verified.mk[LeafContract] leafCore leafSatisfies
+
+// ---- hand-built parent: y := u.y, u.a:=a, u.b:=b, u.sel:=sel ----
+
+def hierSigs: List[CoreSig] = lcons(CoreSig.mk("a", hBits 8, dIn), lcons(CoreSig.mk("b", hBits 8, dIn), lcons(CoreSig.mk("sel", hBool, dIn), lcons(CoreSig.mk("y", hBits 8, dOut), lnil))))
+
+def connA: CoreConn = CoreConn.mk("a", corePack[hBits 8] (evBits8 "a"))
+def connB: CoreConn = CoreConn.mk("b", corePack[hBits 8] (evBits8 "b"))
+def connSel: CoreConn = CoreConn.mk("sel", corePack[hBool] (evBool "sel"))
+
+def hierConns: List[CoreConn] = lcons(connA, lcons(connB, lcons(connSel, lnil)))
+def hierInsts: List[Tuple3[String, CombCore, List[CoreConn]]] = lcons(Tuple3.mk("u", leafCore, hierConns), lnil)
+def hierDefs: List[CoreDef] = lcons(CoreDef.mk("y", hBits 8, instOutBits8 "u" "y"), lnil)
+
+def hierOption: Option[CombCore] = lowerValidatedCore "hierTop" hierSigs hierDefs hierInsts
+def hier_lowers: Eq (isSomeCore hierOption) true = rfl
+def hierCore: CombCore = match hierOption {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+
+def HierContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBool2[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
+
+// Composition: apply the child contract at the parent-derived child env.
+def hierSatisfies(env: CoreEnv): HierContract hierCore env =
+    leafSatisfies (coreInstEnvByName hierCore env "u")
+
+def hierVerified: Verified[HierContract] = Verified.mk[HierContract] hierCore hierSatisfies
+
+// Also expose the direct rfl form of the composed denotation.
+def hierRfl(env: CoreEnv): HierContract hierCore env = rfl
+
+// ---- negative validations ----
+
+// 1) missing input connection (u.sel absent)
+def missingConns: List[CoreConn] = lcons(connA, lcons(connB, lnil))
+def missingInsts: List[Tuple3[String, CombCore, List[CoreConn]]] = lcons(Tuple3.mk("u", leafCore, missingConns), lnil)
+def missing_ok: Eq (isSomeCore (lowerValidatedCore "missing" hierSigs hierDefs missingInsts)) false = rfl
+
+// 2) connection type mismatch: u.a gets a Bool expression
+def badConnA: CoreConn = CoreConn.mk("a", corePack[hBool] (evBool "sel"))
+def badTypeConns: List[CoreConn] = lcons(badConnA, lcons(connB, lcons(connSel, lnil)))
+def badTypeInsts: List[Tuple3[String, CombCore, List[CoreConn]]] = lcons(Tuple3.mk("u", leafCore, badTypeConns), lnil)
+def badType_ok: Eq (isSomeCore (lowerValidatedCore "badType" hierSigs hierDefs badTypeInsts)) false = rfl
+
+// 3) eInstOut targeting a non-output child port ("a")
+def badOutDefs: List[CoreDef] = lcons(CoreDef.mk("y", hBits 8, instOutBits8 "u" "a"), lnil)
+def badOut_ok: Eq (isSomeCore (lowerValidatedCore "badOut" hierSigs badOutDefs hierInsts)) false = rfl
+
+// 4) instance dependency cycle: x := u.y with u.a driven by x, y := x
+def cycSigs: List[CoreSig] = lcons(CoreSig.mk("a", hBits 8, dIn), lcons(CoreSig.mk("b", hBits 8, dIn), lcons(CoreSig.mk("sel", hBool, dIn), lcons(CoreSig.mk("x", hBits 8, dInternal), lcons(CoreSig.mk("y", hBits 8, dOut), lnil)))))
+def cycConnA: CoreConn = CoreConn.mk("a", corePack[hBits 8] (evBits8 "x"))
+def cycConns: List[CoreConn] = lcons(cycConnA, lcons(connB, lcons(connSel, lnil)))
+def cycInsts: List[Tuple3[String, CombCore, List[CoreConn]]] = lcons(Tuple3.mk("u", leafCore, cycConns), lnil)
+def cycDefs: List[CoreDef] = lcons(CoreDef.mk("x", hBits 8, instOutBits8 "u" "y"), lcons(CoreDef.mk("y", hBits 8, evBits8 "x"), lnil))
+def cyc_ok: Eq (isSomeCore (lowerValidatedCore "cycle" cycSigs cycDefs cycInsts)) false = rfl
+
+println(leaf_lowers)
+println(hier_lowers)
+println(missing_ok)
+println(badType_ok)
+println(badOut_ok)
+println(cyc_ok)
+println("hierarchy core ok")
