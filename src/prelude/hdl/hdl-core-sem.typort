@@ -197,6 +197,12 @@ def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String
         case eUNot(a) => unotVal (coreEvalExpr core a ext)
         case eUBin(op, a, b) => ubinVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext)
         case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalExpr core a ext) (coreEvalExpr core b ext))
+        case eBitSel(a, idx) => match coreEvalExpr core a ext {
+            case vBits(_, bits) => vBool (bitsBitAt bits idx)
+        }
+        case eSlice(a, hi, lo) => match coreEvalExpr core a ext {
+            case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
+        }
         case eMux(c, a, b) => match coreEvalExpr core c ext {
             case vBool(cc) => match cc {
                 case true => coreEvalExpr core a ext
@@ -225,6 +231,14 @@ def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: Strin
         }
     }
 
+/// Generic width-w output bits helper.
+def coreOutBits[w: Nat](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match coreOut[hBits w] core env name {
+        case None => zeros[w]
+        case Some(v) => match v {
+            case vBits(_, bits) => bits
+        }
+    }
 /// Bits[8] output bits helper (for the raw-Bits mux2 proof).
 def coreOutBits8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
     match coreOut[hBits 8] core env name {

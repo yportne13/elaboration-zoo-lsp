@@ -568,24 +568,24 @@ impl[width: Nat] Cat[SInt[width], SInt[width + 1]] for Bool {
 
 impl[width: Nat] Bits[width] {
     def msb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(pred(width))))
+        Bool.mk(None, tcoreBitSel[width] this.expr (pred(width)))
     def lsb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(0)))
+        Bool.mk(None, tcoreBitSel[width] this.expr zero)
     def apply[idx: Nat]: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(idx)))
+        Bool.mk(None, tcoreBitSel[width] this.expr idx)
     def slice[hi: Nat, lo: Nat]: Bits[(hi - lo) + 1] =
-        Bits.mk(None, partsel(this.expr, literal(hi), literal(lo)))
+        Bits.mk(None, tcoreSlice[width] this.expr hi lo)
 }
 
 impl[width: Nat] UInt[width] {
     def msb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(pred(width))))
+        Bool.mk(None, tcoreBitSel[width] this.expr (pred(width)))
     def lsb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(0)))
+        Bool.mk(None, tcoreBitSel[width] this.expr zero)
     def apply[idx: Nat]: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(idx)))
+        Bool.mk(None, tcoreBitSel[width] this.expr idx)
     def slice[hi: Nat, lo: Nat]: UInt[(hi - lo) + 1] =
-        UInt.mk(None, partsel(this.expr, literal(hi), literal(lo)))
+        UInt.mk(None, tcoreSlice[width] this.expr hi lo)
 }
 
 impl[width: Nat] SInt[width] {

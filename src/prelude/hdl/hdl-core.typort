@@ -53,6 +53,8 @@ enum TExpr(t: HType) {
     eUNot[w: Nat](a: TExpr (hBits w)) -> TExpr (hBits w)
     eUBin[w: Nat](op: UBinOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
     eUCmp[w: Nat](op: UCmpOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr hBool
+    eBitSel[w: Nat](a: TExpr (hBits w), idx: Nat) -> TExpr hBool
+    eSlice[w: Nat](a: TExpr (hBits w), hi: Nat, lo: Nat) -> TExpr (hBits ((hi - lo) + 1))
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -177,6 +179,33 @@ def bitsAdd[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
 def bitsSub[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
     bitsAddWithCarry x (bitsNot y) true
 
+/// List-level bit selection/slicing (List avoids Vec index arithmetic in recursion).
+def boolListDrop(n: Nat, xs: List[Boolean]): List[Boolean] = match n {
+    case zero => xs
+    case succ(k) => match xs {
+        case lnil => lnil
+        case lcons(_, rest) => boolListDrop k rest
+    }
+}
+def boolListTake(n: Nat, xs: List[Boolean]): List[Boolean] = match n {
+    case zero => lnil
+    case succ(k) => match xs {
+        case lnil => lnil
+        case lcons(x, rest) => lcons(x, boolListTake k rest)
+    }
+}
+def boolListAt(xs: List[Boolean], idx: Nat): Boolean = match boolListDrop idx xs {
+    case lnil => false
+    case lcons(x, _) => x
+}
+
+/// Bit index / slice over LSB-first vectors. Out-of-range reads yield false
+/// (legal Verilog indices are in range; deterministic total fallback here).
+def bitsBitAt[w: Nat](x: Vec[Boolean] w, idx: Nat): Boolean =
+    boolListAt (bitsToList x) idx
+
+def bitsSlice[w: Nat](x: Vec[Boolean] w, hi: Nat, lo: Nat): Vec[Boolean] ((hi - lo) + 1) =
+    listToBits[((hi - lo) + 1)] (boolListTake ((hi - lo) + 1) (boolListDrop lo (bitsToList x)))
 /// Evaluate an unsigned bit-vector binary op (result width = w; add/sub/mul wrap).
 def ubinBits[w: Nat](op: UBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match op {
     case ubAdd => bitsAdd x y
@@ -278,6 +307,12 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eUNot(a) => unotVal (cirEval a env)
         case eUBin(op, a, b) => ubinVal op (cirEval a env) (cirEval b env)
         case eUCmp(op, a, b) => vBool (ucmpVal op (cirEval a env) (cirEval b env))
+        case eBitSel(a, idx) => match cirEval a env {
+            case vBits(_, bits) => vBool (bitsBitAt bits idx)
+        }
+        case eSlice(a, hi, lo) => match cirEval a env {
+            case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
+        }
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -317,6 +352,8 @@ def cirVL[t: HType](e: TExpr t): String =
         case eUNot(a) => "~" + (cirVL a)
         case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
         case eUCmp(op, a, b) => "(" + (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b) + ")"
+        case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
+        case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -353,6 +390,8 @@ def cirKey[t: HType](e: TExpr t): String =
         case eUNot(a) => "Un(" + (cirKey a) + ")"
         case eUBin(op, a, b) => "UB(" + (cirKey a) + "," + (cirKey b) + ")"
         case eUCmp(op, a, b) => "UC(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eBitSel(a, idx) => "B(" + (cirKey a) + "," + (nat_to_dec idx) + ")"
+        case eSlice(a, hi, lo) => "S(" + (cirKey a) + "," + (nat_to_dec hi) + "," + (nat_to_dec lo) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -373,6 +412,8 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eUNot(a) => cirReads a acc
         case eUBin(_, a, b) => cirReads b (cirReads a acc)
         case eUCmp(_, a, b) => cirReads b (cirReads a acc)
+        case eBitSel(a, _) => cirReads a acc
+        case eSlice(a, _, _) => cirReads a acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -1158,6 +1199,17 @@ def tcoreUCmp[w: Nat](a: Expr, b: Expr, op: UCmpOp, legacyOp: String): Expr =
             case None => binary(a, legacyOp, b)
         }
         case None => binary(a, legacyOp, b)
+    }
+def tcoreBitSel[w: Nat](e: Expr, idx: Nat): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBool] (eBitSel(x, idx)))
+        case None => bitsel(e, literal(idx))
+    }
+
+def tcoreSlice[w: Nat](e: Expr, hi: Nat, lo: Nat): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBits ((hi - lo) + 1)] (eSlice(x, hi, lo)))
+        case None => partsel(e, literal(hi), literal(lo))
     }
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
 /// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on

@@ -297,7 +297,60 @@ def arith8_sum_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBits8 arith
 def arith8_and_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBits8 arith8Built (envArith a b) "an") (ubinBits[8] ubAnd a b) = rfl
 
 def arith8_lt_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Eq (builtOutBool arith8Built (envArith a b) "lt") (ucmpBits[8] ucLt a b) = rfl
+// ============================================================
+// S3c: typed bit selection / slicing (apply, msb, lsb, slice).
+// ============================================================
+
+module slice8 {
+    input a = UInt[8]
+    output lo = UInt[4]
+    output hi = UInt[4]
+    output b0 = Bool
+    output b3 = Bool
+    output m = Bool
+    output l = Bool
+    lo := a.slice[3, 0]
+    hi := a.slice[7, 4]
+    b0 := a.apply[0]
+    b3 := a.apply[3]
+    m := a.msb
+    l := a.lsb
+}
+
+def slice8Built: Option[CombCore] = lowerTopTree(slice8.create.tree)
+def slice8_lowers: Eq (builtIsSome slice8Built) true = rfl
+
+def builtOutBitsN[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutBits[w] c env name
+        case None => zeros[w]
+    }
+
+def envSlice8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def slice8_lo_ok(a: Vec[Boolean] 8): Eq (builtOutBitsN[4] slice8Built (envSlice8 a) "lo") (bitsSlice a 3 0) = rfl
+def slice8_hi_ok(a: Vec[Boolean] 8): Eq (builtOutBitsN[4] slice8Built (envSlice8 a) "hi") (bitsSlice a 7 4) = rfl
+def slice8_b0_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "b0") (bitsBitAt a 0) = rfl
+def slice8_b3_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "b3") (bitsBitAt a 3) = rfl
+def slice8_msb_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "m") (bitsBitAt a 7) = rfl
+def slice8_lsb_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "l") (bitsBitAt a 0) = rfl
 println(fullAdder1_lowers)
+println(slice8_lowers)
+println(slice8_lo_ok(vec_replicate 8 true))
+println(slice8_hi_ok(vec_replicate 8 true))
+println(slice8_b3_ok(vec_replicate 8 true))
 println(arith8_lowers)
 println(arith8_sum_ok(vec_replicate 8 true, vec_replicate 8 false))
 println(arith8_and_ok(vec_replicate 8 true, vec_replicate 8 true))
