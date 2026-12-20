@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -897,3 +897,72 @@ def resize8_trunc_ok(a) : Eq (bits t) (resizeUBits a 4) = rfl
 1. UInt 剩余算子：`/ %`（含 Nat 常除）、常量/变量移位族、算术右移、`+^ -^`、跨宽乘；
 2. SInt 有符号算术/比较/位运算与 `resize` 符号扩展；Bits/UInt/SInt 的 kind cast（`asBits/asSInt/asUInt`）；
 3. 参数化生成子/for、层次实例与 `Satisfies`/`Verified` 契约；时序核心（reg/时钟/次态）。
+
+---
+
+## 20. S3e 结果（2026-12-20）：typed 移位算子（常量 / 变量 / 算术右移）
+
+> 本切片由子 agent `shift-impl` 在限定文件内完成，负责人审阅、复跑测试与统一门禁。
+
+### 20.1 核心节点与语义（全结构递归，不依赖 Nat 原语归一化）
+
+- raw-bit（`hBits`，UInt/Bits 共用）：
+  - `eShl[w](a, n: Nat) -> TExpr (hBits w)`、`eShr[w](a, n: Nat) -> TExpr (hBits w)`；
+  - `eShlVar[w, s](a: TExpr (hBits w), amount: TExpr (hBits s)) -> TExpr (hBits w)`、
+    `eShrVar[w, s](...)`。
+- SInt（`hSInt`）：`eSIntShl/eSIntShr`（常量）、`eSIntShlVar/eSIntShrVar`（变量）；右移均为**算术右移**（符号扩展）。
+- 语义函数（`hdl-core.typort`）：
+  - `boolListReplicate(n,b)`；`shiftLeftBits[w](x,n) = listToBits[w] (boolListAppend (replicate n false) (bitsToList x))`（低位补 n 个 0，溢出丢弃）；
+  - `shiftRightBits[w](x,n) = listToBits[w] (boolListDrop n (bitsToList x))`（丢弃低 n 位，高位由 listToBits 补 0；n≥w 为全 0）；
+  - `shiftLeftBitsVar` / `shiftRightBitsVar`（Go 辅助）：按 amount 的 LSB-first 位逐位折叠，第 i 位为真则串接一次 `2^i` 位移（step 从 1 起、每步 `step + step`）。
+    合法逻辑移位可复合，所以该折叠等于按移位量数值移位；未做 bitsToNat/natDecEq；
+  - `shiftRightArithBits[w](x,n) = listToBits[w] (boolListAppend (boolListDrop n x) (replicate n (sign x)))`，
+    `bitsSignBit = bitsBitAt x (pred w)`；n≥w 时全为符号位；变量版 `shiftRightArithBitsVar` 同 fold。
+- `cirEval`、通用 `coreEvalExpr`、`cirVL`、`cirKey`、`cirReads` 对 8 个新 arm 全部同步：
+  - 打印保持旧形状：`(a << 2)`、`(a >> 2)`、`(a << sh)`、`(a >> sh)`；SInt 右移 `($signed(sa) >>> 2)` / `($signed(sa) >>> sh)`；
+  - key：`SHL/SHR/SHLV/SHRV` 与 `SSHL/SSHR/SSHLV/SSHRV`；变量移位 `cirReads` 同时读操作数与移位量。
+- `hdl-core` 发射 helper（全部使用 `toCoreBitsOp` / `toCoreSIntOp` + 移位量 `toCoreBitsOp[s]`，不调用宽度 `natDecEq`）：
+  `tcoreShiftLeft/Right/LeftVar/RightVar`、`tcoreSIntShiftLeft/Right/LeftVar/RightVar`；转换失败保留原 legacy binary（`literal(n)` 或 amount.expr）。
+
+### 20.2 `hdl-ops` 迁移
+
+- 12 个方法迁移：UInt/Bits/SInt 的 `<<`、`>>`（常量）以及 UInt/Bits/SInt 的 `|<<`、`|>>`（变量，移位量 `UInt[s]`）。
+  SInt 的 `>>` / `|>>` 原 legacy 打印就是 `>>>`，现绑定到算术右移语义（符号扩展）；UInt/Bits 为逻辑右移。
+- 未迁移：`rotateLeft` / `rotateRight`（内部仍 legacy `<<`/`>>` 组合，保持旧代码生成）。
+- 发射失败路径：如 `sa.asUInt << 1`（`asUInt` 仍 legacy，操作数不可转换）保持旧二进制节点，模块不进入 typed core（有显式 non-lowering 证明样例）。
+
+### 20.3 证明与测试
+
+新文件 `examples/hdl_shift_proof.typort`（5 个真实 module）：
+
+- `shift8`：UInt[8] `a<<2`、`a>>2`、`a|<<sh`、`a|>>sh`（`sh: UInt[3]`）→ `shift8_lowers` + 4 条 `rfl` 对 `shiftLeftBits`/`shiftRightBits`/`shiftLeftBitsVar`/`shiftRightBitsVar`；
+- `shiftEdge8`：移位量 8/12 边缘（全 0 逻辑移位）→ lowering + 4 条 rfl；
+- `bitsShift8`：Bits[8] 四移位 → lowering + 4 条 rfl；
+- `sintShift8`：SInt[8] 四移位 + `>> 8`/`>> 12` 算术右移 → lowering + 6 条 rfl（含符号扩展）；
+- `shiftLegacy8`：`sa.asUInt << 1`，断言 `shiftLegacy8` 不入 typed core（`builtIsSome = false`）并保留旧 Verilog `(sa << 1)`。
+
+共 4 个 true lowering + 1 个 false 的 legacy 证明 + 18 条 `Eq[Vec[Boolean]]` rfl。env 只按 raw hBits/hSInt/hBool 注入。
+
+独立测试（均为双引擎）：
+
+- `tests/hdl_shift_proof_tests.rs`（3 测）：L13a 全 prelude 输出证明与 Verilog 形状断言；L13a+Reference 零 ERROR；参数化宽度 `paramShift[w]` 无 dangling（`assign yl = (a << 2);` 等）；
+- `tests/hdl_typed_core_edge_tests.rs`（`edge-tests` 子 agent，2 测）：参数化宽度 `+ < == apply msb slice resize[w+4]` 形状与零 error；15 条具体位向量结构语义 rfl（`bitsAdd/bitsSub/bitsBitAt/bitsSlice/concatBits/resizeUBits`）；
+- **健全性修复（问题 C，见 issues 文档）**：`cirKey` 补上字面量位串与 `eUBin/eUCmp` operator tag，修复
+  `coreMuxBind` 把 `y:=0`/`y:=1` 或 `a+b`/`a&b` 错误去重成同一分支的漏洞；新增 `tests/hdl_typed_core_cirkey_tests.rs`
+  （litMux 真假两分支 + opMux 两分支双引擎 proof/无 error）。所有新增节点（含 8 个 shift 节点）已逐一复核 key。
+- 负责人复跑：`cargo test --test hdl_typed_core_tests --test hdl_shift_proof_tests --test hdl_typed_core_edge_tests` → 5 + 3 + 2 全部通过（2026-12-20）；`l13_twin_examples_gate` 2 测全过。
+
+### 20.4 残余限制（诚实清单）
+
+- `rotateLeft/rotateRight` 仍 legacy；`asBits/asSInt/asUInt` 等 kind casts 未迁移，所以用这些 cast 后的移位会 fallback 不进入 typed core。
+- 常量移位 `n` 与 `eSlice/eResize` 的宽度值一样嵌入节点字段；若移位量是从参数化 module 的中性宽度计算出的 Nat（如 `a << (w - 1)`），会把该 Nat 表达式嵌入数据，属 `hdl-typed-core-engine-issues.md` 问题 B/§18.2 的残余风险。
+  本轮验证的是**具体字面量移位量** + 参数化宽度 module（宽度中性但移位量具体）；相对宽度移位量未纳入已证范围。
+- 变量移位 fold 的 `step` 是具体 Nat 的倍增（1,2,4,…），依赖两引擎对具体 numeral 的 `+` 归约一致（已验证通过）；没有使用 bitsToNat/Nat prim 对符号移位量做归约。
+- `shiftRightArithBits` 的 `bitsSignBit` 依赖 `pred w`（w=0 的 total fallback 为 false）；0 宽 SInt 非法/退化情形不在证明范围。
+- 相对宽度切片在 Reference 下的限制（edge-tests 实测，见 issues 文档问题 B）仍存在：`a.slice[w-1,0]` L13a 过、Reference 报 `Into[UInt[(w-1)+1], UInt[w]]`。
+
+### 20.5 下一步
+
+1. UInt 剩余算术：`/ %`、`+^ -^`、跨宽乘/加宽规则；
+2. SInt 完整有符号算术/比较/位运算/符号扩展（设计文档由 `sint-design` 子 agent 并行准备）；
+3. 契约层 `Satisfies`/`Verified` 与层次实例复合（`contract-design` 子 agent 并行准备）；参数化生成子/for 与时序核心。

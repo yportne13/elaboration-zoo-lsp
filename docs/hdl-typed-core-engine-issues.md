@@ -138,6 +138,17 @@ println(moduleTreeVL(p1.create[8].tree))
 - `examples/hdl/01-basics.typort`（参数化 `basicDecls[w]`）恢复正常；
 - `cargo test --test hdl_typed_core_tests`：4 测全过；
 - `cargo test --test l13_twin_examples_gate`：2 测全过（318s，Reference 与 Twin 对 24 个 HDL examples 判定一致）；
+- 独立回归文件 `tests/hdl_typed_core_edge_tests.rs`（`edge-tests` 子 agent）：每个测试用 `current_exe()` 重新拉起自身到子进程隔离 module 宏/全局状态；
+  - `parameterized_width_operators_keep_verilog_shape_on_both_engines` 覆盖 `+`、`<`、`==`、`apply`、`msb`、`slice`、
+    `resize[12]`/`resize[4]`、相对目标宽度 `resize[w+4]`，两引擎无 ERROR 且 9 条 assign 旧形状保持；
+  - `concrete_bit_vector_proofs_hold_on_both_engines` 用结构 `cons` 构造具体位向量，验证 `bitsAdd`（200+100=44、255+1=0）、
+    `bitsSub`（借位 100-200=156、0-1=255）、`bitsBitAt`（含越界 8 返回 false）、`bitsSlice`、`concatBits`、`resizeUBits`
+    在 L13a 与 Reference 两边共 15 条 `rfl` 全过。
+- **相对宽度坐标残余（实测，未纳入成功断言）**：`module relSlice[w: Nat] { input a=UInt[w]; output b=Bool; output s=UInt[w];
+  b := a.apply[w - 1]; s := a.slice[w - 1, 0] }` 在 `create[8]`：L13a 接受并生成 `assign b = a[7]; assign s = a[7:0];`；
+  Reference 拒绝：`solve trait failed: Into[UInt[(w-1)-0+1], UInt[w]]`（无法把 `(w-1)+1` 与冻结/中性 `w` 归一化同一）。
+  这是 B 根因（冻结宽度上的 Nat 计算不在两引擎/与类型等式间对齐）的直接延续，与设计文档 §18.2 的残余风险同族；
+  不能把相对坐标切片标为已验证。
 - `tests/hdl_typed_core_tests.rs` 增加 `parameterized_width_uint_ops_do_not_dangle`：构造参数化宽度 module
   （`a + x`、`a < x`，后续扩展到 `a.apply[0]`、`a.msb`、`a.slice[3,0]`），两引擎处理均无 error，并检查生成的 Verilog
   保留 `assign y = (a + x)`、`assign lt = (a < x)` 及切片/位选形状（8 位实例）。
@@ -148,3 +159,47 @@ println(moduleTreeVL(p1.create[8].tree))
   那之后才可能安全地在算子体里用 `width` 做更多编译期计算（如 slices/concat 宽度归一化）。
 - 新 typed 节点若把宽度值嵌入数据（如 `eSlice`、`eUBin`），必须避免对参数化宽度做模式匹配/可判定计算；
   具体应在实现 slice/concat 等下一个切片时逐个核查并加 gate。
+
+## 问题 C（通过 `sint-design` 子 agent 探针发现）：`cirKey` 截断信息导致 `coreMuxBind` 错误跳过 `eMux`
+
+### C.1 现象
+
+`coreMuxBind`（`hdl-core.typort`）为了减少冗余 mux，会在两个分支值 `cirKey` 相等时**直接复用 then 分支**、
+不再构造 `eMux(cond, then, else)`。但 S3a–S3d 的 `cirKey` 有两类不单射：
+
+1. `eBitsLit(w, _)` / `eUIntLit(w, _)` / `eSIntLit(w, _)` 只编码宽度，**不编码位值**；
+2. `eUBin(op, a, b)` / `eUCmp(op, a, b)` 只编码操作数，**不编码 operator tag**。
+
+实测反例（存在 `target/agent-sint-litkey-probe.typort`，修前 41 行证明失败）：
+
+```typort
+module litMux {
+    input sel = Bool
+    output y = UInt[8]
+    when sel { y := 0 } otherwise { y := 1 }
+}
+```
+
+lowering 是 `Some`，但两个分支都是 `eUIntLit(8, ...)`，`cirKey` 都是 `UL:8` → `coreMuxBind` 省略 mux，
+`y` 永远等于 then 分支 0；当 `sel=false` 时 denotation 得 0 而不是应得的 1。类似地
+`when sel { y := a + b } otherwise { y := a & b }` 会把 `eUBin ubAdd` 与 `eUBin ubAnd` 视为相同 key，
+错误折叠成 `a + b`。这不是证明表达力不足，而是**语义健全性漏洞**：错误 lowering 可被 `rfl` 接受。
+
+### C.2 修复
+
+- `cirKey` 新增 `bitToKeyChar` / `bitsKeyStr`（Bool/List 递归，把字面量每一位编码为 '0'/'1'）；
+  `eBitsLit/eUIntLit/eSIntLit` 的 key 改为 `类型前缀:宽度:位串`，例如 `UL:8:01000000`。
+- `eUBin` key 带 `ubinOpStr op`（`UB[+]` / `UB[&]` 等）；`eUCmp` key 带 `ucmpOpStr op`。
+- 复核其余构造：`eBool` 已带值、`eVar` 带名、`eNot/eAnd/eOr/eXor/eEq/eNeq/eUNot/eMux` 结构完整、
+  `eBitSel/eSlice` 带坐标、`eConcat` 递归、`eResize` 带目标宽度、8 个 shift 节点各自独立标签并带常量移位量或 amount key。
+- 新增回归 `tests/hdl_typed_core_cirkey_tests.rs`（单测试，双引擎）：
+  `litMux` 真/假两分支分别 `rfl` 证明输出为 `00000000` / `00000001`；`opMux_ok(sel,a,b)` 断言
+  `if_then_else sel (bitsAdd a b) (bitsAnd a b)` 并按 `sel` 两分支 `rfl`；L13a full-prelude 与 L13a/Reference Backend 均无 error。
+
+### C.3 规则化（今后新增 `TExpr` 构造子的必做项）
+
+1. 任何新构造子都必须同步 `cirEval`、`coreEvalExpr`、`cirVL`、`cirCondVL`（若可能为 Bool）、`cirKey`、`cirReads`；
+2. **`cirKey` 必须对构造子的所有语义相关字段单射**：包括字面量位值/宽度、op tag、常量索引/移位量、目标宽度、
+   操作数与子表达式；类型索引若会区分语义（如宽度）也纳入 key；
+3. 新增 mux/分支合并相关节点时加一条回归：两个只在 op 或字面量位值上不同的分支必须保留为 `eMux` 且两端分别 `rfl`；
+4. 不能只依赖 y 类型检查保证去重安全——`cirKey` 相等是 lowering 去重的唯一依据。
