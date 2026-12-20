@@ -32,6 +32,8 @@ enum TExpr(t: HType) {
     eAnd(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
     eOr(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
     eXor(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eEq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
+    eNeq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -54,6 +56,44 @@ def zeroVal(t: HType): HVal t =
         case hSInt(w) => vSInt(w, zeros[w])
     }
 
+/// Boolean bit-vector equality (structural; same length by type).
+def bitsEq[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean = match x {
+    case nil => match y {
+        case nil => true
+    }
+    case cons(a, xs) => match y {
+        case cons(b, ys) => (a === b) && (bitsEq xs ys)
+    }
+}
+
+/// LSB-first bit vector -> Nat value (print helper).
+def bitsToNat[w: Nat](bits: Vec[Boolean] w): Nat = match bits {
+    case nil => zero
+    case cons(b, rest) => (double (bitsToNat rest)) + (bool_to_nat b)
+}
+/// Semantic equality on values of the same HType.
+def hvalEq[t: HType](x: HVal t, y: HVal t): Boolean = match t {
+    case hBool => match x {
+        case vBool(a) => match y {
+            case vBool(b) => a === b
+        }
+    }
+    case hBits(w) => match x {
+        case vBits(_, xs) => match y {
+            case vBits(_, ys) => bitsEq xs ys
+        }
+    }
+    case hUInt(w) => match x {
+        case vUInt(_, xs) => match y {
+            case vUInt(_, ys) => bitsEq xs ys
+        }
+    }
+    case hSInt(w) => match x {
+        case vSInt(_, xs) => match y {
+            case vSInt(_, ys) => bitsEq xs ys
+        }
+    }
+}
 /// Expression denotation. `env` is a type-indexed lookup (see S1 findings:
 /// generic construction of env from input lists needs HType decidable
 /// equality/transport; Bool examples use the Bool entry + zeroVal elsewhere).
@@ -82,6 +122,8 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
                 case vBool(y) => vBool(x ^ y)
             }
         }
+        case eEq(a, b) => vBool (hvalEq (cirEval a env) (cirEval b env))
+        case eNeq(a, b) => vBool ((hvalEq (cirEval a env) (cirEval b env)).not)
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -108,14 +150,16 @@ def cirVL[t: HType](e: TExpr t): String =
             case true => "1"
             case false => "0"
         }
-        case eBitsLit(_, _) => "/*core-bits-lit*/"
-        case eUIntLit(_, _) => "/*core-uint-lit*/"
-        case eSIntLit(_, _) => "/*core-sint-lit*/"
+        case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eSIntLit(_, bits) => nat_to_dec (bitsToNat bits)
         case eVar(name) => name
         case eNot(a) => "!" + (cirVL a)
         case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
         case eOr(a, b) => "(" + (cirVL a) + " || " + (cirVL b) + ")"
         case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
+        case eEq(a, b) => "(" + (cirVL a) + " == " + (cirVL b) + ")"
+        case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -126,6 +170,8 @@ def cirCondVL[t: HType](e: TExpr t): String =
         case eAnd(a, b) => (cirVL a) + " && " + (cirVL b)
         case eOr(a, b) => (cirVL a) + " || " + (cirVL b)
         case eXor(a, b) => (cirVL a) + " ^ " + (cirVL b)
+        case eEq(a, b) => (cirVL a) + " == " + (cirVL b)
+        case eNeq(a, b) => (cirVL a) + " != " + (cirVL b)
         case _ => cirVL e
     }
 
@@ -144,6 +190,8 @@ def cirKey[t: HType](e: TExpr t): String =
         case eAnd(a, b) => "A(" + (cirKey a) + "," + (cirKey b) + ")"
         case eOr(a, b) => "O(" + (cirKey a) + "," + (cirKey b) + ")"
         case eXor(a, b) => "X(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eEq(a, b) => "E(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eNeq(a, b) => "D(" + (cirKey a) + "," + (cirKey b) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -159,6 +207,8 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eAnd(a, b) => cirReads b (cirReads a acc)
         case eOr(a, b) => cirReads b (cirReads a acc)
         case eXor(a, b) => cirReads b (cirReads a acc)
+        case eEq(a, b) => cirReads b (cirReads a acc)
+        case eNeq(a, b) => cirReads b (cirReads a acc)
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -761,6 +811,12 @@ def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
 def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
     subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
 
+/// Nat literal -> width-lsb bits (truncates modulo 2^w).
+def natToBits[w: Nat](v: Nat): Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => cons (nat_eq (nat_rem v (succ (succ zero))) (succ zero)) (natToBits[k] (nat_div v (succ (succ zero))))
+}
+
 def toCoreBool(e: Expr): Option[TExpr hBool] =
     match e {
         case tcore(box) => coreBoxAt[hBool] box
@@ -777,6 +833,7 @@ def toCoreBool(e: Expr): Option[TExpr hBool] =
 def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
     match e {
         case tcore(box) => coreBoxAt[hBits w] box
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarBits[w, w2] n h)
             case no(_) => None
@@ -799,6 +856,7 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
 def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
     match e {
         case tcore(box) => coreBoxAt[hUInt w] box
+        case literal(v) => Some (eUIntLit w (natToBits[w] v))
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarUInt[w, w2] n h)
             case no(_) => None
@@ -821,6 +879,7 @@ def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
 def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
     match e {
         case tcore(box) => coreBoxAt[hSInt w] box
+        case literal(v) => Some (eSIntLit w (natToBits[w] v))
         case createSIntWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarSInt[w, w2] n h)
             case no(_) => None
@@ -867,6 +926,22 @@ def tboolUn(a: Expr, op: String, f: TExpr hBool -> TExpr hBool): Expr =
     match tboolOf a {
         case Some(x) => tcore(corePack[hBool] (f x))
         case None => unary(op, a)
+    }
+/// Typed equality helper: convert both operands at the expected HType; emit
+/// eEq/eNeq on success, otherwise keep the legacy binary node.
+def coreCmpExpr[t: HType](x: TExpr t, y: TExpr t, isNeq: Boolean): TExpr hBool =
+    match isNeq {
+        case true => eNeq x y
+        case false => eEq x y
+    }
+
+def tcoreCmp[t: HType](a: Expr, b: Expr, isNeq: Boolean, legacyOp: String): Expr =
+    match toCore[t] a {
+        case Some(x) => match toCore[t] b {
+            case Some(y) => tcore(corePack[hBool] (coreCmpExpr x y isNeq))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
     }
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
 /// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on

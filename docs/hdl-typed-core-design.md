@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -626,3 +626,51 @@ module fullAdder1 {
 2. typed `===`/`=/=`/`literal` 泛化，`switch`/enum 条件进入结构化 when；
 3. 层次实例 + `Satisfies`/`Verified` 契约复合（S3），参数化纯构造子与 ripple 加法器；
 4. 时序核心（reg/时钟/when→enable/次态），然后才是形式化 Verilog 子集与 printer 保持性。
+
+---
+
+## 16. S3a 结果（2026-12-20）：typed equality、字面量转位向量、`switch` 真实模块
+
+### 16.1 内容
+
+- `TExpr` 新增 `eEq[t](a,b) : TExpr hBool` 与 `eNeq[t](a,b)`；语义 `bitsEq`/`hvalEq`（Bool 比较值；Bits/UInt/SInt 比较 LSB 位向量，
+  SInt 的补码表示下按位相等即值相等）；`cirEval`、通用 `coreEvalExpr` 都加了对应 arm。
+- `cirVL` 打印为旧版相同形状 `(<lhs> == <rhs>)` / `!=`；`cirCondVL` 顶层去冗余括号；`cirKey`/`cirReads` 同步。
+- **字面量到位向量**：`natToBits[w](v)`（按位取模 2，递归于 w，用 `nat_rem`/`nat_div`）；`toCoreBits/toCoreUInt/toCoreSInt`
+  的 `literal(v)` 分支现在产生 `eBitsLit/eUIntLit/eSIntLit w (natToBits w v)`。反向 `bitsToNat` 用于 `cirVL` 打印
+  `nat_to_dec`，使比较中的字面量仍打印为旧版的十进制（例如 `sel == 0`，不是 sized/占位符）。
+- **`hdl-ops` 的 `===`/`=/=` 迁移**（Bool、UInt/UInt、UInt/Nat、SInt/SInt、SInt/Nat）：经 `tcoreCmp[ty]` 在操作数可转换时
+  发 `tcore(eEq/eNeq)`，否则保留 legacy binary。
+  - Bool 用 `hBool`；SInt 用 `hSInt width`。
+  - **UInt 用 `hBits width` 而不是 hUInt**：S2c 的 UInt 声明在 CoreSig 里是 raw hBits（legacy Expr 不区分 UInt/Bits），
+    无符号按位相等与 kind 无关；用 hBits 让 typed 操作数与声明 sig 类型一致，规范 env（仅按 sig 类型供给）就能求值。
+    若用 hUInt，会出现在 hBits sig 之外还需要 hUInt 外部值的“双表示 env”，已弃用。
+- `switch` 宏不需要改：其条件本来就是 `($sel === $val).expr`；typed `===` 之后条件成为 tBool，
+  现有 when 链/结构化 CoreCtl 自动得到 `eMux(eEq(...), then, eMux(eEq(...), else, default))`。
+- 仍存在的 kind 缺口不变：UInt 算术结果会是 `hUInt width`，赋给 raw-hBits 的 UInt 输出会被 `coreDefsTyped` 拒绝；
+  等迁移数值算子时引入 kind 通道（预期把 UInt 声明统一 hUInt、typed 操作数/字面量用 hUInt，并去掉 raw hBits 兜底）。
+
+### 16.2 真实 `switchMux` 证明
+
+```typort
+module switchMux {
+    input a = UInt[8]; input b = UInt[8]; input sel = UInt[2]; output y = UInt[8]
+    switch sel { is 0 { y := a } is 1 { y := b } default { y := a } }
+}
+```
+
+- lowering：`y ↦ eMux(eEq(hBits 2, eVar sel, eUIntLit…0), eVar a, eMux(eEq(…1), eVar b, eVar a))`；
+  旧 Verilog 打印仍是 `if (sel == 0)` / `if ((sel == 1) && !(sel == 0))` / default（十进制字面量逐字节同旧形状）。
+- `examples/hdl_module_proof.typort` 新增 `switchMux_lowers` 与
+  `switchMux_ok(a,b : Vec[Boolean] 8, sel : Vec[Boolean] 2)`:
+  `Eq (bits(y)) (if_then_else (bitsEq sel 0) a (if_then_else (bitsEq sel 1) b a))`；
+  按 `sel` 的 2-bit 位模式四路（`cons(s0, cons(s1, nil))` 嵌套 Boolean 分支）`rfl`。
+  env 只按 sig 类型（hBits 8 的 a/b、hBits 2 的 sel、hBool）注入；无 hUInt 重复表示。
+- 验证：`tests/hdl_typed_core_tests.rs` 4 测全过；输出新增 `switchMux_lowers` 的 true refl 与第二个
+  `Eq[Vec[Boolean](8)]::refl`；既有 HDL examples gate 复跑。
+
+### 16.3 下一步
+
+1. UInt 算术/比较（`+ - *`、`< <= > >=`、位选/切片/拼接/扩展）与 kind 通道（UInt 声明统一 hUInt）；
+2. `switch`/enum 穷尽性、条件完备性（目前无 default 的 switch 按 when 语义保持旧值 → 若目标未定义则 lowering 拒绝）；
+3. 层次实例 + `Satisfies`/`Verified` 契约复合（原 S3 主体）；参数化 ripple；时序（S5）。

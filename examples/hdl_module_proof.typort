@@ -177,7 +177,83 @@ def mux2_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Boolean):
         case true => rfl
         case false => rfl
     }
+// ============================================================
+// S3a: typed equality + switch -> structured when/eMux.
+// `sel === 0` now emits TExpr eEq(eVar sel, eUIntLit 2 0) (literal -> bits),
+// so the switch macro's when-chain lowers with raw branch conditions.
+// ============================================================
+
+module switchMux {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = UInt[2]
+    output y = UInt[8]
+    switch sel {
+        is 0 { y := a }
+        is 1 { y := b }
+        default { y := a }
+    }
+}
+
+def switchMuxBuilt: Option[CombCore] = lowerTopTree(switchMux.create.tree)
+def switchMux_lowers: Eq (builtIsSome switchMuxBuilt) true = rfl
+
+def coreBits2Val[w: Nat](bits: Vec[Boolean] 2): Option[HVal (hBits w)] =
+    match natDecEq w 2 {
+        case yes(h) => Some (castHVal[hBits 2, hBits w] (cong (x => hBits x) (symm h)) (vBits(2, bits)))
+        case no(_) => None
+    }
+
+def coreUInt2Val[w: Nat](bits: Vec[Boolean] 2): Option[HVal (hUInt w)] =
+    match natDecEq w 2 {
+        case yes(h) => Some (castHVal[hUInt 2, hUInt w] (cong (x => hUInt x) (symm h)) (vUInt(2, bits)))
+        case no(_) => None
+    }
+
+def envSwitchMux(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Vec[Boolean] 2): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreBits8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => match str_eq(name, "sel") {
+                    case true => match coreBits2Val[w] sel {
+                        case Some(v) => v
+                        case None => zeroVal (hBits w)
+                    }
+                    case false => zeroVal (hBits w)
+                }
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def SwitchMuxSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Vec[Boolean] 2): Type 0 = Eq (builtOutBits8 switchMuxBuilt (envSwitchMux a b sel) "y") (if_then_else (bitsEq sel (natToBits[2] 0)) a (if_then_else (bitsEq sel (natToBits[2] 1)) b a))
+
+def switchMux_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, sel: Vec[Boolean] 2): SwitchMuxSpec a b sel =
+    match sel {
+        case cons(s0, cons(s1, nil)) => match s0 {
+            case false => match s1 {
+                case false => rfl
+                case true => rfl
+            }
+            case true => match s1 {
+                case false => rfl
+                case true => rfl
+            }
+        }
+    }
 println(fullAdder1_lowers)
+println(switchMux_lowers)
+println(switchMux_ok(vec_replicate 8 true, vec_replicate 8 false, cons(false, cons(false, nil))))
 println(mux2_lowers)
 println(mux2_ok(vec_replicate 8 true, vec_replicate 8 false, true))
 println(boolMux_lowers)

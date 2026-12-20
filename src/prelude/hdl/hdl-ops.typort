@@ -277,18 +277,23 @@ impl[width: Nat] Compare[Nat, Bool] for UInt[width] {
         Bool.mk(None, binary(this.expr, ">=", literal(that)))
 }
 
+// UInt equality emits typed eEq/eNeq when both operands convert at hUInt width.
+// UInt equality emits typed eEq/eNeq at raw hBits width: legacy Expr cannot
+// distinguish UInt from Bits declarations (see S2c raw-Bits note), and unsigned
+// bit equality is kind-transparent. This keeps operands aligned with the
+// declared sig type used by the canonical env.
 impl[width: Nat] Equal[UInt[width], Bool] for UInt[width] {
     def ===(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "==", that.expr))
+        Bool.mk(None, tcoreCmp[hBits width] this.expr that.expr false "==")
     def =/=(that: UInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "!=", that.expr))
+        Bool.mk(None, tcoreCmp[hBits width] this.expr that.expr true "!=")
 }
 
 impl[width: Nat] Equal[Nat, Bool] for UInt[width] {
     def ===(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "==", literal(that)))
+        Bool.mk(None, tcoreCmp[hBits width] this.expr (literal(that)) false "==")
     def =/=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "!=", literal(that)))
+        Bool.mk(None, tcoreCmp[hBits width] this.expr (literal(that)) true "!=")
 }
 
 impl[width: Nat] UInt[width] {
@@ -323,16 +328,16 @@ impl[width: Nat] Compare[Nat, Bool] for SInt[width] {
 
 impl[width: Nat] Equal[SInt[width], Bool] for SInt[width] {
     def ===(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "==", that.expr))
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr that.expr false "==")
     def =/=(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "!=", that.expr))
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr that.expr true "!=")
 }
 
 impl[width: Nat] Equal[Nat, Bool] for SInt[width] {
     def ===(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "==", literal(that)))
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr (literal(that)) false "==")
     def =/=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "!=", literal(that)))
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr (literal(that)) true "!=")
 }
 
 impl[width: Nat] SInt[width] {
@@ -345,9 +350,9 @@ impl[width: Nat] SInt[width] {
 // --- Bool comparisons ---
 impl Equal[Bool, Bool] for Bool {
     def ===(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "==", that.expr))
+        Bool.mk(None, tcoreCmp[hBool] this.expr that.expr false "==")
     def =/=(that: Bool): Bool =
-        Bool.mk(None, binary(this.expr, "!=", that.expr))
+        Bool.mk(None, tcoreCmp[hBool] this.expr that.expr true "!=")
 }
 
 // ============================================================
