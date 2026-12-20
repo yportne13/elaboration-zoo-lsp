@@ -1,0 +1,43 @@
+// Regression: inline-style modules (ports inside braces) must still expose
+// proper instance port handles after the module macro's inline arm normalizes
+// leading typed/Bool port runs (actual declarations + post-restore subSignal aliases).
+module inlineChild {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+module inlineTop {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = inlineChild.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    y := u.y
+}
+def inlineTree: ModuleTree = inlineTop.create.tree
+println(moduleTreeVL inlineTree)
+
+// output-reg inline port also needs a subSignal handle alias (and init wrapper).
+module inlineRegChild {
+    input a = UInt[8]
+    output reg r = UInt[8] init 3
+    r := a
+}
+module inlineRegTop {
+    input a = UInt[8]
+    output r = UInt[8]
+    let u = inlineRegChild.create
+    u.a := a
+    r := u.r
+}
+def inlineRegTree: ModuleTree = inlineRegTop.create.tree
+println(moduleTreeVL inlineRegTree)
