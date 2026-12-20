@@ -41,3 +41,23 @@ module inlineRegTop {
 }
 def inlineRegTree: ModuleTree = inlineRegTop.create.tree
 println(moduleTreeVL inlineRegTree)
+
+// Ports interleaved after non-port statements must also receive subSignal handles:
+// the recursive scanner walks the whole expanded body (no leading-port-only limit).
+module inlineLatePortChild {
+    let localZero = 0
+    input a = UInt[8]
+    let between = 1
+    output y = UInt[8]
+    let tail = 2
+    y := a
+}
+module inlineLatePortTop {
+    input a = UInt[8]
+    output y = UInt[8]
+    let u = inlineLatePortChild.create
+    u.a := a
+    y := u.y
+}
+def inlineLateTree: ModuleTree = inlineLatePortTop.create.tree
+println(moduleTreeVL inlineLateTree)

@@ -1838,6 +1838,8 @@ fn parse_fragment_kind<'a: 'b, 'b>(
             "ident" => MacroFragment::Ident,
             "raw" => MacroFragment::Raw,
             "params" => MacroFragment::Param,
+            "stmt" => MacroFragment::Stmt,
+            "tt" => MacroFragment::Tt,
             _ => {
                 MacroFragment::Name(span)
             }

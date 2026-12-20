@@ -23,6 +23,7 @@ fn inline_style_child_ports_get_subsignal_handles_on_l13a() {
         .expect("inline hierarchy example must elaborate under L13a");
     assert!(out.contains("inlineChild u (.a(a), .b(b), .sel(sel), .y(y));"), "proper instance connections missing: {out}");
     assert!(out.contains("inlineRegChild u (.a(a), .r(r));"), "output-reg instance connections missing: {out}");
+    assert!(out.contains("inlineLatePortChild u (.a(a), .y(y));"), "non-leading port declarations should also get handles: {out}");
     assert!(!out.contains("HDL022"), "unconnected-port warning should be gone: {out}");
     assert!(!out.contains("HDL023"), "input driven warning should be gone: {out}");
     assert!(!out.contains("assign a = a;"), "self-assignment bug should be gone: {out}");

@@ -79,6 +79,69 @@ impl MacroMatcher {
                                 end_offset: t.end_offset,
                                 path_id: t.path_id,
                             }).collect())])),
+                        MacroFragment::Tt => {
+                            // Delimiter-aware token tree: a closing delimiter by itself
+                            // does not match (so `$($xs: tt)*` before a literal `]` stops);
+                            // an opening delimiter is consumed together with its balanced
+                            // group (flat Typort token stream).
+                            let tok = match input.first() {
+                                Some(t) => t,
+                                None => return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Eof))) }),
+                            };
+                            let k = tok.data.1;
+                            if matches!(k, TokenKind::RCurly | TokenKind::RParen | TokenKind::RSquare) {
+                                return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+                            }
+                            let mut end = 1usize;
+                            if matches!(k, TokenKind::LCurly | TokenKind::LParen | TokenKind::LSquare) {
+                                let mut depth: i32 = 1;
+                                while end < input.len() && depth > 0 {
+                                    match input[end].data.1 {
+                                        TokenKind::LCurly | TokenKind::LParen | TokenKind::LSquare => depth += 1,
+                                        TokenKind::RCurly | TokenKind::RParen | TokenKind::RSquare => depth -= 1,
+                                        _ => {}
+                                    }
+                                    end += 1;
+                                }
+                            }
+                            let toks: Vec<OwnedToken> = input[0..end].iter().map(|t| Span {
+                                data: (t.data.0.to_owned(), t.data.1),
+                                start_offset: t.start_offset,
+                                end_offset: t.end_offset,
+                                path_id: t.path_id,
+                            }).collect();
+                            Ok((&input[end..], vec![(name.data.clone(), toks)]))
+                        }
+                        MacroFragment::Stmt => {
+                            // One already-expanded top-level statement: tokens through a
+                            // depth-0 semicolon (or all remaining tokens). Stops BEFORE an
+                            // unmatched closing delimiter, so the enclosing literal `}` can match.
+                            let mut depth: i32 = 0;
+                            let mut end = 0usize;
+                            while end < input.len() {
+                                let k = input[end].data.1;
+                                match k {
+                                    TokenKind::LCurly | TokenKind::LParen | TokenKind::LSquare => depth += 1,
+                                    TokenKind::RCurly | TokenKind::RParen | TokenKind::RSquare => {
+                                        if depth == 0 { break; }
+                                        depth -= 1;
+                                    }
+                                    TokenKind::Semi if depth == 0 => { end += 1; break; }
+                                    _ => {}
+                                }
+                                end += 1;
+                            }
+                            if end == 0 {
+                                return Err(IError { msg: empty_span(ErrMsg::Base(BaseMsg::Expect(TokenKind::Ident))) });
+                            }
+                            let toks: Vec<OwnedToken> = input[0..end].iter().map(|t| Span {
+                                data: (t.data.0.to_owned(), t.data.1),
+                                start_offset: t.start_offset,
+                                end_offset: t.end_offset,
+                                path_id: t.path_id,
+                            }).collect();
+                            Ok((&input[end..], vec![(name.data.clone(), toks)]))
+                        }
                         MacroFragment::Name(mname) => {
                             // A named fragment recurses into the *matcher* of every
                             // rule of the named macro — before any input is consumed
@@ -241,6 +304,8 @@ pub enum MacroFragment {
     Raw,
     Param,
     Name(Span<String>),
+    Stmt,
+    Tt,
     //Expr,      // 表达式
     //Ident,     // 标识符
     //Ty,        // 类型

@@ -1158,33 +1158,46 @@ target/debug/l13a.exe check <file.typort> --full-prelude --json   # 看 verdict 
   Verilog 生成 `assign a = a`，hdl-check 报 HDL022（端口未连接）/HDL023（驱动自己的 input）。
 - 之前手工 core 测试用的 `hierLeafMux2` 恰是内联式，但不实例化它，所以未暴露；09-hierarchy 的 `myAdder` 用头部件式所以能正常连接。
 
-### 24.2 修复：内联式 module 也生成 post-restore 同名 subSignal 字段
+### 24.2 修复：递归扫描 Expr 展开后的 body，为任意位置的内联端口补 subSignal 字段
 
-在 `src/prelude/hdl/hdl-macros.typort` 的 `macro_rules module` 中，原 header arms 之前插入两个内联 arm（有显式
-clock domain 的在前，普通在后——顺序很重要：`module ccPulse[inCd] { ... }` 的 `[inCd]` 必须先由 cd arm 解释为
-`ClockDomain` 参数，否则会被普通 `$args: params` 当成 `Type 0` 泛型而报 can't unify ClockDomain == Type 0）。
+**不再用有限的“前导端口连续 run”槽位 pattern。** 新的做法分成两层：
 
-- 端口匹配用**字面方向前缀分槽的交替 repetition**：12 个 slot，每个 slot 依次尝试 10 类：
-  `inputT, outputT, inoutT, inputB, outputB, inoutB, outputRegTInit, outputRegT, outputRegBInit, outputRegB`。
-  - typed 组：`$dir $p:ident = $t:ident [$w:raw]`，`$t` 支持 UInt/Bits/SInt；Bool 组：`$dir $p = Bool`；
-  - output reg 的四个变体显式匹配 `output reg p = T[w] [init v]` / `output reg p = Bool [init v]`；
-  - 使用字面 `input/output/inout` 或 `output reg` 而非任意 `$d:ident`，这样 body 里的 `reg b0 = UInt[8]` 不会
-    被 greedy repetition 吃进端口组（否则会把内部 reg 变成端口并留下 `init 0` 的裸 token）。
-  - 计数后各类 slot 按源码顺序捕获，transcriber 也按同序发出声明，所以端口顺序/声明顺序不变。
-- transcriber 的端口实际声明与 header arm 完全同工厂：`createPortExpr(dir, ty, w)`、`createBoolPortExpr(dir)`、
-  `createOutRegPortExprInit` / `createOutRegPortExpr` / `createOutRegBoolPortExprInit` / `createOutRegBoolPortExpr`；
-  body 后在 `mkInstanceIfParent` 之后发同名 alias：`let $p: $t[$w] = $t.mk(None, subSignal(bn.name, stringify $p))`。
-  body 里在 alias 之前引用的 `$p` 仍是真实端口信号；实例投影 `u.$p` 取到最后的同名 subSignal 字段——与 header arm 语义一致。
-- 原有 header arms、blackbox/compat arms 未动；本修复不改 CoreCtl / coreRecord / S3-B 校验（S3-C builder hook 仍未做）。
+1. 在 `macro_rules module` 前面定义递归宏 `module_inline_body`。两个内联 arm（cd 在前，普通在后）捕获整段
+   `{ $($body: Expr)* }`，这是与既有 plain header arm 相同的 body 捕获方式：`Expr` 宏先把内联端口声明展开为
+   `let a: UInt[8] = newUIntInput(8);` 等 typed-let 语句。arm 的 transcriber 不再把 class 写在同层，而是发出
+   `module_inline_body { $name ; [ class ... impl Module 的前缀 ] [ prologue字段 ] [ ] [ ] ; body... }`，由声明级的
+   `p_top` 递归调用 helper（class body 里不能直接放裸宏调用）。
+2. `module_inline_body` 递归处理 **整个** 展开后 body（不是只吃前导端口）：
+   - 20 个 specific arms 匹配 `Expr` 宏现有端口工厂的展开形态：
+     `new{Bits,UInt,SInt}{Input,Output,InOut}`、`new{Bits,UInt,SInt}OutReg[InitNat]`、
+     `newBool{Input,Output,InOut,OutReg,OutRegInitNat}`（带 `init` 的参数原样保留在重建的声明里）；
+   - 匹配到的端口语句原样留进 body 累积列表，并在 alias 累积列表追加
+     `let x: T[w] = T.mk(None, subSignal(bn.name, stringify x));`（Bool 对应 `Bool.mk`）；
+   - 任何非端口语句只进 body 列表（generic `$head: stmt` arm）；
+   - 空 rest arm 发出 `class prefix { prologue; body; _res/restore/mkInstanceIfParent; aliases; def tree }`。
+   扫描器不要求端口语句必须在开头：它们可以穿插在 `let`/`reg`/其他语句之间，数量不限，顺序保留。内部 `reg` 的
+   展开是 `new*Reg*` 而不是 `new*Input/Output/InOut/OutReg*`，所以不会被误抓成端口。
+3. 为此给 L13a 与 Reference 两套 macro parser 的 `MacroFragment` 各加了两个 fragment（twin 同步）：
+   - `tt`：单个 token tree；遇到成对括号组时按平衡组整体消费，遇到孤立右分隔符则失败——所以
+     `[ $($xs:tt)* ]` 会在 `]` 前停下，可用来承载 body/alias/前缀 token 列表（Typort 是扁平 token 流）。
+   - `stmt`：一条已展开顶层语句（消费到括号深度 0 的 `;`），遇到深度 0 的右分隔符在消费前停下——所以
+     `... $($rest:stmt)* }` 的终止 `}` 能正确匹配。它**不重新跑 Expr 宏**（展开后的 typed let 会被 Expr 的普通 let arm
+     当 wire 重写，不能再次展开），只做 token 级切分。
+4. token 列表经 `$()` 转写时，每个 bracketed 列表是单独的宏转写 repetition 单元（Typort 的 Group 长度对齐规则要求
+   不同长度的 metavariable 不能挤在同一 group 中）；prologue 字段截入列表后换行会被 Many0 吃掉，所以在内联 arm 的
+   prologue 每句补了 `;` 作分隔（旧 header arms 的其余内容未改）。
 
-### 24.3 限制与诚实边界
+**关键实现坑（已由修复固化）**：macro 模式的 typed-let 要写 `let $x: ident : UInt[$w: raw] = ...`——
+直接写 `$x: UInt` 会被 macro parser 当成名为 `UInt` 的 fragment 而不是“ident 后跟字面 colon”，全部端口 arm 都匹配不上。
 
-- 只识别 `{` 之后**连续的前导端口声明**（与头部件式把端口列在 body 前的约定一致）；body 中间/之后出现的端口声明不走 arm，
-  仍由旧 Expr 宏展开（无实例 subSignal 句柄）。
-- 交替槽上限 12 次「方向+类型类别」run（当前仓库所有示例最大 9，已够）；超过 12 次 run 或出现未覆盖语法
-  （如旧 `Boolean` 拼写、自定义 `$ty` 端口）会 fall through 到旧普通 arm，行为同修复前——不会编译失败但实例句柄仍缺。
-  这是宏规则 pattern 表达力所致，若未来遇到可提高 slot 数或走 parser/preprocessor 改写。
-- 端口 `output reg` 的 init 变体已覆盖并在 `hdl_inline_hierarchy_tests` 中验了实例连接。
-- 验证仍全走 L13a：新 `tests/hdl_inline_hierarchy_tests.rs` 断言 `inlineChild u (.a(a), .b(b), .sel(sel), .y(y));`、
-  `inlineRegChild u (.a(a), .r(r));` 以及无 HDL022/HDL023/`assign a = a;`；`hdl_l13a_examples_gate` 现覆盖 34 个示例。
-- 回归：先前所有 L13a suites 继续通过；总 15 个测试（含 gate）。
+### 24.3 现在的边界
+
+- **位置/数量限制已去掉**：不需要 leading，也不再有 12 槽/方向类别 run 上限；任意数量、任意穿插位置的内联 port
+  声明都走同一递归 scanner（`examples/hdl_inline_hierarchy.typort` 新增了 ports 穿插在 `let` 之间的回归）。
+- scanner 的 specific arms 绑定的是 `Expr` 宏**当前**的 20 个端口工厂展开形态。以后若给 `Expr` 新增端口工厂或改变其
+  展开文本，必须同步在 `module_inline_body` 加对应 arm（否则该新形态不会获得 alias 字段；既有形态不受影响）。
+  旧 `Boolean` 错误 arm / 自定义非法类型的 port 本来就让 elaboration 失败，不参与 alias。
+- `tt`/`stmt` 是给 macro-internal 使用的解析 fragment，在 L13a 和 Reference 的 `parser/macros.rs` + `parser/mod.rs`
+  (fragment 名映射) 同时落地；L13a-only 门禁仍全绿。
+- 验证仍全走 L13a：新 `tests/hdl_inline_hierarchy_tests.rs` 断言 inline / output-reg / 非前导穿插端口三种实例连接，
+  并断言无 HDL022/HDL023/`assign a = a;`；`hdl_l13a_examples_gate` 仍覆盖 34 个示例；全部 15 个测试通过。
