@@ -27,6 +27,29 @@ struct CombCore {
     defs: List[CoreDef]
 }
 
+// ============================================================
+// S3-A contract layer: Satisfies/Verified over generic CombCore.
+// A spec is a predicate on a core and an arbitrary input environment;
+// Satisfies core spec quantifies over all environments, and Verified
+// packages a core with its proof. Verified's spec parameter is bracketed
+// (Type 1 spec; Verified[s] itself is Type 0 for a fixed s).
+// ============================================================
+
+/// Type-indexed input environment shared by denotation and contracts.
+def CoreEnv: Type 0 = (t: HType) -> String -> HVal t
+
+/// A contract is a predicate on a core and all possible input environments.
+def CoreSpec: Type 1 = CombCore -> CoreEnv -> Type 0
+
+/// A core satisfies a spec when the spec holds for every environment.
+def Satisfies(core: CombCore, spec: CoreSpec): Type 0 =
+    (env: CoreEnv) -> spec core env
+
+/// A core together with a proof that it satisfies a fixed specification.
+struct Verified[spec: CoreSpec] {
+    core: CombCore
+    proof: Satisfies core spec
+}
 def coreDefsOfMap(map: List[CoreBind]): List[CoreDef] = match map {
     case lnil => lnil
     case lcons(b, t) => lcons (CoreDef.mk(b.name, b.ty, b.value)) (coreDefsOfMap t)

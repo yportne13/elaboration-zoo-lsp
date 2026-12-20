@@ -1,0 +1,86 @@
+// ============================================================
+// S3-A: Satisfies / Verified contracts for real combinational cores.
+// Contracts quantify over EVERY CoreEnv (not just concrete inputs).
+// ============================================================
+
+def builtIsSome(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+/// HVal-level mux matching the evaluator's eMux arm shape (for rfl contracts).
+def hvalMuxBool[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t =
+    match c {
+        case vBool(cc) => match cc {
+            case true => a
+            case false => b
+        }
+    }
+
+// ---- contract 1: UInt[8] mux2 ----
+
+module contractMux2 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def mux2Built: Option[CombCore] = lowerTopTree(contractMux2.create.tree)
+def mux2Core: CombCore = match mux2Built {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil)
+}
+def mux2_lowers: Eq (builtIsSome mux2Built) true = rfl
+
+def Mux2Contract(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBool[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
+
+def mux2Satisfies(env: CoreEnv): Mux2Contract mux2Core env = rfl
+
+def mux2Verified: Verified[Mux2Contract] =
+    Verified.mk[Mux2Contract] mux2Core mux2Satisfies
+
+/// Downstream use: from any Verified[spec], every environment gives the contract.
+def verifiedProofUse[spec: CoreSpec](v: Verified[spec], env: CoreEnv): spec v.core env = v.proof env
+
+// ---- contract 2: UInt[8] arithmetic + bitwise + comparison (three outputs) ----
+
+module contractArith8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    output y = UInt[8]
+    output an = UInt[8]
+    output lt = Bool
+    y := a + b
+    an := a & b
+    lt := a < b
+}
+
+def arith8Built: Option[CombCore] = lowerTopTree(contractArith8.create.tree)
+def arith8Core: CombCore = match arith8Built {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil)
+}
+def arith8_lowers: Eq (builtIsSome arith8Built) true = rfl
+
+def Arith8Y(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (ubinVal[8] ubAdd (env (hBits 8) "a") (env (hBits 8) "b")))
+def Arith8An(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "an") (Some (ubinVal[8] ubAnd (env (hBits 8) "a") (env (hBits 8) "b")))
+def Arith8Lt(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBool] core env "lt") (Some (vBool (ucmpVal[8] ucLt (env (hBits 8) "a") (env (hBits 8) "b"))))
+
+def Arith8Contract(core: CombCore, env: CoreEnv): Type 0 = Tuple3[Arith8Y core env, Arith8An core env, Arith8Lt core env]
+
+def arith8Satisfies(env: CoreEnv): Arith8Contract arith8Core env = (rfl, rfl, rfl)
+
+def arith8Verified: Verified[Arith8Contract] =
+    Verified.mk[Arith8Contract] arith8Core arith8Satisfies
+
+
+println(mux2_lowers)
+println(arith8_lowers)
+println("contract: Verified mux2 + arith8")
