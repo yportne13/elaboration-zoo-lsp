@@ -203,6 +203,11 @@ def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: (t: HType) -> String
         case eSlice(a, hi, lo) => match coreEvalExpr core a ext {
             case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
         }
+        case eWord1(a) => word1Val (coreEvalExpr core a ext)
+        case eConcat(a, b) => concatVal (coreEvalExpr core a ext) (coreEvalExpr core b ext)
+        case eResize(a, w2) => match coreEvalExpr core a ext {
+            case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
+        }
         case eMux(c, a, b) => match coreEvalExpr core c ext {
             case vBool(cc) => match cc {
                 case true => coreEvalExpr core a ext

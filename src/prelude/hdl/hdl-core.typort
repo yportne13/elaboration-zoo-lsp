@@ -55,6 +55,9 @@ enum TExpr(t: HType) {
     eUCmp[w: Nat](op: UCmpOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr hBool
     eBitSel[w: Nat](a: TExpr (hBits w), idx: Nat) -> TExpr hBool
     eSlice[w: Nat](a: TExpr (hBits w), hi: Nat, lo: Nat) -> TExpr (hBits ((hi - lo) + 1))
+    eWord1(a: TExpr hBool) -> TExpr (hBits 1)
+    eConcat[l: Nat, r: Nat](a: TExpr (hBits l), b: TExpr (hBits r)) -> TExpr (hBits (l + r))
+    eResize[w: Nat](a: TExpr (hBits w), w2: Nat) -> TExpr (hBits w2)
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
 
@@ -206,6 +209,39 @@ def bitsBitAt[w: Nat](x: Vec[Boolean] w, idx: Nat): Boolean =
 
 def bitsSlice[w: Nat](x: Vec[Boolean] w, hi: Nat, lo: Nat): Vec[Boolean] ((hi - lo) + 1) =
     listToBits[((hi - lo) + 1)] (boolListTake ((hi - lo) + 1) (boolListDrop lo (bitsToList x)))
+def boolListAppend(xs: List[Boolean], ys: List[Boolean]): List[Boolean] = match xs {
+    case lnil => ys
+    case lcons(x, rest) => lcons(x, boolListAppend rest ys)
+}
+
+def word1Bits(b: Boolean): Vec[Boolean] 1 = cons(b, nil)
+def concatBits[l: Nat, r: Nat](a: Vec[Boolean] l, b: Vec[Boolean] r): Vec[Boolean] (l + r) =
+    listToBits[(l + r)] (boolListAppend (bitsToList b) (bitsToList a))
+
+/// Unsigned resize: low w2 bits, zero-extended if w2 > w (listToBits consumes/pads).
+def resizeUBits[w: Nat](x: Vec[Boolean] w, w2: Nat): Vec[Boolean] w2 =
+    listToBits[w2] (bitsToList x)
+
+def word1Val(a: HVal hBool): HVal (hBits 1) = match a {
+    case vBool(b) => vBits(1, word1Bits b)
+}
+
+/// Concatenation: left operand is the high part, right is the low (LSB) part.
+/// LSB-first output = right bits followed by left bits.
+def concatVal[l: Nat, r: Nat](a: HVal (hBits l), b: HVal (hBits r)): HVal (hBits (l + r)) =
+    match a {
+        case vBits(_, xa) => match b {
+            case vBits(_, xb) => vBits((l + r), concatBits xa xb)
+        }
+    }
+
+def catNatStr(v: Nat): String = match v {
+    case zero => "1'b0"
+    case succ(z) => match z {
+        case zero => "1'b1"
+        case _ => nat_to_dec v
+    }
+}
 /// Evaluate an unsigned bit-vector binary op (result width = w; add/sub/mul wrap).
 def ubinBits[w: Nat](op: UBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match op {
     case ubAdd => bitsAdd x y
@@ -313,6 +349,11 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eSlice(a, hi, lo) => match cirEval a env {
             case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
         }
+        case eWord1(a) => word1Val (cirEval a env)
+        case eConcat(a, b) => concatVal (cirEval a env) (cirEval b env)
+        case eResize(a, w2) => match cirEval a env {
+            case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
+        }
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -354,6 +395,15 @@ def cirVL[t: HType](e: TExpr t): String =
         case eUCmp(op, a, b) => "(" + (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b) + ")"
         case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
         case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
+        case eWord1(a) => match a {
+            case eBool(bb) => match bb {
+                case true => "1'b1"
+                case false => "1'b0"
+            }
+            case _ => cirVL a
+        }
+        case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
+        case eResize(a, _) => cirVL a
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
 
@@ -392,6 +442,9 @@ def cirKey[t: HType](e: TExpr t): String =
         case eUCmp(op, a, b) => "UC(" + (cirKey a) + "," + (cirKey b) + ")"
         case eBitSel(a, idx) => "B(" + (cirKey a) + "," + (nat_to_dec idx) + ")"
         case eSlice(a, hi, lo) => "S(" + (cirKey a) + "," + (nat_to_dec hi) + "," + (nat_to_dec lo) + ")"
+        case eWord1(a) => "W1(" + (cirKey a) + ")"
+        case eConcat(a, b) => "C(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eResize(a, w2) => "R(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -414,6 +467,9 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eUCmp(_, a, b) => cirReads b (cirReads a acc)
         case eBitSel(a, _) => cirReads a acc
         case eSlice(a, _, _) => cirReads a acc
+        case eWord1(a) => cirReads a acc
+        case eConcat(a, b) => cirReads b (cirReads a acc)
+        case eResize(a, _) => cirReads a acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
 
@@ -1211,6 +1267,47 @@ def tcoreSlice[w: Nat](e: Expr, hi: Nat, lo: Nat): Expr =
         case Some(x) => tcore(corePack[hBits ((hi - lo) + 1)] (eSlice(x, hi, lo)))
         case None => partsel(e, literal(hi), literal(lo))
     }
+def tcoreCatBitsBits[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[l] a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hBits (l + r)] (eConcat(x, y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBoolBits[r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hBits (1 + r)] (eConcat(eWord1 x, y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBitsBool[l: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[l] a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hBits (l + 1)] (eConcat(x, eWord1 y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBoolBool(a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hBits (1 + 1)] (eConcat(eWord1 x, eWord1 y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+def tcoreUResize[w: Nat, w2: Nat](e: Expr): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBits w2] (eResize(x, w2)))
+        case None => e
+    }
+
 /// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
 /// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on
 /// them must produce a clocked regAssign, and the Verilog port line declares

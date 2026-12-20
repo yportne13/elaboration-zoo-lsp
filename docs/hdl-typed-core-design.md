@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -818,3 +818,82 @@ module slice8 {
 2. UInt 剩余算子：`/ %`（含 Nat 常除）、移位族（常量/变量、算术右移）、`+^ -^`、跨宽乘法；
 3. SInt 有符号算术/比较与 `el`；Bits 的算术 split；
 4. 参数化生成子/for、层次实例与 `Satisfies`/`Verified`；时序核心。
+
+---
+
+## 19. S3d 结果（2026-12-20）：typed concatenation（`##`）与 unsigned `resize`
+
+### 19.1 核心节点与语义
+
+- `TExpr` 新增：
+  - `eWord1(a: TExpr hBool) -> TExpr (hBits 1)`：Bool 作为 1-bit 向量进入拼接；
+  - `eConcat[l](a: TExpr (hBits l), b: TExpr (hBits r)) -> TExpr (hBits (l + r))`（实际声明 `eConcat[l: Nat, r: Nat]`，
+    左操作数占高位、右操作数占低位）；
+  - `eResize[w](a: TExpr (hBits w), w2: Nat) -> TExpr (hBits w2)`：无符号 resize，目标是低 w2 位，源较窄时高位置 0。
+- 语义 helper（`hdl-core.typort`）：
+  - `word1Bits(b) = cons(b, nil)`；
+  - `concatBits a b = listToBits[l+r] (boolListAppend (bitsToList b) (bitsToList a))`（LSB-first 下低位的 b 在前、高位的 a 在后）；
+  - `resizeUBits[w](x, w2) = listToBits[w2] (bitsToList x)`：`listToBits` 恰好消费 w2 项，源更长即截断、更短即补 `false`（零扩展）。
+  - `word1Val` / `concatVal` 在 `HVal` 层包装这些 helper；`cirEval` 与通用 `coreEvalExpr` 加 `eWord1/eConcat/eResize` arm。
+- 打印（保持旧 Verilog 形状）：
+  - `eWord1(a)` 打印 `cirVL a`，但若 a 是 `eBool(true/false)` 则分别打印 `1'b1` / `1'b0`（对应旧 `catLitStr` 的拼接内 1-bit 字面量）；
+  - `eConcat(a,b)` 打印 `"{" + cirVL a + ", " + cirVL b + "}"`，嵌套拼接自然得到 `{{a,b},c}` 形状；
+  - `eResize(a, _)` 打印 `cirVL a`（旧 `UInt.resize` 就只是换 wrapper，Verilog 仍写 `assign z = a;`，由赋值宽度做上下文扩展/截断）。
+  - `cirKey`: `W1(k)` / `C(kl,kr)` / `R(k,w2)`；`cirReads` 对 `eWord1/eConcat/eResize` 递归相应操作数。
+
+### 19.2 操作符迁移
+
+- `hdl-ops` 的 Cat 10 个 impl 迁移到 typed 发射：`tcoreCatBitsBits`、`tcoreCatBoolBits`、`tcoreCatBitsBool`、
+  `tcoreCatBoolBool`（均用 `toCoreBitsOp` 或 `toCoreBool` 转换；转换失败保留 `binary(..., "##", ...)`）：
+  - `Bits ## Bits`、`Bits ## UInt`、`UInt ## UInt`、`UInt ## Bits`；
+  - `Bool ## Bits`、`Bool ## UInt`、`Bool ## Bool`（返回 `Bits[2]`）、`UInt ## Bool`、`Bits ## Bool`。
+  - 仍未迁移：`SInt ## SInt`、`SInt ## Bits`、`Bool ## SInt`（以及任何一侧为 SInt 的 Cat）；继续 legacy。
+- `UInt.resize[newWidth]` 迁移到 `tcoreUResize[width, newWidth]`（`toCoreBitsOp` 成功发 `tcore(eResize)`，失败原样返回 legacy Expr）。
+  `SInt.resize`、`asBits/asSInt/asUInt` 转换族仍 legacy（跨 HType kind 的转换留待后续）。
+
+### 19.3 真实 `cat8` / `resize8` 证明
+
+`examples/hdl_module_proof.typort` 新增：
+
+```typort
+module cat8 {
+    input a = UInt[8]; input b = UInt[8]; input f = Bool
+    output y = UInt[16]; output z = UInt[9]; output w = UInt[9]; output bb = Bits[2]
+    y := a ## b; z := f ## a; w := a ## f; bb := f ## f
+}
+def cat8_lowers : Eq (builtIsSome cat8Built) true = rfl
+def cat8_yy_ok(a,b,f) : Eq (bits y) (concatBits a b) = rfl
+def cat8_bf_ok(a,b,f) : Eq (bits z) (concatBits (word1Bits f) a) = rfl
+def cat8_fb_ok(a,b,f) : Eq (bits w) (concatBits a (word1Bits f)) = rfl
+def cat8_bb_ok(a,b,f) : Eq (bits bb) (concatBits (word1Bits f) (word1Bits f)) = rfl
+
+module resize8 {
+    input a = UInt[8]; output z = UInt[12]; output t = UInt[4]
+    z := a.resize[12]; t := a.resize[4]
+}
+def resize8_lowers : Eq (builtIsSome resize8Built) true = rfl
+def resize8_zext_ok(a) : Eq (bits z) (resizeUBits a 12) = rfl
+def resize8_trunc_ok(a) : Eq (bits t) (resizeUBits a 4) = rfl
+```
+
+- 旧 codegen 保持：`assign y = {a, b}; assign z = {f, a}; ...`；resize 仍 `assign z = a; assign t = a;`。
+- `tests/hdl_typed_core_tests.rs` 5 测全过（`true refl ≥ 10`、`Eq[Vec[Boolean]` refl ≥ 10）；examples gate 复跑。
+
+### 19.4 已知边界（诚实清单）
+
+- `eConcat` 的结果索引取 `l + r`；`Bool ## UInt[width]` 的 wrapper 类型是 `width + 1`（即 `r + 1`），在具体数值宽度下
+  定义性相等；对中性宽度 `1 + width` 与 `width + 1` 不可定义性统一。因此参数化宽度里的拼接（如 13-adder-tree 的
+  `widenOne[width]`）typed CoreBox 类型可能不匹配，降级/不支持是预期行为；不应把它当作已验证的顺序语义。
+  既有 `13-adder-tree` 例子仍通过（legacy 代码生成路径不依赖该 typed 匹配；gate 已验证无 panic/error）。
+- `eConcat` 打印只给 `eWord1(eBool)` 特判 `1'b0/1'b1`；若拼接直接遇到 `eBitsLit/eUIntLit/eSIntLit` 的向量字面量，
+  `cirVL` 仍打印十进制（旧 `catLitStr` 只对 0/1 特判 sized）。这是一个已知的打印边界，常用拼接（信号/Bool）保持旧形状。
+- `eResize` 只实现了无符号零扩展/截断（`UInt.resize`）；`SInt.resize` 的符号扩展未迁移，仍 legacy。
+- `SInt` 的 Cat、`asBits/asSInt/asUInt` 等 kind 转换未迁移。
+- 闭包/参数化宽度的问题详见 [hdl-typed-core-engine-issues.md](hdl-typed-core-engine-issues.md)（问题 B）；
+  新节点携带宽度值时仍应加参数化/中性宽度回归（本轮 `06/13/16/22` 既有例子已 CLI 核对并被 gate 覆盖）。
+
+### 19.5 下一步
+
+1. UInt 剩余算子：`/ %`（含 Nat 常除）、常量/变量移位族、算术右移、`+^ -^`、跨宽乘；
+2. SInt 有符号算术/比较/位运算与 `resize` 符号扩展；Bits/UInt/SInt 的 kind cast（`asBits/asSInt/asUInt`）；
+3. 参数化生成子/for、层次实例与 `Satisfies`/`Verified` 契约；时序核心（reg/时钟/次态）。

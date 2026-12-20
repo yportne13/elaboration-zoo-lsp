@@ -491,34 +491,34 @@ trait Cat[T, O: outParam(Type 0)] {
 
 impl[width: Nat] Cat[Bits[width], Bits[width + 1]] for Bool {
     def ##(that: Bits[width]): Bits[width + 1] =
-        Bits.mk(None, binary(this.expr, "##", that.expr))
+        Bits.mk(None, tcoreCatBoolBits[width] this.expr that.expr)
 }
 
 impl[left: Nat, right: Nat] Cat[Bits[right], Bits[left + right]] for Bits[left] {
     def ##(that: Bits[right]): Bits[left + right] =
-        Bits.mk(None, binary(this.expr, "##", that.expr))
+        Bits.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
 }
 
 impl[left: Nat, right: Nat] Cat[UInt[right], Bits[left + right]] for Bits[left] {
     def ##(that: UInt[right]): Bits[left + right] =
-        Bits.mk(None, binary(this.expr, "##", that.expr))
+        Bits.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
 }
 
 // --- UInt concatenation ---
 
 impl[width: Nat] Cat[UInt[width], UInt[width + 1]] for Bool {
     def ##(that: UInt[width]): UInt[width + 1] =
-        UInt.mk(None, binary(this.expr, "##", that.expr))
+        UInt.mk(None, tcoreCatBoolBits[width] this.expr that.expr)
 }
 
 impl[left: Nat, right: Nat] Cat[UInt[right], UInt[left + right]] for UInt[left] {
     def ##(that: UInt[right]): UInt[left + right] =
-        UInt.mk(None, binary(this.expr, "##", that.expr))
+        UInt.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
 }
 
 impl[left: Nat, right: Nat] Cat[Bits[right], UInt[left + right]] for UInt[left] {
     def ##(that: Bits[right]): UInt[left + right] =
-        UInt.mk(None, binary(this.expr, "##", that.expr))
+        UInt.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
 }
 
 // --- SInt concatenation ---
@@ -537,19 +537,19 @@ impl[left: Nat, right: Nat] Cat[Bits[right], SInt[left + right]] for SInt[left] 
 
 impl Cat[Bool, Bits[2]] for Bool {
     def ##(that: Bool): Bits[2] =
-        Bits.mk(None, binary(this.expr, "##", that.expr))
+        Bits.mk(None, tcoreCatBoolBool this.expr that.expr)
 }
 
 impl[width: Nat] Cat[Bool, UInt[width + 1]] for UInt[width] {
     def ##(that: Bool): UInt[width + 1] =
-        UInt.mk(None, binary(this.expr, "##", that.expr))
+        UInt.mk(None, tcoreCatBitsBool[width] this.expr that.expr)
 }
 
 // --- Bool as right operand (symmetric to the Bool-as-left cases above) ---
 
 impl[left: Nat] Cat[Bool, Bits[left + 1]] for Bits[left] {
     def ##(that: Bool): Bits[left + 1] =
-        Bits.mk(None, binary(this.expr, "##", that.expr))
+        Bits.mk(None, tcoreCatBitsBool[left] this.expr that.expr)
 }
 
 impl[left: Nat] Cat[Bool, SInt[left + 1]] for SInt[left] {
@@ -607,7 +607,7 @@ impl[width: Nat] SInt[width] {
 
 impl[width: Nat] UInt[width] {
     def resize[newWidth: Nat]: UInt[newWidth] =
-        UInt.mk(None, this.expr)
+        UInt.mk(None, tcoreUResize[width, newWidth] this.expr)
     def asBits: Bits[width] =
         Bits.mk(None, this.expr)
     def asSInt: SInt[width] =

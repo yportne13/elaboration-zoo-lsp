@@ -346,7 +346,94 @@ def slice8_b0_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) 
 def slice8_b3_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "b3") (bitsBitAt a 3) = rfl
 def slice8_msb_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "m") (bitsBitAt a 7) = rfl
 def slice8_lsb_ok(a: Vec[Boolean] 8): Eq (builtOutBool slice8Built (envSlice8 a) "l") (bitsBitAt a 0) = rfl
+// ============================================================
+// S3d: typed concatenation (##) including Bool as one-bit.
+// ============================================================
+
+module cat8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input f = Bool
+    output y = UInt[16]
+    output z = UInt[9]
+    output w = UInt[9]
+    output bb = Bits[2]
+    y := a ## b
+    z := f ## a
+    w := a ## f
+    bb := f ## f
+}
+
+def cat8Built: Option[CombCore] = lowerTopTree(cat8.create.tree)
+def cat8_lowers: Eq (builtIsSome cat8Built) true = rfl
+
+def envCat8(a: Vec[Boolean] 8, b: Vec[Boolean] 8, f: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "f") {
+            case true => vBool f
+            case false => zeroVal hBool
+        }
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreBits8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def cat8_yy_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, f: Boolean): Eq (builtOutBitsN[16] cat8Built (envCat8 a b f) "y") (concatBits a b) = rfl
+def cat8_bf_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, f: Boolean): Eq (builtOutBitsN[9] cat8Built (envCat8 a b f) "z") (concatBits (word1Bits f) a) = rfl
+def cat8_fb_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, f: Boolean): Eq (builtOutBitsN[9] cat8Built (envCat8 a b f) "w") (concatBits a (word1Bits f)) = rfl
+def cat8_bb_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8, f: Boolean): Eq (builtOutBitsN[2] cat8Built (envCat8 a b f) "bb") (concatBits (word1Bits f) (word1Bits f)) = rfl
+// ============================================================
+// S3d: typed unsigned resize (zero-extension / truncation).
+// Legacy Verilog still `assign z = a;` (context width); typed semantics
+// is explicit resizeUBits (low target bits, zero-fill above source width).
+// ============================================================
+
+module resize8 {
+    input a = UInt[8]
+    output z = UInt[12]
+    output t = UInt[4]
+    z := a.resize[12]
+    t := a.resize[4]
+}
+
+def resize8Built: Option[CombCore] = lowerTopTree(resize8.create.tree)
+def resize8_lowers: Eq (builtIsSome resize8Built) true = rfl
+
+def envResize8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+def resize8_zext_ok(a: Vec[Boolean] 8): Eq (builtOutBitsN[12] resize8Built (envResize8 a) "z") (resizeUBits a 12) = rfl
+def resize8_trunc_ok(a: Vec[Boolean] 8): Eq (builtOutBitsN[4] resize8Built (envResize8 a) "t") (resizeUBits a 4) = rfl
 println(fullAdder1_lowers)
+println(resize8_lowers)
+println(resize8_zext_ok(vec_replicate 8 true))
+println(resize8_trunc_ok(vec_replicate 8 true))
+println(cat8_lowers)
+println(cat8_yy_ok(vec_replicate 8 true, vec_replicate 8 false, true))
+println(cat8_fb_ok(vec_replicate 8 true, vec_replicate 8 false, true))
 println(slice8_lowers)
 println(slice8_lo_ok(vec_replicate 8 true))
 println(slice8_hi_ok(vec_replicate 8 true))
