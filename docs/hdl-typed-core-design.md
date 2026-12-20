@@ -1,6 +1,6 @@
 # HDL 类型化电路核心（typed core）设计草案
 
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -966,3 +966,55 @@ def resize8_trunc_ok(a) : Eq (bits t) (resizeUBits a 4) = rfl
 1. UInt 剩余算术：`/ %`、`+^ -^`、跨宽乘/加宽规则；
 2. SInt 完整有符号算术/比较/位运算/符号扩展（设计文档由 `sint-design` 子 agent 并行准备）；
 3. 契约层 `Satisfies`/`Verified` 与层次实例复合（`contract-design` 子 agent 并行准备）；参数化生成子/for 与时序核心。
+
+---
+
+## 21. S3-A 结果（2026-12-20）：契约层 `CoreEnv` / `CoreSpec` / `Satisfies` / `Verified`
+
+> 由子 agent `contract-design` 给出设计 + 双引擎 probe（[hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md)）；负责人落地 S3-A 最小切片并补测试。
+
+### 21.1 定义（`hdl-core-sem.typort`，`CombCore` 之后）
+
+```typort
+def CoreEnv: Type 0 = (t: HType) -> String -> HVal t
+def CoreSpec: Type 1 = CombCore -> CoreEnv -> Type 0
+def Satisfies(core: CombCore, spec: CoreSpec): Type 0 =
+    (env: CoreEnv) -> spec core env
+struct Verified[spec: CoreSpec] {
+    core: CombCore
+    proof: Satisfies core spec
+}
+```
+
+- 沿用 denotation 的 env 形状；契约是 `CombCore -> CoreEnv -> Type 0` 的谓词，`Satisfies` 对**所有** `env` 全称量化；
+  `Verified` 把 core 值与证明打包。`spec` 必须方括号参数：`Verified[Mux2Contract]`、`Verified.mk[Mux2Contract] core proof`。
+- 宇宙实测（设计文档 §2.4）：`CoreEnv/CoreSpec/Satisfies` 分别在 Type 0/1/0；固定 spec 的 `Verified[spec]` 是 Type 0，
+  不需要 `Type : Type`；没有 proof irrelevance，不能对 `Verified` 两值证 `Eq`。
+- **证明 ergonomics**：
+  - `rfl` 要求 Spec 写成 evaluator 的 `HVal` match 形状：Bool mux 需要 `hvalMuxBool`（`match c { vBool(cc)=> match cc { true=>a; false=>b } }`），
+    Boolean-level `if_then_else` 形状 rfl 不过（probe-naive 反例）。
+  - 对具体 `mux2Verified.core` 做投影的返回类型不能定义性归约到 `mux2Core`；下游使用写**泛型 helper**：
+    `def verifiedProofUse[spec: CoreSpec](v: Verified[spec], env: CoreEnv): spec v.core env = v.proof env`。
+  - `arith8` 三个输出用 `Tuple3` 拼 Spec，证明 `(rfl, rfl, rfl)`；输出语义用 `ubinVal/ucmpVal` 表，不要写展开 Nat 公式（问题 A）。
+
+### 21.2 真实模块契约（`examples/hdl_contract_proof.typort`）
+
+- `contractMux2`（`when sel { y := a } otherwise { y := b }`，raw hBits 8 的 mux2）：
+  `Mux2Contract(core, env) := Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBool[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))`；
+  `mux2Satisfies(env: CoreEnv): Mux2Contract mux2Core env = rfl` → `mux2Verified : Verified[Mux2Contract]`。
+- `contractArith8`（`y := a + b`、`an := a & b`、`lt := a < b`）：
+  `Arith8Y/An/Lt` 各自 `Eq (coreOut...) (Some (ubinVal/ucmpVal...))`，`Arith8Contract = Tuple3[...]`；
+  `arith8Satisfies(env) = (rfl, rfl, rfl)` → `arith8Verified : Verified[Arith8Contract]`。
+- 覆盖 `mux2_lowers` / `arith8_lowers` 两条 `true` rfl 与泛型 `verifiedProofUse` 下游投影；打印 `contract: Verified mux2 + arith8`。
+- 独立测试 `tests/hdl_contract_proof_tests.rs`：L13a full-prelude 成功且输出含 marker / 2 条 true rfl；L13a + Reference Backend 均无 ERROR。
+
+### 21.3 尚未落地（S3-B / S3-C，设计见 [hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md)）
+
+1. **层次实例核心**：`CoreDef/CombCore` 要从 `hdl-core-sem` 上移到 `hdl-core`（在 `CoreCtl` 之前），`CombCore` 加 `insts`，
+   `CoreConn` + `eInstOut` + `coreInstEnv`/`coreEvalExpr` 子实例 denotation，校验 `coreInstsWellFormed`/`coreInstRefsOK`/`coreAcyclicInst`；
+2. **builder 钩子**：`module` macro 两个 typort arm 的 `_res` 传给 `mkInstanceIfParentCore`，`coreRecordStmt` 记录 `u.port := rhs` 为 `CoreConn`、
+   并支持 `subSignal` 作为 RHS 的 `eInstOut`（`toCore` 失败后按 `subSignal` 查 `hTypeDecEq`）；blackbox/compat arm 不动；
+3. **安全网**：现有 `lowerTopTree` 对『有实例但未连接/未读取』的模块仍返回 Some；S3-C 后应收紧为 None（实例计数与连接校验）；
+4. 可选 S3-D：让 `u.y` 进入 typed 算子（`toCoreBitsOp` 等加 `subSignal` 分支）并扩展 refs 校验；
+5. 可选端口级量化 `HVals`（probe3 已通过），env-level 先行；
+6. 参数化实例/生成器仍受冻结宽度问题限制。
