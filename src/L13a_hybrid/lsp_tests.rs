@@ -486,7 +486,9 @@ fn unsolved_hole_after_def_body_is_rejected() {
             e.0
         );
         let sp = e.1.expect("错误应带源码位置");
-        assert_eq!(&src[sp.start_offset as usize..sp.end_offset as usize], "bad");
+        // 源码 `_` 的 span（Raw::Hole 现在带 span，经 meta_spans 落到诊断）:
+        // 与 L13 同口径指向 `_` 本身，而不是回退到 def 名。
+        assert_eq!(&src[sp.start_offset as usize..sp.end_offset as usize], "_");
     });
 }
 

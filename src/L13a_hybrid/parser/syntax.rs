@@ -83,7 +83,7 @@ impl Raw {
 impl Pattern {
     pub fn to_raw(&self) -> Raw {
         match self {
-            Pattern::Any(_, _) => Raw::Hole,
+            Pattern::Any(s, _) => Raw::Hole(*s),
             Pattern::Named(_, p) => p.to_raw(),
             Pattern::Con(name, pats, _) => pats.iter()
                 .fold(Raw::Var(name.clone()), |ret, p| Raw::App(
@@ -109,7 +109,9 @@ pub enum Raw {
     U(u32),
     Pi(Span<SmolStr>, Icit, Box<Raw>, Box<Raw>),
     Let(Span<SmolStr>, Box<Raw>, Box<Raw>, Box<Raw>),
-    Hole,
+    /// 源码 `_` 的 span（`empty_span` = 合成/省略的洞，没有对应 token）。
+    /// 诊断/`meta_spans` 靠它把「未解 hole」钉在 `_` 上（L13 `Raw::Hole(Span)` 同款）。
+    Hole(Span<()>),
     LiteralIntro(Span<String>),
     Match(Box<Raw>, Vec<(Pattern, Raw)>),
     Sum(Span<SmolStr>, Vec<(Span<SmolStr>, Icit, Raw)>, Vec<Span<SmolStr>>, u32),

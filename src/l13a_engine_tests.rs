@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use lsp_types::*;
 use crate::client::ClientLike;
-use crate::{Backend, Engine, offset_to_position};
+use crate::{Backend, Engine, offset_to_position, position_to_offset};
 
 #[derive(Default)]
 struct CapturingClient {
@@ -232,4 +232,59 @@ fn l13a_engine_unsolved_hole_quickfix_wiring() {
         })
         .unwrap_or_default();
     assert_eq!(candidates, vec!["zero".to_string()]);
+}
+
+/// 错误 span 归因回归（Engine::L13a 端到端）：诊断下划线钉在出错的子表达式上，
+/// 不是 0 宽 / 整个声明 / union 整段。
+///
+/// - 未解 hole → `_`（L13 `Raw::Hole(Span)` 的 meta_spans；此前回退到 def 名）;
+/// - 「expected universe」→ 注解本身（此前回退到 def 名 / 整条 let）;
+/// - 非穷尽 match → scrutinee（此前是 scrutinee ∪ pattern 的 union）;
+/// - 非函数应用 → 被调函数（此前是 union 整个 App）;
+/// - 缺失字段投影 → 字段名 token（此前是 union 整个 Obj）。
+#[test]
+fn l13a_engine_error_spans_anchor_at_faulting_subexpression() {
+    let b = new_l13a_backend();
+    // (name, src, diagnostic message needle, expected source slice)
+    let cases: [(&str, &str, &str, &str); 6] = [
+        ("hole", "def bad : Nat = _\n", "find unsolved meta", "_"),
+        ("universe", "def bad : 0 = zero\n", "expected universe", "0"),
+        (
+            "non_exhaustive",
+            "def bad (n : Nat): Nat = match n { case zero => zero }\n",
+            "match 不完整",
+            "n",
+        ),
+        ("app_non_fun", "def bad : Nat = zero 1\n", "can\u{27}t unify", "zero"),
+        ("obj_missing", "def bad : Nat = Nat.nope\n", "cannot project field", "nope"),
+        (
+            "let_universe",
+            "def bad : Nat = let x : 0 = zero; zero\n",
+            "expected universe",
+            "0",
+        ),
+    ];
+    for (i, (name, src, needle, expected)) in cases.iter().enumerate() {
+        let uri = Url::parse(&format!("file:///l13a_error_span_{i}_{name}.typort")).unwrap();
+        b.process_file(&uri, src, Some(1));
+        let diags = latest_diags(&b, &uri);
+        let d = diags
+            .iter()
+            .find(|d| d.severity == Some(DiagnosticSeverity::ERROR) && d.message.contains(needle))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name}: no ERROR containing {needle:?}; diagnostics: {:?}",
+                    diags.iter().map(|d| (&d.message, &d.range)).collect::<Vec<_>>()
+                )
+            });
+        let rope = ropey::Rope::from_str(src);
+        let start = position_to_offset(d.range.start, &rope).unwrap();
+        let end = position_to_offset(d.range.end, &rope).unwrap();
+        assert_eq!(
+            &src[start..end],
+            *expected,
+            "{name}: diagnostic should underline {expected:?}, range={:?}",
+            d.range
+        );
+    }
 }

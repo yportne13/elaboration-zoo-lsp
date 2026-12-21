@@ -204,7 +204,7 @@ fn build_bundle_body_ex(
 
         result = Raw::Let(
             empty_span(SmolStr::new(format!("__{}{}", let_prefix, i))),
-            Box::new(Raw::Hole),
+            Box::new(Raw::Hole(empty_span(()))),
             Box::new(step),
             Box::new(result),
         );
@@ -515,14 +515,14 @@ fn build_field_create_expr(
                 let create_fn = create_fn_name(v.data.as_str(), dir);
                 Raw::app(Raw::app(Raw::Var(empty_span(SmolStr::new(create_fn))), name_expr), width.as_ref().clone())
             } else {
-                Raw::Hole
+                Raw::Hole(empty_span(()))
             }
         }
         Raw::Var(v) if v.data == "Bool" => {
             let create_fn = create_fn_name("Bool", dir);
             Raw::app(Raw::Var(empty_span(SmolStr::new(create_fn))), name_expr)
         }
-        _ => Raw::Hole,
+        _ => Raw::Hole(empty_span(())),
     }
 }
 
@@ -561,7 +561,7 @@ fn build_create_body(
         let create_expr = build_field_create_expr(field_name, field_type, mode, dir_spec, bundle_types);
         body = Raw::Let(
             empty_span(var_name),
-            Box::new(Raw::Hole),
+            Box::new(Raw::Hole(empty_span(()))),
             Box::new(create_expr),
             Box::new(body),
         );

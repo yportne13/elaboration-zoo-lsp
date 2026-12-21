@@ -841,7 +841,7 @@ fn p_atom1<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IR
             num.and_then(|x| x.data.parse::<u32>().ok()).unwrap_or(0),
         )))
         .or(kw(ThisKeyword).map(|s| Raw::Var(s.map(|_| SmolStr::new("this")))))
-        .or(kw(Hole).map(|_| Raw::Hole))
+        .or(kw(Hole).map(|s| Raw::Hole(s.map(|_| ()))))
         .or(smolstr(Str).map(|x| Raw::LiteralIntro(x.map(|s| unescape(&s)))))
         // 数字字面量（缺口特性 #2）：就地脱糖成 Nat.zero / Nat.succ 链
         .or(ops::p_num_atom)
@@ -892,7 +892,7 @@ fn p_atom<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
 fn p_arg<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IResult<'a, 'b, Vec<(Either, Raw)>> {
     // 方括号内逗号分隔的隐式实参表：`f[A, B]` ≡ `f[A][B]`（L11 起同款，2026-09-19 回移植）
     let named_impl_arg = square_cut(
-        (smolstr(Ident), Cut((kw(Eq), p_raw))).map(|(x, t)| (Either::Name(x), t.1.unwrap_or(Raw::Hole)))
+        (smolstr(Ident), Cut((kw(Eq), p_raw))).map(|(x, t)| (Either::Name(x), t.1.unwrap_or(Raw::Hole(empty_span(())))))
             .or(p_raw.map(|t| (Either::Icit(Icit::Impl), t)))
             .many0_sep(kw(T![,]))
     ).map(|x| x.ok().unwrap_or_default());
@@ -1020,7 +1020,7 @@ fn p_pi_impl_binder<'a: 'b, 'b>(
             p_bind,
             (kw(Colon), p_raw).option().map(|x| match x {
                 Some((_, x)) => x,
-                None => Raw::Hole,
+                None => Raw::Hole(empty_span(())),
             }),
         )
             .map(|(xs, a)| (xs, a, Icit::Impl))
@@ -1121,21 +1121,21 @@ fn p_let<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
                     );
                     out = Raw::Let(
                         id.clone(),
-                        Box::new(Raw::Hole),
+                        Box::new(Raw::Hole(empty_span(()))),
                         Box::new(proj),
                         Box::new(out),
                     );
                 }
                 return Raw::Let(
                     lhs_span.map(|_| tmp.clone()),
-                    Box::new(ann.unwrap_or(Raw::Hole)),
+                    Box::new(ann.unwrap_or(Raw::Hole(empty_span(())))),
                     Box::new(val),
                     Box::new(out),
                 );
             }
             Raw::Let(
                 simple.unwrap_or_else(|| let_kw.map(|_| SmolStr::new("_"))),
-                Box::new(ann.unwrap_or(Raw::Hole)),
+                Box::new(ann.unwrap_or(Raw::Hole(empty_span(())))),
                 Box::new(val),
                 Box::new(body),
             )
@@ -1414,7 +1414,7 @@ fn p_def<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRes
             Decl::Def {
                 name,
                 params,
-                ret_type: ret.unwrap_or(Raw::Hole),
+                ret_type: ret.unwrap_or(Raw::Hole(empty_span(()))),
                 body,
                 trusted,
             }
@@ -2117,7 +2117,7 @@ fn p_decl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                     Ok(x) => x,
                     Err(e) => {
                         state.0.push(e);
-                        return Ok((input.get(1..).unwrap_or(&[]), Decl::Println(Raw::Hole)))
+                        return Ok((input.get(1..).unwrap_or(&[]), Decl::Println(Raw::Hole(empty_span(())))))
                     }
                 }
             } else {
@@ -2163,7 +2163,7 @@ fn p_decl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                 None => {
                     state.0.push(macro_depth_error(input));
                     if is_cut {
-                        return Ok((i, Decl::Println(Raw::Hole)))
+                        return Ok((i, Decl::Println(Raw::Hole(empty_span(())))))
                     } else {
                         continue;
                     }
@@ -2177,7 +2177,7 @@ fn p_decl<'a: 'b, 'b>(input: &'b [TokenNode<'a>], state: &mut MacroState) -> IRe
                     state.2.extend(temp_state.2);
                     state.0.push(e);
                     if is_cut {
-                        return Ok((i, Decl::Println(Raw::Hole)))
+                        return Ok((i, Decl::Println(Raw::Hole(empty_span(())))))
                     } else {
                         continue;
                     }

@@ -143,7 +143,8 @@ pub(crate) fn raw_span_pref(t: &Raw, prefer: Option<u32>) -> Span<()> {
                 go(a, prefer, acc);
                 go(t2, prefer, acc);
             }
-            Raw::U(_) | Raw::Hole | Raw::Quoted(_) => {}
+            Raw::U(_) | Raw::Quoted(_) => {}
+            Raw::Hole(s) => add(acc, *s, prefer),
             Raw::Match(scr, arms) => {
                 // 同理只取 scrutinee 与各臂模式（臂体由各自的 check 取 span）。
                 go(scr, prefer, acc);
@@ -202,7 +203,8 @@ pub(crate) fn raw_span(t: &Raw) -> Span<()> {
             x.to_span(),
             span_union(raw_span(a), span_union(raw_span(t2), raw_span(u))),
         ),
-        Raw::U(_) | Raw::Hole | Raw::Quoted(_) => empty_span(()),
+        Raw::U(_) | Raw::Quoted(_) => empty_span(()),
+        Raw::Hole(s) => *s,
         // match：scrutinee ∪ 各臂（模式 span ∪ 体 span）
         Raw::Match(scrut, arms) => arms.iter().fold(raw_span(scrut), |acc, (p, body)| {
             span_union(acc, span_union(pattern_span(p), raw_span(body)))

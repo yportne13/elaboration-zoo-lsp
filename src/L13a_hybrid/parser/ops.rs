@@ -549,7 +549,7 @@ fn parse_block_items<'a: 'b, 'b>(
                     let (r, ty) = p_expr(&rest[1..], state)?;
                     (skip_endlines(r), ty)
                 }
-                _ => (rest, Raw::Hole),
+                _ => (rest, Raw::Hole(empty_span(()))),
             };
             match rest.first() {
                 Some(t) if t.data.1 == Eq => input = skip_endlines(&rest[1..]),
@@ -609,7 +609,7 @@ fn parse_block_items<'a: 'b, 'b>(
                 Box::new(Raw::Var(name_span)),
             )
         }
-        None => last_binder.unwrap_or(Raw::Hole),
+        None => last_binder.unwrap_or(Raw::Hole(empty_span(()))),
     };
     while let Some(item) = items.pop() {
         acc = match item {
@@ -625,7 +625,7 @@ fn parse_block_items<'a: 'b, 'b>(
             // 非最后的表达式/驱动语句：结果丢弃，用 `_` 绑一个无名槽
             Item::Expr(e) => Raw::Let(
                 brace.clone().map(|_| SmolStr::new("_")),
-                Box::new(Raw::Hole),
+                Box::new(Raw::Hole(empty_span(()))),
                 Box::new(e),
                 Box::new(acc),
             ),

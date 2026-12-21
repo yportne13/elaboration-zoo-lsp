@@ -125,7 +125,7 @@ fn go(prec: u8, t: &Raw, out: &mut String) {
             out.push_str("Type ");
             out.push_str(&n.to_string());
         }
-        Raw::Hole => out.push('_'),
+        Raw::Hole(_) => out.push('_'),
         Raw::LiteralIntro(s) => out.push_str(&s.data),
         Raw::App(f, a, i) => {
             // 中缀算符：parser 把 `a + b` 脱糖成 `App(Obj(a, "+"), b)`。
@@ -310,7 +310,7 @@ pub fn def_type_from_source(
                 out.push('[');
                 out.push_str(&name.data);
                 // 源码只写 `[A]` 时不需要补一个 `_ :` 占位；显式类型照原样。
-                if !matches!(ty, Raw::Hole) {
+                if !matches!(ty, Raw::Hole(_)) {
                     out.push_str(" : ");
                     go(LETP, ty, &mut out);
                 }
@@ -331,5 +331,5 @@ pub fn def_type_from_source(
 
 /// 声明是否值得用源码渲染（有显式返回类型注解）。
 pub fn has_source_type(ret: &Raw) -> bool {
-    !matches!(ret, Raw::Hole)
+    !matches!(ret, Raw::Hole(_))
 }

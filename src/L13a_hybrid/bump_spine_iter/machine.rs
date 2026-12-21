@@ -972,7 +972,7 @@ impl Machine {
             let u_tm = self.check(bump, &cxt2, u2, a)?;
             self.unwind_names(mark);
             Ok(bump.alloc(Tm::Let(name, a_tm, t_tm, u_tm)))
-        } else if let Raw::Hole = t {
+        } else if let Raw::Hole(_) = t {
             // hole：以 fresh meta 填充（类型 = 期望类型）
             Ok(self.fresh_meta(bump, cxt, a))
         } else if let Raw::Match(expr, clauses) = t {
@@ -1548,7 +1548,7 @@ impl Machine {
                     "twin: 预检查项 `Raw::Quoted`（class Phase A）尚未支持".to_owned(),
                 ))
             }
-            Raw::Hole => {
+            Raw::Hole(_) => {
                 let new_meta = self.fresh_meta(bump, cxt, v_u(0));
                 let a = self.eval_fresh(bump, &decls, cxt.env, new_meta);
                 let t = self.fresh_meta(bump, cxt, a);
@@ -1958,7 +1958,7 @@ impl Machine {
                 let params: Vec<(crate::parser_lib::Span<SmolStr>, Raw, Icit)> = params
                     .iter()
                     .map(|(n, a, i)| {
-                        let a = if *i == Icit::Impl && matches!(a, Raw::Hole) {
+                        let a = if *i == Icit::Impl && matches!(a, Raw::Hole(_)) {
                             Raw::U(0)
                         } else {
                             a.clone()
@@ -2134,7 +2134,7 @@ impl Machine {
                 self.tstate.solver.new_trait(name.data.to_string());
                 let mut param = vec![(
                     name.clone().map(|_| SmolStr::new("Self")),
-                    Raw::Hole,
+                    Raw::Hole(empty_span(())),
                     Icit::Impl,
                 )];
                 param.append(&mut params);

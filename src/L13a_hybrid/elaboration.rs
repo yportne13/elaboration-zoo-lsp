@@ -362,12 +362,12 @@ impl Infer {
             }
             // let
             (Raw::Let(x, a, t, u), a_prime) => {
-                let a_is_hole = matches!(a.as_ref(), Raw::Hole);
+                let a_is_hole = matches!(a.as_ref(), Raw::Hole(_));
                 // **绑定名上下文**（L13 `cxt.binding_name` 同款）：检查**值**时把
                 // `binding_name` 设成本 let 的名字，隐式 `BindingName` 参数据此合成
                 // `BindingName.mk "x"`（`let myInput = newUIntInput(8)` ⇒ 信号名 myInput）。
                 let saved_bn = self.binding_name.replace(x.data.clone());
-                let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole) {
+                let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole(_)) {
                     // 无注解 let **且值是 match**（2026-12-09，旧 L13a 修法回移植）：
                     // match 只能在 check 模式编译（分支体要有期望类型），而 let 没有注解
                     // 可查——造一个 fresh meta 当绑定类型、用 check 模式编译值。
@@ -441,7 +441,7 @@ impl Infer {
                 ))
             }
             // 洞
-            (Raw::Hole, a) => {
+            (Raw::Hole(_), a) => {
                 // 观察面：期望类型已知（无未解 meta）时补一条 inlay；洞没有源码
                 // span，锚点退到当前最内层 binder 尾（顶层 def 体 ⇒ 0）。
                 if self.lsp_collect {
@@ -459,9 +459,24 @@ impl Infer {
             }
             // match：编译 + 逐分支检查
             (Raw::Match(expr, clauses), expected) => {
+                let scrut_span = if self.source_path_id.is_some() {
+                    surface::raw_span_pref(&expr, self.source_path_id)
+                } else {
+                    empty_span(())
+                };
                 let (tm, typ) = self.infer_expr(cxt, *expr)?;
                 let mut compiler = Compiler::new();
-                compiler.compile(self, typ, tm.clone(), &clauses, cxt, expected)?;
+                compiler
+                    .compile(self, typ, tm.clone(), &clauses, cxt, expected)
+                    .map_err(|e| {
+                        // 覆盖检查（缺构造子）的错误没有具体模式 span：与 L13 同口径
+                        // 指到 scrutinee；已带更具体 span（分支不可达 / 臂体错）的保留。
+                        if scrut_span.end_offset > scrut_span.start_offset {
+                            e.with_span_if_none(Some(scrut_span))
+                        } else {
+                            e
+                        }
+                    })?;
                 Ok(Tm::Match(Box::new(tm), compiler.pats))
             }
             // 期望类型定向的投影派发（2026-12-09，旧 L13a 修法回移植）：
@@ -491,6 +506,24 @@ impl Infer {
     /// `U(0)`（空 spine 直接解；非空 spine 经带 occurs 的 rename 造 λ 解）。
     /// `def`/`enum` 类型、`let` 注解、Π 的域与余域都走这里。
     pub fn check_universe(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, u32), Error> {
+        // 与 check/infer_expr 同一套位置兜底：「注解不是宇宙」这类错误的源码
+        // 位置就是注解本身（L13 `check_universe` 的 t_span 同款）。
+        let sp = if self.source_path_id.is_some() {
+            surface::raw_span_pref(&t, self.source_path_id)
+        } else {
+            empty_span(())
+        };
+        let has = sp.end_offset > sp.start_offset;
+        let saved = self.current_span;
+        if has {
+            self.current_span = Some(sp);
+        }
+        let res = self.check_universe_inner(cxt, t);
+        self.current_span = saved;
+        res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
+    }
+
+    fn check_universe_inner(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, u32), Error> {
         let ann_at = surface::raw_span(&t);
         let ann_src = super::raw_pretty::raw_to_string(&t);
         let x = self.infer_expr(cxt, t);
@@ -751,7 +784,7 @@ impl Infer {
                             // 回写成 `Tm`，登记进预检查表，生成的 enum 用 `Raw::Quoted(idx)`
                             // 引用它——这样字段类型既不是空洞、也不必要求用户标注。
                             None => {
-                                let ty_tm = self.check_ty(&a_cxt, Raw::Hole)?;
+                                let ty_tm = self.check_ty(&a_cxt, Raw::Hole(empty_span(())))?;
                                 let ty_val = self.eval(&a_cxt.decl, &a_cxt.env, &ty_tm);
                                 // **未注解字段也要有 binding_name**（L13「字段检查前设
                                 // cxt.binding_name」同款）：字段值里的隐式 `BindingName`
@@ -833,7 +866,7 @@ impl Infer {
                     .filter_map(|it| match it {
                         ClassItem::Field(n, ty, v) if n.data != "_" => Some((
                             n.clone(),
-                            ty.clone().unwrap_or(Raw::Hole),
+                            ty.clone().unwrap_or(Raw::Hole(empty_span(()))),
                             v.clone(),
                         )),
                         _ => None,
@@ -864,14 +897,14 @@ impl Infer {
                             };
                             ordered.push((
                                 name,
-                                ty.clone().unwrap_or(Raw::Hole),
+                                ty.clone().unwrap_or(Raw::Hole(empty_span(()))),
                                 v.clone(),
                             ));
                         }
                         ClassItem::Stmt(e) => {
                             ordered.push((
                                 empty_span(SmolStr::new("_")),
-                                Raw::Hole,
+                                Raw::Hole(empty_span(())),
                                 e.clone(),
                             ));
                         }
@@ -1184,7 +1217,7 @@ impl Infer {
                         let s = super::raw_pretty::def_type_from_source(&params, &ret_type);
                         self.decl_pretty.insert(key.clone(), (Rc::new(s), true));
                     }
-                    if matches!(ret_type, Raw::Hole) {
+                    if matches!(ret_type, Raw::Hole(_)) {
                         let pos = params
                             .last()
                             .map(|p| surface::raw_span(&p.1).end_offset + 1)
@@ -1232,7 +1265,7 @@ impl Infer {
                 let params: Vec<(Span<SmolStr>, Raw, Icit)> = params
                     .into_iter()
                     .map(|(n, a, i)| {
-                        let a = if i == Icit::Impl && matches!(a, Raw::Hole) {
+                        let a = if i == Icit::Impl && matches!(a, Raw::Hole(_)) {
                             Raw::U(0)
                         } else {
                             a
@@ -1459,7 +1492,7 @@ impl Infer {
                     name.data.to_string(),
                     supertraits.iter().map(|s| s.data.to_string()).collect(),
                 );
-                let mut param = vec![(name.clone().map(|_| SmolStr::new("Self")), Raw::Hole, Icit::Impl)];
+                let mut param = vec![(name.clone().map(|_| SmolStr::new("Self")), Raw::Hole(empty_span(())), Icit::Impl)];
                 param.append(&mut params);
                 let out_param = param
                     .iter()
@@ -2121,7 +2154,7 @@ impl Infer {
         match t {
             Raw::Var(x) if x.data == name => rep.clone(),
             Raw::Var(_) | Raw::U(_) | Raw::LiteralIntro(_) | Raw::Quoted(_) => t.clone(),
-            Raw::Hole => t.clone(),
+            Raw::Hole(_) => t.clone(),
             Raw::Obj(h, f) => Raw::Obj(Box::new(Self::raw_subst_var(h, name, rep)), f.clone()),
             Raw::App(f, a, i) => Raw::App(
                 Box::new(Self::raw_subst_var(f, name, rep)),
@@ -2317,7 +2350,7 @@ impl Infer {
         'blk: {
             let mut tcxt = cxt.clone();
             for (pn, pty, picit) in trait_params.iter() {
-                let ty_val = if *picit == Icit::Impl && matches!(pty, Raw::Hole) {
+                let ty_val = if *picit == Icit::Impl && matches!(pty, Raw::Hole(_)) {
                     Val::U(0)
                 } else {
                     let Ok((tm, _)) = self.infer_expr(&tcxt, pty.clone()) else { break 'blk; };
@@ -2521,7 +2554,8 @@ impl Infer {
                 return Err(Error::new(format!(
                     "`{}`: has no object `{}`",
                     recv_disp, t.data
-                )));
+                ))
+                .with_span_if_none(Some(t.to_span())));
             }
             return Ok(None);
         };
@@ -2679,7 +2713,8 @@ impl Infer {
             }
             _ => {
                 let recv_disp = pretty_tm(0, cxt.names(), &tm);
-                Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data)))
+                Err(Error::new(format!("`{}`: has no object `{}`", recv_disp, t.data))
+                    .with_span_if_none(Some(t.to_span())))
             }
         }    }
 
@@ -2896,7 +2931,8 @@ impl Infer {
                             None => Err(Error::new(format!(
                                 "{} has no field {}",
                                 sname.data, f.data
-                            ))),
+                            ))
+                            .with_span_if_none(Some(f.to_span()))),
                         }
                     }
                     // 接收者类型是构造子值：索引参数优先，否则剥构造子类型取字段真实类型
@@ -2968,6 +3004,7 @@ impl Infer {
                                                     "no field {} on {}",
                                                     f.data, sname.data
                                                 ))
+                                                .with_span_if_none(Some(f.to_span()))
                                             })?
                                     };
                                     ty = self.closure_apply(decl, &closure, u);
@@ -2978,7 +3015,8 @@ impl Infer {
                                         None => Err(Error::new(format!(
                                             "{} has no field {}",
                                             sname.data, f.data
-                                        ))),
+                                        ))
+                                        .with_span_if_none(Some(f.to_span()))),
                                     };
                                 }
                             }
@@ -2996,7 +3034,8 @@ impl Infer {
                             Err(Error::new(format!(
                                 "cannot project field {} on `{}`",
                                 f.data, ty_disp
-                            )))
+                            ))
+                            .with_span_if_none(Some(f.to_span())))
                         }
                     },
                 }
@@ -3032,28 +3071,40 @@ impl Infer {
                 } else {
                     empty_span(())
                 };
-                let (i, t, tty) = match i {
-                    Either::Name(name) => {
-                        let infered = self.infer_expr(cxt, *t);
-                        let (t, tty) = self.insert_until_name(cxt, name, infered)?;
-                        (Icit::Impl, t, tty)
-                    }
-                    Either::Icit(Icit::Impl) => {
-                        let (t, tty) = self.infer_expr(cxt, *t)?;
-                        (Icit::Impl, t, tty)
-                    }
-                    Either::Icit(Icit::Expl) => {
-                        let infered = self.infer_expr(cxt, *t);
-                        let (t, tty) = self.insert_t(cxt, infered)?;
-                        (Icit::Expl, t, tty)
-                    }
+                // App 层的「被调函数不是 Π」类错误（含隐参插入失败 / icit 不符）
+                // 归因到函数子表达式（L13 `infer_expr` 的 t_span = t.to_span() 同口径），
+                // 而不是 union 整个 App（wrapper 的兜底只给无更具体 span 的错误）。
+                let fn_span = if self.source_path_id.is_some() {
+                    surface::raw_span_pref(&t_raw, self.source_path_id)
+                } else {
+                    empty_span(())
                 };
+                let (i, t, tty) = (|| -> Result<(Icit, Tm, Val), Error> {
+                    Ok(match i {
+                        Either::Name(name) => {
+                            let infered = self.infer_expr(cxt, *t);
+                            let (t, tty) = self.insert_until_name(cxt, name, infered)?;
+                            (Icit::Impl, t, tty)
+                        }
+                        Either::Icit(Icit::Impl) => {
+                            let (t, tty) = self.infer_expr(cxt, *t)?;
+                            (Icit::Impl, t, tty)
+                        }
+                        Either::Icit(Icit::Expl) => {
+                            let infered = self.infer_expr(cxt, *t);
+                            let (t, tty) = self.insert_t(cxt, infered)?;
+                            (Icit::Expl, t, tty)
+                        }
+                    })
+                })()
+                .map_err(|e| e.with_span_if_none(Some(fn_span)))?;
                 let (a, b_closure) = match self.force(decl, tty) {
                     Val::Pi(_, i_t, a, b_closure) => {
                         if i == i_t {
                             ((*a).clone(), b_closure)
                         } else {
-                            return Err(Error::new(format!("icit mismatch {i:?} {i_t:?}")));
+                            return Err(Error::new(format!("icit mismatch {i:?} {i_t:?}"))
+                                .with_span_if_none(Some(fn_span)));
                         }
                     }
                     tty => {
@@ -3100,7 +3151,8 @@ impl Infer {
                                 b_closure.clone(),
                             ),
                             tty,
-                        )?;
+                        )
+                        .map_err(|e| e.with_span_if_none(Some(fn_span)))?;
                         (a, b_closure)
                     }
                 };
@@ -3138,7 +3190,7 @@ impl Infer {
             }
 
             Raw::Let(x, a, t, u) => {
-                let a_is_hole = matches!(a.as_ref(), Raw::Hole);
+                let a_is_hole = matches!(a.as_ref(), Raw::Hole(_));
                 let a_checked = self.check_ty(cxt, *a)?;
                 let va = self.eval(decl, &cxt.env, &a_checked);
                 let t_checked = self.check(cxt, *t, va.clone())?;
@@ -3170,7 +3222,7 @@ impl Infer {
                 ))
             }
 
-            Raw::Hole => {
+            Raw::Hole(_) => {
                 let meta_ty = Val::U(0);
                 let new_meta = self.fresh_meta(decl, cxt, meta_ty.clone());
                 self.mark_hole_meta(&new_meta, cxt, &meta_ty);
