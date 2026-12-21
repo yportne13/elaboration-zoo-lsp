@@ -1017,7 +1017,7 @@ struct Verified[spec: CoreSpec] {
 2. **builder 钩子**：`module` macro 两个 typort arm 的 `_res` 传给 `mkInstanceIfParentCore`，`coreRecordStmt` 记录 `u.port := rhs` 为 `CoreConn`、
    并支持 `subSignal` 作为 RHS 的 `eInstOut`（`toCore` 失败后按 `subSignal` 查 `hTypeDecEq`）；blackbox/compat arm 不动；
 3. **安全网**：现有 `lowerTopTree` 对『有实例但未连接/未读取』的模块仍返回 Some；S3-C 后应收紧为 None（实例计数与连接校验）；
-4. 可选 S3-D：让 `u.y` 进入 typed 算子（`toCoreBitsOp` 等加 `subSignal` 分支）并扩展 refs 校验；
+4. S3-D（已落地，见 §26）：让 `u.y` 进入 typed 算子（`toCoreBitsOp` 等加 `subSignal` 分支）并扩展 refs 校验；
 5. 可选端口级量化 `HVals`（probe3 已通过），env-level 先行；
 6. 参数化实例/生成器仍受冻结宽度问题限制。
 
@@ -1233,7 +1233,7 @@ target/debug/l13a.exe check <file.typort> --full-prelude --json   # 看 verdict 
     `toCore[csig.ty] rhs` 必须 `Some x`，然后 `CoreConn.mk(port, corePack[csig.ty] x)` 追加进该实例 conns（不 last-wins）。
   - 其他 lhs：照旧按信号名找到 sig 再 `toCore`；`toCore` 失败时再试 `coreSubSignalOut[sig.ty] c rhs`：
     `rhs == subSignal(inst, port)` 查子 sig 必须 `dOut`、`hTypeDecEq` 为 yes（`castTExpr[childTy, sig.ty]`）
-    → 绑定 `eInstOut[hBits…] inst port`。只在直接赋值层兜底，`u.y + 1` 仍 `toCoreBitsOp` None → unsupported（S3-D 再做）。
+    → 绑定 `eInstOut[hBits…] inst port`。S3-C 时只在直接赋值层兜底；S3-D（§26）后算子也支持子输出。
 - `coreRecordStmt` 的其它构造子分支未变（`regAssign*` / non-assign 照旧 unsupported）。
 
 ### 25.3 `lowerCombCore` 的 instance 计数安全网
@@ -1260,7 +1260,7 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
   - 源码层次 `builderTop`：`let u = builderChildMux2.create; u.a := a; u.b := b; u.sel := sel; y := u.y` → `top_lowers`；
     `TopContract`/`topSatisfies(env) = childSatisfies (coreInstEnvByName topCore env "u")`，`topVerified`；
   - 负例（`rfl` 证 `false`）：`builderBadMissing`（缺 `u.sel`）、`builderBadDup`（`u.a` 重复连接）、
-    `builderCycle`（`u.a := y` + `y := u.y`）、`builderOpRhs`（`y := u.y + 1`，S3-C 不支持，留给 S3-D）；
+    `builderCycle`（`u.a := y` + `y := u.y`）、`builderOpRhs`（S3-C 时是负例，S3-D 已改成正例 `builderOpTop`）；
   - header-style 参数化子 `headerChildMux2[w: Nat]`（`create[8]`）→ `headerChild_lowers`；`headerTop` → `headerTop_lowers`。
 - 新 [tests/hdl_hierarchy_builder_tests.rs](tests/hdl_hierarchy_builder_tests.rs)：L13a full-prelude 输出含
   `hierarchy builder ok`、≥4 true rfl、≥4 false rfl；L13a Backend 无 ERROR。
@@ -1268,9 +1268,55 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 
 ### 25.6 残余
 
-- `u.y + 1` 这类「实例输出进 typed 算子」仍 None ⇒ S3-D。
+- S3-C 时「实例输出进 typed 算子」仍 None ⇒ 已在 S3-D（§26）支持。
 - `when` 内连接仍 unsupported（`c.frames` 非空直接 coreUnsupported）；when 内读子输出（`y := u.y`）可。
 - 子核心来自 `_res` 的 `lowerTopTree`：若子 module 本身 unsupported / 未连接，父也 unsupported（计数网 + 连接校验）。
 - 无环闭包 `fuel = succ (#defs)`：只看简单环（长度 ≤ defs），这是求解「target 是否可达」的完备判定式（不追踪 visited
   的重复展开会稍慢；但例子模块规模下无碍：gate 12.4s 左右，比修复前 +1s）。
 - `ModuleRegistry` 的 prelude 污染条目仍在（未修）；本切片不再读它。若将来要用它，先修它的装载期条目来源。
+
+---
+
+## 26. S3-D 结果（2026-12-21）：实例输出进入 typed 算子
+
+### 26.1 改动
+
+- `hdl-core.typort` 的三个算子转换器加 `case subSignal(inst, port) => Some (eInstOut inst port)`：
+  - `toCoreBitsOp[w]`（UInt/Bits 算术、位运算、比较、位选/切片/拼接/resize/移位、Cat 等）；
+  - `toCoreSIntOp[w]`（SInt 移位等）；
+  - `toCoreBool`（Bool 逻辑与比较）。
+- `toCore` 严格赋值转换器（用于 `y := rhs` 的 width-checked 路径）保持原样：
+  直接赋值 `y := u.y` 仍由 S3-C 的 `coreSubSignalOut` 兜底（先 `hTypeDecEq` 再 cast）；
+  strict 路径不加 subSignal 是因为 core 里 UInt/Bool 端口信号类型是 `hBits w`/`hBool`（不是 `hUInt w`），
+  由算子转换器（它已经知道 wrapper 的 `w`）造 `eInstOut` 才是正确 kind。
+- 算子转换失败仍保留 legacy binary/unary 节点（不新增报错）。
+
+### 26.2 安全性：已有 `coreDefsInstOK` 覆盖新 eInstOut
+
+算子产生的 `eInstOut` 会出现在 defs 的 `rhs` 里。`lowerValidatedCore` 的 `coreDefsInstOK` → `coreExprFacts` 的
+`eInstOut(inst, port)` arm 会检查：`coreInstFind core.insts inst` 存在、child sig 存在且 `dir == dOut`、
+`hTypeDecEq sig.ty t` 为 yes（自然包含宽度对齐）。因此不需要再写一份 refs 遍历；本切片用**锻造宽度**负例验证：
+`def forgedWide: UInt[16] = UInt.mk(None, subSignal("u","y"))` 强行把 8-bit 子输出包成 16-bit wrapper，
+`z := forgedWide + forgedWide` 让 `toCoreBitsOp[16]` 造出 `eInstOut[hBits 16]`，`hTypeDecEq (hBits 8) (hBits 16)`
+失败 → `isSomeCoreB (lowerTopTree ...) = false`（`builderBadOpWidth_ok`）。
+
+### 26.3 例子/测试
+
+`examples/hdl_hierarchy_builder.typort` 扩展：
+- `builderOpTop`（S3-D 正例）：`sum := u.y + b`、`band := u.y & u.y`、`lt := u.y < b` → `builderOp_lowers = true`；
+- Bool 路径：`builderBoolChild`（`x && y`）→ `builderBoolChild_lowers`；`builderBoolOpTop`（`v.z && x`）→ `builderBoolOp_lowers`；
+- SInt 路径：`builderSIntChild`（`y := a`）→ `builderSIntChild_lowers`；`builderSIntOpTop`（`v.y >> 1`）→ `builderSIntOp_lowers`；
+- 宽度型错负例 `builderBadOpWidth` → `badOpWidth_ok = false`；原 `builderOpRhs` 负例删除（S3-D 改成正例）。
+- `tests/hdl_hierarchy_builder_tests.rs` 更新计数断言：输出至少 7 个 true rfl、4 个 false rfl（连同前序 proof）。
+- `hdl_l13a_examples_gate` 仍 35 个示例；全部 16 个 L13a 测试通过。
+
+### 26.4 发现但不在本切片修的边界
+
+`u.y + 1` 这类**Nat 字面量**右操作数在 Typort 的 `Add[Nat, UInt[width]]` 实现里会经 `that.into` 留下一个
+宽度元变量未解（报错目标里可见 `?NNN` / `hBits ?NNN`）。S3-C/S3-D 的 typed 算子测试因此用同宽 UInt 变量作右 operand
+（`u.y + b`）而不是 `+ 1`。这个 meta 问题是 source typeclass 推断范畴，不是 subSignal 转换器的错误。
+遗留供后续清理：Nat 字面量到 UInt[width] 的 `into` 推断应当绑定到 receiver width（当前遗留 unsolved meta）。
+
+### 26.5 文档/提交
+
+- 本文件 §26；commit 文案见 git 历史。

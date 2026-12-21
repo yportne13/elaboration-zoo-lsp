@@ -23,7 +23,7 @@ fn real_hierarchy_builder_lowers_and_composes_on_l13a() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_hierarchy_builder.typort must elaborate under L13a");
     assert!(out.contains("hierarchy builder ok"), "marker missing: {out}");
-    assert!(out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 4, "positive lowering proofs missing: {out}");
+    assert!(out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 7, "positive lowering proofs missing: {out}");
     assert!(out.matches("Eq[Boolean]::refl(Boolean::false)").count() >= 4, "negative validation proofs missing: {out}");
     let uri = Url::parse("file:///hdl_hierarchy_builder.typort").unwrap();
     let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);

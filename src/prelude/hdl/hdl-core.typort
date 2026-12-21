@@ -1254,6 +1254,7 @@ def toCoreBool(e: Expr): Option[TExpr hBool] =
         case createReg(name) => Some (coreVar[hBool] name)
         case createOutReg(name) => Some (coreVar[hBool] name)
         case literal(v) => Some (eBool (natNonZero v))
+        case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
 
@@ -1277,6 +1278,7 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
             case yes(h) => Some (coreVarBits[w, w2] n h)
             case no(_) => None
         }
+        case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
 
@@ -1323,6 +1325,7 @@ def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
             case yes(h) => Some (coreVarSInt[w, w2] n h)
             case no(_) => None
         }
+        case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
 
@@ -1340,6 +1343,7 @@ def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
         case createInWidth(n, _) => Some (coreVar[hBits w] n)
         case createOutWidth(n, _) => Some (coreVar[hBits w] n)
         case createInOutWidth(n, _) => Some (coreVar[hBits w] n)
+        case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
 
@@ -1351,6 +1355,7 @@ def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
         case createSIntInWidth(n, _) => Some (coreVar[hSInt w] n)
         case createSIntOutWidth(n, _) => Some (coreVar[hSInt w] n)
         case createSIntInOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
 
