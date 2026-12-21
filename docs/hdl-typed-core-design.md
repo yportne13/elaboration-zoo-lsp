@@ -1424,3 +1424,26 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
   lower proof 仍通过；全部 11 suite / 18 tests / gate 37 示例通过。
 
 残余：`SInt / %`、slice/Cat/abs、kind cast 仍 legacy；SInt 行为 rfl 契约尚未新增。
+
+---
+
+## 30. SInt 行为级契约（2026-12-21）：rfl 证明 builder 输出与结构语义一致
+
+按 [hdl-typed-core-sint-design.md](hdl-typed-core-sint-design.md) §7 草案落地新的行为级合同（不只 lowering）：
+
+- 新 [examples/hdl_sint_proof.typort](examples/hdl_sint_proof.typort)：
+  - `sintArith8`：`sum := a + b`、`diff := a - b`、`band := a & b`、`bor := a | b`、`bxor := a ^ b`、
+    `bnot := ~a`、`yneg := a.neg`；每个输出用 `Eq (builtOutSIntN[8] … "sum") (sbinBits sbAdd a b)` 形式的
+    `rfl` 证明（7 条）；`sintArith8_lowers = rfl`；
+  - `sintCmp4`：`lt/le/gt/ge := a < b` 等 4 个布尔输出，各自 `Eq (builtOutBoolP … ) (scmpBool[4] scX a b)` rfl
+    （4 条）；`sintCmp4_lowers = rfl`；
+  - `sintResize4to8`：`z := a.resize[8]`（符号扩展）与 `t := a.resize[3]`（截断）各一条
+    `Eq … (resizeSBits a 8/3) = rfl`（2 条）；`sintResize4to8_lowers = rfl`。
+  - helper：`coreOutSIntN[w]`（`coreOut[hSInt w]` 的 Vec 投影，无值→zeros）、`builtOutSIntN`/`builtOutBoolP`
+    （Option 包装投影）、`coreSInt8Val`/`coreSInt4Val`（`natDecEq` 值注入）。
+- 新 [tests/hdl_sint_proof_tests.rs](tests/hdl_sint_proof_tests.rs)：L13a full-prelude marker、≥5 个 Boolean 证明输出、
+  ≥9 条 `Eq[Vec[Boolean]]::refl` 输出、L13a Backend 无 ERROR。
+- `hdl_l13a_examples_gate` 新增该示例 → **38 个示例**；全套 L13a：**12 个 suite、19 个测试通过**。
+
+这些 rfl 直接验证 `coreEvalQuery` 的 SInt 语义与 `sbinBits/scmpBool/resizeSBits` 一致（含 `neg = 0 - x`、
+有符号比较 order、符号扩展）。乘法/移位仍只经 lowering 证明，未新增行为 rfl（乘法走 bitsToNat/nat 乘，仍受问题 A 约束）。

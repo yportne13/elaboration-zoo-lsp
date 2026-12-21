@@ -1,0 +1,208 @@
+// ============================================================
+// SInt P0 behavior-level contracts: rfl proofs that typed core
+// denotation matches structural signed semantics on actual
+// builder-lowered modules (L13a full prelude).
+// ============================================================
+
+def isSomeCoreP(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+module sintArith8 {
+    input a = SInt[8]
+    input b = SInt[8]
+    output sum = SInt[8]
+    output diff = SInt[8]
+    output band = SInt[8]
+    output bor = SInt[8]
+    output bxor = SInt[8]
+    output bnot = SInt[8]
+    output yneg = SInt[8]
+    sum := a + b
+    diff := a - b
+    band := a & b
+    bor := a | b
+    bxor := a ^ b
+    bnot := ~a
+    yneg := a.neg
+}
+
+def sintArith8Built: Option[CombCore] = lowerTopTree(sintArith8.create.tree)
+def sintArith8_lowers: Eq (isSomeCoreP sintArith8Built) true = rfl
+
+def coreSInt8Val[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hSInt w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hSInt 8, hSInt w] (cong (x => hSInt x) (symm h)) (vSInt(8, bits)))
+        case no(_) => None
+    }
+
+def envSIntArith8(a: Vec[Boolean] 8, b: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreSInt8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hSInt w)
+                }
+                case false => zeroVal (hSInt w)
+            }
+        }
+    }
+
+def coreOutSIntN[w: Nat](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match coreOut[hSInt w] core env name {
+        case None => zeros[w]
+        case Some(v) => match v {
+            case vSInt(_, bits) => bits
+        }
+    }
+
+def builtOutSIntN[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutSIntN[w] c env name
+        case None => zeros[w]
+    }
+
+def builtOutBoolP(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match o {
+        case Some(c) => coreOutBool c env name
+        case None => false
+    }
+
+def SIntArith8SumSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "sum") (sbinBits sbAdd a b)
+def SIntArith8DiffSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "diff") (sbinBits sbSub a b)
+def SIntArith8BandSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "band") (sbinBits sbAnd a b)
+def SIntArith8BorSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "bor") (sbinBits sbOr a b)
+def SIntArith8BxorSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "bxor") (sbinBits sbXor a b)
+def SIntArith8BnotSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "bnot") (bitsNot a)
+def SIntArith8NegSpec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 =
+    Eq (builtOutSIntN[8] sintArith8Built (envSIntArith8 a b) "yneg") (snegBits a)
+
+def sintArith8_sum_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8SumSpec a b = rfl
+def sintArith8_diff_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8DiffSpec a b = rfl
+def sintArith8_band_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8BandSpec a b = rfl
+def sintArith8_bor_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8BorSpec a b = rfl
+def sintArith8_bxor_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8BxorSpec a b = rfl
+def sintArith8_bnot_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8BnotSpec a b = rfl
+def sintArith8_neg_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntArith8NegSpec a b = rfl
+
+module sintCmp4 {
+    input a = SInt[4]
+    input b = SInt[4]
+    output lt = Bool
+    output le = Bool
+    output gt = Bool
+    output ge = Bool
+    lt := a < b
+    le := a <= b
+    gt := a > b
+    ge := a >= b
+}
+
+def sintCmp4Built: Option[CombCore] = lowerTopTree(sintCmp4.create.tree)
+def sintCmp4_lowers: Eq (isSomeCoreP sintCmp4Built) true = rfl
+
+def coreSInt4Val[w: Nat](bits: Vec[Boolean] 4): Option[HVal (hSInt w)] =
+    match natDecEq w 4 {
+        case yes(h) => Some (castHVal[hSInt 4, hSInt w] (cong (x => hSInt x) (symm h)) (vSInt(4, bits)))
+        case no(_) => None
+    }
+
+def envSIntCmp4(a: Vec[Boolean] 4, b: Vec[Boolean] 4): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt4Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreSInt4Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hSInt w)
+                }
+                case false => zeroVal (hSInt w)
+            }
+        }
+    }
+
+def SIntCmp4LtSpec(a: Vec[Boolean] 4, b: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintCmp4Built (envSIntCmp4 a b) "lt") (scmpBool[4] scLt a b)
+def SIntCmp4LeSpec(a: Vec[Boolean] 4, b: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintCmp4Built (envSIntCmp4 a b) "le") (scmpBool[4] scLe a b)
+def SIntCmp4GtSpec(a: Vec[Boolean] 4, b: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintCmp4Built (envSIntCmp4 a b) "gt") (scmpBool[4] scGt a b)
+def SIntCmp4GeSpec(a: Vec[Boolean] 4, b: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintCmp4Built (envSIntCmp4 a b) "ge") (scmpBool[4] scGe a b)
+
+def sintCmp4_lt_ok(a: Vec[Boolean] 4, b: Vec[Boolean] 4): SIntCmp4LtSpec a b = rfl
+def sintCmp4_le_ok(a: Vec[Boolean] 4, b: Vec[Boolean] 4): SIntCmp4LeSpec a b = rfl
+def sintCmp4_gt_ok(a: Vec[Boolean] 4, b: Vec[Boolean] 4): SIntCmp4GtSpec a b = rfl
+def sintCmp4_ge_ok(a: Vec[Boolean] 4, b: Vec[Boolean] 4): SIntCmp4GeSpec a b = rfl
+
+module sintResize4to8 {
+    input a = SInt[4]
+    output z = SInt[8]
+    output t = SInt[3]
+    z := a.resize[8]
+    t := a.resize[3]
+}
+
+def sintResize4to8Built: Option[CombCore] = lowerTopTree(sintResize4to8.create.tree)
+def sintResize4to8_lowers: Eq (isSomeCoreP sintResize4to8Built) true = rfl
+
+def envSIntResize4(a: Vec[Boolean] 4): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt4Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def SIntResize4to8ZSpec(a: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutSIntN[8] sintResize4to8Built (envSIntResize4 a) "z") (resizeSBits a 8)
+def SIntResize4to8TSpec(a: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutSIntN[3] sintResize4to8Built (envSIntResize4 a) "t") (resizeSBits a 3)
+
+def sintResize4to8_z_ok(a: Vec[Boolean] 4): SIntResize4to8ZSpec a = rfl
+def sintResize4to8_t_ok(a: Vec[Boolean] 4): SIntResize4to8TSpec a = rfl
+
+println(sintArith8_lowers)
+println(sintCmp4_lowers)
+println(sintResize4to8_lowers)
+println(sintArith8_sum_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_diff_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_band_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_bor_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_bxor_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_bnot_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintArith8_neg_ok (natToBits[8] 3) (natToBits[8] 5))
+println(sintCmp4_lt_ok (natToBits[4] 3) (natToBits[4] 5))
+println(sintCmp4_le_ok (natToBits[4] 3) (natToBits[4] 5))
+println(sintCmp4_gt_ok (natToBits[4] 3) (natToBits[4] 5))
+println(sintCmp4_ge_ok (natToBits[4] 3) (natToBits[4] 5))
+println(sintResize4to8_z_ok (natToBits[4] 3))
+println(sintResize4to8_t_ok (natToBits[4] 3))
+println("sint proof ok")
