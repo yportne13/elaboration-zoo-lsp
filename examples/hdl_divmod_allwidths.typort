@@ -1,0 +1,346 @@
+// ============================================================
+// UInt / SInt division & remainder — all-width (∀ w) theorems
+// ============================================================
+//
+// Companion to examples/hdl_divmod_proof.typort (4-bit exhaustive table,
+// typed-core lowering and contracts) and docs/hdl-divmod-design.md.
+// Everything here is proved in Typort for an ARBITRARY width `w` by
+// structural induction on w (Nat) / the LSB-first bit vectors; nothing is
+// specific to 4 bits and nothing is trusted.
+//
+// Main theorem:
+//   dmwUDivLt : bitsCmp a b = cLt  ==>  udivmodBits a b = (zeros w, a)
+// i.e. if a < b (unsigned) then a/b = 0 and a%b = a for every width w.
+//
+// Supporting chain (all ∀w):
+//   dmwPow2Succ : pow2Nat w = succ (dmwPow2Pred w)  (the fuel is non-zero)
+//   dmwZeroMin  : bitsCmp x (zeros w) = cLt  -> Void  (zero is the minimum)
+//   dmwLtNonzero: bitsCmp a b = cLt -> bitsIsZero b = false
+//   dmwUDivZero / dmwSDivZero / dmwSRemZero : x / 0 = 0, x % 0 = 0 (total)
+//   dmwSdivNonneg / dmwSremNonneg : for non-negative x,y (bitsMsb=false)
+//     the signed operations agree with the unsigned ones (y non-zero)
+//   dmwSDivLtNonneg / dmwSRemLtNonneg : the a<b corollary for SInt
+//
+// Proof machinery (all local, prelude untouched):
+//  * dmwCmpCons / dmwIsZeroBool mirror bitsCmp / bitsIsZero on constructors,
+//    so pattern matching on `Cmp` constants needs no case analysis on the
+//    neutral comparison result itself.
+//  * `match` only refines a *rigid variable*.  To inspect a computed Cmp
+//    we bind it through a lambda (fresh variable) carrying an explicit
+//    equality; for structural recursion the induction hypothesis is passed
+//    as an argument to the step lemma (dmwZeroMinStep, dmwLtNZStep).
+//  * Rewrites use `subst` along propositional equalities (fuel successor
+//    form, bitsIsZero = false, bitsMsb = false, ...).
+//
+// NOTE on surface syntax / L13a: use explicit implicit args (`pow2Nat[k]`),
+// write `Tuple2.mk a b` instead of the tuple literal in an Eq type
+// annotation, and keep the constructor case order identical to the prelude
+// function you want to unfold against (conversion compares the match
+// branches in order).  `by` is a keyword, hence the `byy` variable.
+// ============================================================
+
+// ---------- comparison helpers (constructors of Cmp) ----------
+
+def dmwIsLt(c: Cmp): Type 0 = match c {
+    case cLt => Unit
+    case cEq => Void
+    case cGt => Void
+}
+def dmwLtAbsurd(c: Cmp, h: Eq c cLt): dmwIsLt c = subst[Cmp, dmwIsLt] (symm h) unit
+def dmwCmpCons(a0: Boolean, b0: Boolean, c: Cmp): Cmp = match c {
+    case cEq => bitCmp1 a0 b0
+    case cLt => cLt
+    case cGt => cGt
+}
+def dmwIsZeroBool(c: Cmp): Boolean = match c {
+    case cLt => false
+    case cEq => true
+    case cGt => false
+}
+def dmwIsZeroCons(b0: Boolean, c: Cmp): Boolean = dmwIsZeroBool (dmwCmpCons b0 false c)
+def dmwNZProp(c: Cmp): Type 0 = Eq (dmwIsZeroBool c) false
+def dmwBoolIsTrue(b: Boolean): Type 0 = match b {
+    case true => Unit
+    case false => Void
+}
+def dmwTrueNotFalse(h: Eq true false): Void = subst[Boolean, dmwBoolIsTrue] h unit
+
+def dmwZeroMinStep(k: Nat, xs: Vec[Boolean] k, b: Boolean, e: Cmp,
+                   ih: Eq (bitsCmp xs (zeros[k])) cLt -> Void,
+                   hce: Eq e (bitsCmp xs (zeros[k])),
+                   hl: Eq (dmwCmpCons b false e) cLt): Void =
+    match e {
+        case cLt => ih (symm hce)
+        case cEq => match b {
+            case false => dmwLtAbsurd cEq hl
+            case true => dmwLtAbsurd cGt hl
+        }
+        case cGt => dmwLtAbsurd cGt hl
+    }
+
+def dmwZeroMin(w: Nat, x: Vec[Boolean] w, h: Eq (bitsCmp x (zeros[w])) cLt): Void =
+    match w {
+        case zero => match x {
+            case nil => dmwLtAbsurd cEq h
+        }
+        case succ(k) => match x {
+            case cons(b, xs) =>
+                dmwZeroMinStep(k, xs, b, bitsCmp xs (zeros[k]), hh => dmwZeroMin(k, xs, hh), rfl, h)
+        }
+    }
+
+// ---------- bitsIsZero is preserved by cons (needed for the lt -> nonzero step) ----------
+// bitsIsZero bs = false ==> bitsIsZero (cons b0 bs) = false
+def dmwNZsucc(k: Nat, bs: Vec[Boolean] k, b0: Boolean, cc: Cmp, hb: Eq (dmwIsZeroBool cc) false): Eq (dmwIsZeroCons b0 cc) false =
+    match cc {
+        case cLt => rfl
+        case cEq => match b0 {
+            case false => hb
+            case true => rfl
+        }
+        case cGt => rfl
+    }
+
+def dmwNZeqTrue(k: Nat, bs: Vec[Boolean] k, cc: Cmp, hce: Eq cc (bitsCmp bs (zeros[k]))): Eq (dmwIsZeroCons true cc) false =
+    match cc {
+        case cLt => absurd[Eq (dmwIsZeroCons true cLt) false] (dmwZeroMin(k, bs, symm hce))
+        case cEq => rfl
+        case cGt => rfl
+    }
+
+def dmwLtNZStep(k: Nat, as: Vec[Boolean] k, bs: Vec[Boolean] k, a0: Boolean, b0: Boolean,
+                e: Cmp, cc: Cmp,
+                hcc: Eq cc (bitsCmp bs (zeros[k])),
+                ih: Eq e cLt -> Eq (bitsIsZero bs) false,
+                hl: Eq (dmwCmpCons a0 b0 e) cLt): Eq (dmwIsZeroCons b0 cc) false =
+    match e {
+        case cLt => dmwNZsucc(k, bs, b0, cc, subst[Cmp, dmwNZProp] (symm hcc) (ih rfl))
+        case cEq => match a0 {
+            case false => match b0 {
+                case false => absurd[Eq (dmwIsZeroCons false cc) false] (dmwLtAbsurd cEq hl)
+                case true => dmwNZeqTrue(k, bs, cc, hcc)
+            }
+            case true => match b0 {
+                case false => absurd[Eq (dmwIsZeroCons false cc) false] (dmwLtAbsurd cGt hl)
+                case true => absurd[Eq (dmwIsZeroCons true cc) false] (dmwLtAbsurd cEq hl)
+            }
+        }
+        case cGt => absurd[Eq (dmwIsZeroCons b0 cc) false] (dmwLtAbsurd cGt hl)
+    }
+
+def dmwLtNonzero(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, h: Eq (bitsCmp a b) cLt): Eq (bitsIsZero b) false =
+    match w {
+        case zero => match a {
+            case nil => match b {
+                case nil => absurd[Eq (bitsIsZero nil) false] (dmwLtAbsurd cEq h)
+            }
+        }
+        case succ(k) => match a {
+            case cons(a0, as) => match b {
+                case cons(b0, bs) =>
+                    dmwLtNZStep(k, as, bs, a0, b0, bitsCmp as bs, bitsCmp bs (zeros[k]), rfl,
+                                hh => dmwLtNonzero(k, as, bs, hh), h)
+            }
+        }
+    }
+
+// ---------- the fuel pow2Nat w is always a successor ----------
+// pow2Nat is always a successor (fuel is non-empty).
+def dmwPow2Pred(w: Nat): Nat = match w {
+    case zero => zero
+    case succ(k) => nat_add (dmwPow2Pred k) (pow2Nat[k])
+}
+def dmwPow2Succ(w: Nat): Eq (pow2Nat[w]) (succ (dmwPow2Pred w)) =
+    match w {
+        case zero => rfl
+        case succ(k) => trans (cong (nat_add (pow2Nat[k])) (dmwPow2Succ k)) (cong_succ (add_comm (pow2Nat[k]) (dmwPow2Pred k)))
+    }
+
+// ---------- main theorem: a < b ==> udivmodBits a b = (0, a) ----------
+// The cmp continuation of udivmodFuel after the fuel successor step (q = zeros w).
+def dmwFuelCont(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, f: Nat, c: Cmp): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match c {
+        case cLt => (zeros[w], a)
+        case cEq => udivmodFuel[w] f (bitsSub a b) b (bitsAdd (zeros[w]) (oneBits[w]))
+        case cGt => udivmodFuel[w] f (bitsSub a b) b (bitsAdd (zeros[w]) (oneBits[w]))
+    }
+
+def dmwFuelCmpProp(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, f: Nat, c: Cmp): Type 0 =
+    Eq (dmwFuelCont w a b f c) (Tuple2.mk (zeros[w]) a)
+
+def dmwFuelNatProp(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, f: Nat): Type 0 =
+    Eq (udivmodFuel[w] f a b (zeros[w])) (Tuple2.mk (zeros[w]) a)
+
+def dmwUdivZeroBody(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, x: Boolean): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match x {
+        case true => (zeros[w], zeros[w])
+        case false => udivmodFuel[w] (pow2Nat[w]) a b (zeros[w])
+    }
+
+def dmwBitsZeroProp(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, x: Boolean): Type 0 =
+    Eq (dmwUdivZeroBody w a b x) (Tuple2.mk (zeros[w]) a)
+
+def dmwUDivLt(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, h: Eq (bitsCmp a b) cLt): Eq (udivmodBits a b) (Tuple2.mk (zeros[w]) a) =
+    let hz = dmwLtNonzero(w, a, b, h);
+    let p_succ = subst[Cmp, dmwFuelCmpProp w a b (dmwPow2Pred w)] (symm h) rfl;
+    let p_false = subst[Nat, dmwFuelNatProp w a b] (symm (dmwPow2Succ w)) p_succ;
+    subst[Boolean, dmwBitsZeroProp w a b] (symm hz) p_false
+
+
+// ---------- divisor 0 is total (0,0) for every width, UInt and SInt ----------
+// all-zero vectors compare equal at every width; so divisor 0 is detected.
+def dmwCmpZeros(w: Nat): Eq (bitsCmp (zeros[w]) (zeros[w])) cEq =
+    match w {
+        case zero => rfl
+        case succ(k) => cong (dmwCmpCons false false) (dmwCmpZeros k)
+    }
+
+def dmwIsZeroZeros(w: Nat): Eq (bitsIsZero (zeros[w])) true =
+    cong dmwIsZeroBool (dmwCmpZeros w)
+
+def dmwUdivZeroProp(w: Nat, a: Vec[Boolean] w, x: Boolean): Type 0 =
+    Eq (dmwUdivZeroBody w a (zeros[w]) x) (Tuple2.mk (zeros[w]) (zeros[w]))
+
+// all-widths total divisor-zero law: a / 0 = 0 and a % 0 = 0.
+def dmwUDivZero(w: Nat, a: Vec[Boolean] w): Eq (udivmodBits a (zeros[w])) (Tuple2.mk (zeros[w]) (zeros[w])) =
+    subst[Boolean, dmwUdivZeroProp w a] (symm (dmwIsZeroZeros w)) rfl
+
+def dmwSdivZeroBody(w: Nat, x: Vec[Boolean] w, c: Boolean): Vec[Boolean] w =
+    match c {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits (zeros[w]));
+            let q = p._1;
+            let sx = bitsMsb x;
+            let sy = bitsMsb (zeros[w]);
+            match sx ^ sy {
+                case true => bitsSub (zeros[w]) q
+                case false => q
+            }
+    }
+
+def dmwSremZeroBody(w: Nat, x: Vec[Boolean] w, c: Boolean): Vec[Boolean] w =
+    match c {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits (zeros[w]));
+            let r = p._2;
+            match bitsMsb x {
+                case true => bitsSub (zeros[w]) r
+                case false => r
+            }
+    }
+
+def dmwSdivZeroProp(w: Nat, x: Vec[Boolean] w, c: Boolean): Type 0 = Eq (dmwSdivZeroBody w x c) (zeros[w])
+def dmwSremZeroProp(w: Nat, x: Vec[Boolean] w, c: Boolean): Type 0 = Eq (dmwSremZeroBody w x c) (zeros[w])
+def dmwSDivZero(w: Nat, x: Vec[Boolean] w): Eq (sdivBits x (zeros[w])) (zeros[w]) =
+    subst[Boolean, dmwSdivZeroProp w x] (symm (dmwIsZeroZeros w)) rfl
+def dmwSRemZero(w: Nat, x: Vec[Boolean] w): Eq (sremBits x (zeros[w])) (zeros[w]) =
+    subst[Boolean, dmwSremZeroProp w x] (symm (dmwIsZeroZeros w)) rfl
+
+
+// ---------- signed non-negative agreement ----------
+def dmwAbsBody(w: Nat, x: Vec[Boolean] w, b: Boolean): Vec[Boolean] w =
+    match b {
+        case true => bitsSub (zeros[w]) x
+        case false => x
+    }
+def dmwAbsProp(w: Nat, x: Vec[Boolean] w, b: Boolean): Type 0 = Eq (dmwAbsBody w x b) x
+def dmwAbsNonneg(w: Nat, x: Vec[Boolean] w, h: Eq (bitsMsb x) false): Eq (sabsBits x) x =
+    subst[Boolean, dmwAbsProp w x] (symm h) rfl
+
+def dmwSabsGen(w: Nat, x: Vec[Boolean] w, b: Boolean): Vec[Boolean] w =
+    match b {
+        case true => bitsSub (zeros[w]) x
+        case false => x
+    }
+
+def dmwSdivGenBody(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, bx: Boolean, byy: Boolean, cz: Boolean): Vec[Boolean] w =
+    match cz {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (dmwSabsGen w x bx) (dmwSabsGen w y byy);
+            let q = p._1;
+            match bx ^ byy {
+                case true => bitsSub (zeros[w]) q
+                case false => q
+            }
+    }
+
+def dmwSremGenBody(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, bx: Boolean, byy: Boolean, cz: Boolean): Vec[Boolean] w =
+    match cz {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (dmwSabsGen w x bx) (dmwSabsGen w y byy);
+            let r = p._2;
+            match bx {
+                case true => bitsSub (zeros[w]) r
+                case false => r
+            }
+    }
+
+def dmwSdivGenProp(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, bx: Boolean, byy: Boolean, cz: Boolean): Type 0 =
+    Eq (dmwSdivGenBody w x y bx byy cz) (udivBits x y)
+def dmwSremGenProp(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, bx: Boolean, byy: Boolean, cz: Boolean): Type 0 =
+    Eq (dmwSremGenBody w x y bx byy cz) (uremBits x y)
+
+def dmwSdivPropX(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSdivGenProp w x y b false false
+def dmwSdivPropY(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSdivGenProp w x y (bitsMsb x) b false
+def dmwSdivPropZ(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSdivGenProp w x y (bitsMsb x) (bitsMsb y) b
+def dmwSremPropX(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSremGenProp w x y b false false
+def dmwSremPropY(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSremGenProp w x y (bitsMsb x) b false
+def dmwSremPropZ(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w, b: Boolean): Type 0 =
+    dmwSremGenProp w x y (bitsMsb x) (bitsMsb y) b
+
+def dmwSdivNonneg(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w,
+                  hx: Eq (bitsMsb x) false, hy: Eq (bitsMsb y) false, hz: Eq (bitsIsZero y) false):
+    Eq (sdivBits x y) (udivBits x y) =
+    let p0: dmwSdivGenProp w x y false false false = rfl;
+    let p1 = subst[Boolean, dmwSdivPropX w x y] (symm hx) p0;
+    let p2 = subst[Boolean, dmwSdivPropY w x y] (symm hy) p1;
+    subst[Boolean, dmwSdivPropZ w x y] (symm hz) p2
+
+def dmwSremNonneg(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w,
+                  hx: Eq (bitsMsb x) false, hy: Eq (bitsMsb y) false, hz: Eq (bitsIsZero y) false):
+    Eq (sremBits x y) (uremBits x y) =
+    let p0: dmwSremGenProp w x y false false false = rfl;
+    let p1 = subst[Boolean, dmwSremPropX w x y] (symm hx) p0;
+    let p2 = subst[Boolean, dmwSremPropY w x y] (symm hy) p1;
+    subst[Boolean, dmwSremPropZ w x y] (symm hz) p2
+
+
+def dmwFst(w: Nat): Tuple2[Vec[Boolean] w, Vec[Boolean] w] -> Vec[Boolean] w = p => p._1
+def dmwSnd(w: Nat): Tuple2[Vec[Boolean] w, Vec[Boolean] w] -> Vec[Boolean] w = p => p._2
+
+// Corollaries: a < b gives quotient 0, remainder a (UInt); for non-negative
+// signed operands the signed operations agree with the unsigned ones.
+def dmwUDivLtQ(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, h: Eq (bitsCmp a b) cLt):
+    Eq (udivBits a b) (zeros[w]) =
+    cong (dmwFst w) (dmwUDivLt w a b h)
+
+def dmwURemLtR(w: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, h: Eq (bitsCmp a b) cLt):
+    Eq (uremBits a b) a =
+    cong (dmwSnd w) (dmwUDivLt w a b h)
+
+def dmwSDivLtNonneg(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w,
+                    hx: Eq (bitsMsb x) false, hy: Eq (bitsMsb y) false, h: Eq (bitsCmp x y) cLt):
+    Eq (sdivBits x y) (zeros[w]) =
+    trans (dmwSdivNonneg w x y hx hy (dmwLtNonzero w x y h)) (cong (dmwFst w) (dmwUDivLt w x y h))
+
+def dmwSRemLtNonneg(w: Nat, x: Vec[Boolean] w, y: Vec[Boolean] w,
+                    hx: Eq (bitsMsb x) false, hy: Eq (bitsMsb y) false, h: Eq (bitsCmp x y) cLt):
+    Eq (sremBits x y) x =
+    trans (dmwSremNonneg w x y hx hy (dmwLtNonzero w x y h)) (cong (dmwSnd w) (dmwUDivLt w x y h))
+
+// Concrete self-check at width 2: 1 < 2 in UInt[2].
+def dmwTwoBits(a: Boolean, b: Boolean): Vec[Boolean] 2 = cons(a, cons(b, nil))
+def dmwV1: Vec[Boolean] 2 = dmwTwoBits(true, false)
+def dmwV2: Vec[Boolean] 2 = dmwTwoBits(false, true)
+def dmwDemo: Eq (udivBits dmwV1 dmwV2) (zeros[2]) = dmwUDivLtQ(2, dmwV1, dmwV2, rfl)
+println(dmwDemo)
+println("hdl_divmod_allwidths ok")
