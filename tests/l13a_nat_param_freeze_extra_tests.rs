@@ -267,8 +267,8 @@ fn parameterized_module_chain_ops_regnext_width_and_create8_output_are_correct()
         "  output wire [7:0] r,",
         "  reg [7:0] d;",
         "  assign y = ((a + 1) + 1);",
-        "  assign z = ((s + 1) + 1);",
-        "  assign f = ((a < b) && (a == b));",
+        "  assign z = ((s + 8'sd1) + 8'sd1);",
+        "  assign f = (($unsigned(a) < $unsigned(b)) && (a == b));",
         "  assign r = d;",
     ] {
         assert!(

@@ -1,0 +1,157 @@
+// ============================================================
+// typed-core print fix probe:
+//   1) eSIntLit(w,bits) must print a width-carrying signed literal.
+//      SInt[4] literal 9 is bit pattern 1001 = -7; it now prints
+//      `4'sd9` (`$signed(9)` would be a 32-bit +9).
+//   2) unsigned-semantics operators pin `$unsigned(...)` on their
+//      operands: after `sa.asUInt` the text still names the signed
+//      wire `sa`, so a bare `(sa < sb)` / `(sa >> 1)` would use
+//      Verilog's signed semantics for the operator.
+// ============================================================
+
+def isSomeCoreP(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+// ---- 1. sized signed literal in a comparison ----
+module sintLitCmp4 {
+    input s = SInt[4]
+    output lt0 = Bool
+    output lt9 = Bool
+    lt0 := s < 0
+    lt9 := s < 9
+}
+
+def sintLitCmp4Built: Option[CombCore] = lowerTopTree(sintLitCmp4.create.tree)
+def sintLitCmp4_lowers: Eq (isSomeCoreP sintLitCmp4Built) true = rfl
+
+def coreSInt4ValP[w: Nat](bits: Vec[Boolean] 4): Option[HVal (hSInt w)] =
+    match natDecEq w 4 {
+        case yes(h) => Some (castHVal[hSInt 4, hSInt w] (cong (x => hSInt x) (symm h)) (vSInt(4, bits)))
+        case no(_) => None
+    }
+
+def envLit4(s: Vec[Boolean] 4): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "s") {
+            case true => match coreSInt4ValP[w] s {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def builtOutBoolP(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match o {
+        case Some(c) => coreOutBool c env name
+        case None => false
+    }
+
+def SIntLit4Lt0Spec(s: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintLitCmp4Built (envLit4 s) "lt0") (scmpBool[4] scLt s (natToBits[4] 0))
+def SIntLit4Lt9Spec(s: Vec[Boolean] 4): Type 0 =
+    Eq (builtOutBoolP sintLitCmp4Built (envLit4 s) "lt9") (scmpBool[4] scLt s (natToBits[4] 9))
+
+def sintLitCmp4_lt0_ok(s: Vec[Boolean] 4): SIntLit4Lt0Spec s = rfl
+def sintLitCmp4_lt9_ok(s: Vec[Boolean] 4): SIntLit4Lt9Spec s = rfl
+
+// ---- 2. unsigned compare / logical right shift after asUInt ----
+module sintCastCmpShr4 {
+    input sa = SInt[4]
+    input sb = SInt[4]
+    input sh = UInt[3]
+    output lt = Bool
+    output ge = Bool
+    output shr = UInt[4]
+    output shrv = UInt[4]
+    lt := sa.asUInt < sb.asUInt
+    ge := sa.asUInt >= sb.asUInt
+    shr := sa.asUInt >> 1
+    shrv := sa.asUInt |>> sh
+}
+
+def sintCastCmpShr4Built: Option[CombCore] = lowerTopTree(sintCastCmpShr4.create.tree)
+def sintCastCmpShr4_lowers: Eq (isSomeCoreP sintCastCmpShr4Built) true = rfl
+
+def coreBits3ValP[w: Nat](bits: Vec[Boolean] 3): Option[HVal (hBits w)] =
+    match natDecEq w 3 {
+        case yes(h) => Some (castHVal[hBits 3, hBits w] (cong (x => hBits x) (symm h)) (vBits(3, bits)))
+        case no(_) => None
+    }
+
+def envCast4(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "sh") {
+            case true => match coreBits3ValP[w] sh {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "sa") {
+            case true => match coreSInt4ValP[w] sa {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => match str_eq(name, "sb") {
+                case true => match coreSInt4ValP[w] sb {
+                    case Some(v) => v
+                    case None => zeroVal (hSInt w)
+                }
+                case false => zeroVal (hSInt w)
+            }
+        }
+    }
+
+def builtOutBitsP[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutBits[w] c env name
+        case None => zeros[w]
+    }
+
+def CastCmpShr4LtSpec(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBoolP sintCastCmpShr4Built (envCast4 sa sb sh) "lt") (ucmpBits ucLt sa sb)
+def CastCmpShr4GeSpec(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBoolP sintCastCmpShr4Built (envCast4 sa sb sh) "ge") (ucmpBits ucGe sa sb)
+def CastCmpShr4ShrSpec(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsP[4] sintCastCmpShr4Built (envCast4 sa sb sh) "shr") (shiftRightBits sa 1)
+def CastCmpShr4ShrvSpec(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): Type 0 =
+    Eq (builtOutBitsP[4] sintCastCmpShr4Built (envCast4 sa sb sh) "shrv") (shiftRightBitsVar sa sh)
+
+def sintCastCmpShr4_lt_ok(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): CastCmpShr4LtSpec sa sb sh = rfl
+def sintCastCmpShr4_ge_ok(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): CastCmpShr4GeSpec sa sb sh = rfl
+def sintCastCmpShr4_shr_ok(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): CastCmpShr4ShrSpec sa sb sh = rfl
+def sintCastCmpShr4_shrv_ok(sa: Vec[Boolean] 4, sb: Vec[Boolean] 4, sh: Vec[Boolean] 3): CastCmpShr4ShrvSpec sa sb sh = rfl
+
+// Top-level when conditions go through cirCondVL, whose eUCmp arm must keep the
+// same $unsigned pin (it drops only the redundant outer parentheses).
+module ucmpWhen4 {
+    input sa = SInt[4]
+    input sb = SInt[4]
+    output y = Bool
+    when (sa.asUInt < sb.asUInt) {
+        y := true
+    } otherwise {
+        y := false
+    }
+}
+
+println(moduleTreeVL(sintLitCmp4.create.tree))
+println(moduleTreeVL(sintCastCmpShr4.create.tree))
+println(moduleTreeVL(ucmpWhen4.create.tree))
+println(sintLitCmp4_lowers)
+println(sintLitCmp4_lt0_ok (natToBits[4] 8))
+println(sintLitCmp4_lt9_ok (natToBits[4] 8))
+println(sintLitCmp4_lt9_ok (natToBits[4] 9))
+println(sintCastCmpShr4_lowers)
+println(sintCastCmpShr4_lt_ok (natToBits[4] 8) (natToBits[4] 0) (natToBits[3] 1))
+println(sintCastCmpShr4_ge_ok (natToBits[4] 8) (natToBits[4] 0) (natToBits[3] 1))
+println(sintCastCmpShr4_shr_ok (natToBits[4] 8) (natToBits[4] 0) (natToBits[3] 1))
+println(sintCastCmpShr4_shrv_ok (natToBits[4] 15) (natToBits[4] 0) (natToBits[3] 3))

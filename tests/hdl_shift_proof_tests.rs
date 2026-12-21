@@ -46,13 +46,16 @@ fn typed_shift_proof_normalizes_to_expected_proofs() {
     );
     // Legacy Verilog shapes are preserved for both constant and variable shifts.
     assert!(out.contains("assign yl = (a << 2);"), "const shl missing: {out}");
-    assert!(out.contains("assign yr = (a >> 2);"), "const shr missing: {out}");
+    // Unsigned logical right shifts pin `$unsigned(...)` on the operand: `>>`
+    // itself always zero-fills, but the left operand's signedness decides
+    // whether a context-widened operand is zero- or sign-extended (asUInt).
+    assert!(out.contains("assign yr = ($unsigned(a) >> 2);"), "const shr missing: {out}");
     assert!(out.contains("assign vl = (a << sh);"), "var shl missing: {out}");
-    assert!(out.contains("assign vr = (a >> sh);"), "var shr missing: {out}");
+    assert!(out.contains("assign vr = ($unsigned(a) >> sh);"), "var shr missing: {out}");
     assert!(out.contains("assign yl = (b << 1);"), "Bits const shl missing: {out}");
-    assert!(out.contains("assign yr = (b >> 3);"), "Bits const shr missing: {out}");
+    assert!(out.contains("assign yr = ($unsigned(b) >> 3);"), "Bits const shr missing: {out}");
     assert!(out.contains("assign vl = (b << sh);"), "Bits var shl missing: {out}");
-    assert!(out.contains("assign vr = (b >> sh);"), "Bits var shr missing: {out}");
+    assert!(out.contains("assign vr = ($unsigned(b) >> sh);"), "Bits var shr missing: {out}");
     // SInt right shifts keep the legacy $signed(...) >>> ... arithmetic shape.
     assert!(out.contains("assign yl = (sa << 2);"), "SInt const shl missing: {out}");
     assert!(out.contains("assign yr = ($signed(sa) >>> 2);"), "SInt arith shr missing: {out}");
@@ -111,9 +114,9 @@ println(moduleTreeVL(paramShift.create[8].tree))
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(PARAM_SRC, 0)
         .expect("parameterized-width shifts must elaborate under L13a");
     assert!(out.contains("assign yl = (a << 2);"), "param const shl missing: {out}");
-    assert!(out.contains("assign yr = (a >> 1);"), "param const shr missing: {out}");
+    assert!(out.contains("assign yr = ($unsigned(a) >> 1);"), "param const shr missing: {out}");
     assert!(out.contains("assign vl = (a << sh);"), "param var shl missing: {out}");
-    assert!(out.contains("assign vr = (a >> sh);"), "param var shr missing: {out}");
+    assert!(out.contains("assign vr = ($unsigned(a) >> sh);"), "param var shr missing: {out}");
     let uri = Url::parse("file:///param_shift_regression.typort").unwrap();
     for engine in [Engine::L13a] {
         assert_no_errors(engine, &uri, PARAM_SRC);

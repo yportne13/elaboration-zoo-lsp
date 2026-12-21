@@ -35,7 +35,8 @@ fn divmod_contracts_lower_and_print_on_l13a() {
         "assign sq = ($signed(sa) / $signed(sb));",
         "assign srm = ($signed(sa) % $signed(sb));",
         "assign qNat = ($unsigned(a) / $unsigned(2));",
-        "assign sqNat = ($signed(sa) / $signed(2));",
+        // printfix task-5: eSIntLit now prints a width-carrying signed literal.
+        "assign sqNat = ($signed(sa) / $signed(4'sd2));",
     ] {
         assert!(out.contains(expected), "missing printed division shape {expected:?}: {out}");
     }

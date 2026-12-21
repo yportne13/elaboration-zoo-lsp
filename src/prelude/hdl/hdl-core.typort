@@ -794,8 +794,10 @@ def natNonZero(v: Nat): Boolean = match v {
     case zero => false
     case succ(_) => true
 }
-/// Verilog rendering of a core expression (self-determined; same shapes as the
-/// legacy binary/unary printing so tcore output stays byte-identical).
+/// Verilog rendering of a core expression (self-determined). Context-sensitive
+/// unsigned-semantics operators pin `$unsigned(...)` on their operands, and
+/// signed literals carry their width (`W'sdN`), so a signed wire reached
+/// through `eSIntToBits` cannot flip Verilog's context-determined signedness.
 def cirVL[t: HType](e: TExpr t): String =
     match e {
         case eBool(b) => match b {
@@ -804,7 +806,7 @@ def cirVL[t: HType](e: TExpr t): String =
         }
         case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
         case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
-        case eSIntLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eSIntLit(w, bits) => nat_to_dec w + "'sd" + nat_to_dec (bitsToNat bits)
         case eVar(name) => name
         case eNot(a) => "!" + (cirVL a)
         case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
@@ -814,7 +816,7 @@ def cirVL[t: HType](e: TExpr t): String =
         case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
         case eUNot(a) => "~" + (cirVL a)
         case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
-        case eUCmp(op, a, b) => "(" + (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b) + ")"
+        case eUCmp(op, a, b) => "($unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + "))"
         case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
         case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
         case eWord1(a) => match a {
@@ -827,9 +829,9 @@ def cirVL[t: HType](e: TExpr t): String =
         case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
         case eResize(a, _) => cirVL a
         case eShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
-        case eShr(a, n) => "(" + (cirVL a) + " >> " + (nat_to_dec n) + ")"
+        case eShr(a, n) => "($unsigned(" + (cirVL a) + ") >> " + (nat_to_dec n) + ")"
         case eShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
-        case eShrVar(a, amount) => "(" + (cirVL a) + " >> " + (cirVL amount) + ")"
+        case eShrVar(a, amount) => "($unsigned(" + (cirVL a) + ") >> " + (cirVL amount) + ")"
         case eSIntShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
         case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
         case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
@@ -858,7 +860,7 @@ def cirCondVL[t: HType](e: TExpr t): String =
         case eXor(a, b) => (cirVL a) + " ^ " + (cirVL b)
         case eEq(a, b) => (cirVL a) + " == " + (cirVL b)
         case eNeq(a, b) => (cirVL a) + " != " + (cirVL b)
-        case eUCmp(op, a, b) => (cirVL a) + " " + (ucmpOpStr op) + " " + (cirVL b)
+        case eUCmp(op, a, b) => "$unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + ")"
         case _ => cirVL e
     }
 

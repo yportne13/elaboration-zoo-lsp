@@ -121,7 +121,7 @@ println(moduleTreeVL(paramOps.create[8].tree))
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(PARAM_SRC, 0)
         .expect("parameterized-width UInt ops must elaborate under L13a");
     assert!(out.contains("assign y = (a + x);"), "param add output missing: {out}");
-    assert!(out.contains("assign lt = (a < x);"), "param less output missing: {out}");
+    assert!(out.contains("assign lt = ($unsigned(a) < $unsigned(x));"), "param less output missing: {out}");
     assert!(out.contains("assign b0 = a[0];"), "param bit select missing: {out}");
     assert!(out.contains("assign bm = a[7];"), "param msb missing: {out}");
     assert!(out.contains("assign sl = a[3:0];"), "param slice missing: {out}");

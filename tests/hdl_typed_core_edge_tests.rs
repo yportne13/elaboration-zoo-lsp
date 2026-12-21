@@ -113,7 +113,7 @@ fn assert_verilog_shape(label: &str, text: &str) {
         "output wire [11:0] zr,",
         "output wire [3:0] t",
         "assign y = (a + x);",
-        "assign lt = (a < x);",
+        "assign lt = ($unsigned(a) < $unsigned(x));",
         "assign eq = (a == x);",
         "assign b0 = a[0];",
         "assign bm = a[7];",
