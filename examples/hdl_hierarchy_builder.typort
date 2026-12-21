@@ -1,0 +1,161 @@
+// ============================================================
+// S3-C: real source-level hierarchy enters typed core via a
+// _res-based block hook (normal module arms + inline arms).
+// ============================================================
+
+def hvalMuxBoolB[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t =
+    match c {
+        case vBool(cc) => match cc {
+            case true => a
+            case false => b
+        }
+    }
+
+def isSomeCoreB(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+module builderChildMux2 {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def childBuilt: Option[CombCore] = lowerTopTree(builderChildMux2.create.tree)
+def childCore: CombCore = match childBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def child_lowers: Eq (isSomeCoreB childBuilt) true = rfl
+
+def ChildContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBoolB[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
+def childSatisfies(env: CoreEnv): ChildContract childCore env = rfl
+
+module builderTop {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = builderChildMux2.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    y := u.y
+}
+
+def topBuilt: Option[CombCore] = lowerTopTree(builderTop.create.tree)
+def top_lowers: Eq (isSomeCoreB topBuilt) true = rfl
+def topCore: CombCore = match topBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def TopContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBoolB[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
+def topSatisfies(env: CoreEnv): TopContract topCore env = childSatisfies (coreInstEnvByName topCore env "u")
+def topVerified: Verified[TopContract] = Verified.mk[TopContract] topCore topSatisfies
+
+// A missing child input connection must reject the builder's candidate core.
+module builderBadMissing {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = builderChildMux2.create
+    u.a := a
+    u.b := b
+    y := u.y
+}
+def badMissing: Option[CombCore] = lowerTopTree(builderBadMissing.create.tree)
+def badMissing_ok: Eq (isSomeCoreB badMissing) false = rfl
+
+// Duplicate connection on one input port must reject the candidate core.
+module builderBadDup {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = builderChildMux2.create
+    u.a := a
+    u.a := b
+    u.b := b
+    u.sel := sel
+    y := u.y
+}
+def badDup: Option[CombCore] = lowerTopTree(builderBadDup.create.tree)
+def badDup_ok: Eq (isSomeCoreB badDup) false = rfl
+
+// Instance dependency cycle: u.a is driven by y and y by u.y.
+module builderCycle {
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = builderChildMux2.create
+    u.a := y
+    u.b := b
+    u.sel := sel
+    y := u.y
+}
+def badCycle: Option[CombCore] = lowerTopTree(builderCycle.create.tree)
+def badCycle_ok: Eq (isSomeCoreB badCycle) false = rfl
+
+// S3-C slice only: a child output may be assigned directly, not fed into a typed op.
+module builderOpRhs {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = builderChildMux2.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    y := u.y + 1
+}
+def badOpRhs: Option[CombCore] = lowerTopTree(builderOpRhs.create.tree)
+def badOpRhs_ok: Eq (isSomeCoreB badOpRhs) false = rfl
+
+// Header-style (ports before the brace) parameterized child must use the other module arm.
+module headerChildMux2[w: Nat]
+    input a = UInt[w]
+    input b = UInt[w]
+    output y = UInt[w]
+    input sel = Bool
+{
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+
+def headerChildBuilt: Option[CombCore] = lowerTopTree(headerChildMux2.create[8].tree)
+def headerChild_lowers: Eq (isSomeCoreB headerChildBuilt) true = rfl
+
+module headerTop {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let v = headerChildMux2.create[8]
+    v.a := a
+    v.b := b
+    v.sel := sel
+    y := v.y
+}
+def headerTopBuilt: Option[CombCore] = lowerTopTree(headerTop.create.tree)
+def headerTop_lowers: Eq (isSomeCoreB headerTopBuilt) true = rfl
+
+println(child_lowers)
+println(top_lowers)
+println(headerChild_lowers)
+println(headerTop_lowers)
+println(badMissing_ok)
+println(badDup_ok)
+println(badCycle_ok)
+println(badOpRhs_ok)
+println("hierarchy builder ok")

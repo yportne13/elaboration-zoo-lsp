@@ -281,30 +281,43 @@ def coreDefsInstOK(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
         }
 }
 
-/// Reachability with instance dependencies: expanding a def adds direct eVar reads
-/// plus every connection expression read of every instance referenced by eInstOut.
-def coreReachesC(core: CombCore, defs: List[CoreDef], pending: List[String], target: String, fuel: Nat): Boolean = match fuel {
-    case zero => false
-    case succ(k) => match pending {
-        case lnil => false
-        case lcons(n, rest) => match str_eq(n, target) {
-            case true => true
-            case false => match coreFindDef(defs, n) {
-                case None => coreReachesC(core, defs, rest, target, k)
-                case Some(d) => coreReachesC(core, defs, list_append(corePendingOf(core, d.rhs), rest), target, k)
-            }
-        }
+def coreNameIn(xs: List[String], n: String): Boolean = match xs {
+    case lnil => false
+    case lcons(x, t) => match str_eq(x, n) {
+        case true => true
+        case false => coreNameIn t n
     }
 }
 
+def coreExpandNames(core: CombCore, defs: List[CoreDef], names: List[String]): List[String] = match names {
+    case lnil => lnil
+    case lcons(n, rest) => match coreFindDef(defs, n) {
+        case None => coreExpandNames core defs rest
+        case Some(d) => list_append (corePendingOf core d.rhs) (coreExpandNames core defs rest)
+    }
+}
+
+/// One round expands every currently known name through its def (if any).
+def coreReachClosure(core: CombCore, defs: List[CoreDef], names: List[String], fuel: Nat): List[String] = match fuel {
+    case zero => names
+    case succ(k) =>
+        let more = coreExpandNames core defs names;
+        coreReachClosure core defs (list_append names more) k
+}
+
+/// Acyclic iff no def's target is reachable from that def's pending reads. Reachability
+/// is a bounded closure: with fuel = succ (#defs), every simple cycle (length <= #defs)
+/// is found by the last round; the previous per-name fuel debit missed instance cycles
+/// whose pending set had several input names before the target.
 def coreAcyclicC(core: CombCore, defs: List[CoreDef], fuel: Nat): Boolean = match defs {
     case lnil => true
-    case lcons(d, t) => match coreReachesC(core, defs, corePendingOf(core, d.rhs), d.target, fuel) {
-        case true => false
-        case false => coreAcyclicC(core, t, fuel)
-    }
+    case lcons(d, t) =>
+        let reach = coreReachClosure core defs (corePendingOf core d.rhs) fuel;
+        match coreNameIn reach d.target {
+            case true => false
+            case false => coreAcyclicC core t fuel
+        }
 }
-
 def coreConnValueOK(core: CombCore, conn: CoreConn, sig: CoreSig): Boolean =
     match hTypeDecEq conn.value.ty sig.ty {
         case yes(_) =>
@@ -406,6 +419,24 @@ def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], i
         case false => None
     }
 
+def coreVecInstanceCount[n: Nat](es: Vec[Expr] n): Nat = match es {
+    case nil => zero
+    case cons(e, rest) => match e {
+        case instance(_, _) => succ (coreVecInstanceCount rest)
+        case _ => coreVecInstanceCount rest
+    }
+}
+
+def coreInstListLen(insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Nat = match insts {
+    case lnil => zero
+    case lcons(_, t) => succ (coreInstListLen t)
+}
+
+def coreInstCountMatches(md: ModuleDef): Boolean =
+    match natDecEq (coreVecInstanceCount md.expr) (coreInstListLen md.core.insts) {
+        case yes(_) => true
+        case no(_) => false
+    }
 /// Validate the builder's core state and expose it as CombCore. Unsupported
 /// modules (sticky supported=false), unbalanced when frames, missing/duplicate
 /// drivers, input drivers, type mismatches, undeclared reads, bad instance
@@ -414,11 +445,28 @@ def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
     case false => None
     case true => match md.core.frames {
         case lcons(_, _) => None
-        case lnil => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts
+        case lnil => match coreInstCountMatches md {
+            case true => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts
+            case false => None
+        }
     }
 }
 /// Lower the head (current/top) module of a ModuleTree snapshot.
 def lowerTopTree(t: ModuleTree): Option[CombCore] = lowerCombCore (headModuleDef t.data)
+
+/// Normal module-macro hook: same instance node as mkInstanceIfParent, plus the
+/// child's validated CombCore snapshot taken from its own create-time _res tree.
+/// (The design-wide ModuleRegistry cannot be read here: after prelude load it
+/// carries a declaration-time entry whose name is an open level-0 value.)
+def mkInstanceIfParentCore(instName: String, moduleName: String, t: ModuleTree): Unit =
+    let d = change_mutable("ModuleTree", x => addInstanceIfParent(x.data, instName, moduleName));
+    match lowerTopTree t {
+        case None => updateCoreCtl(c => coreUnsupported c)
+        case Some(child) => updateCoreCtl(c => match coreInstFind(c.insts, instName) {
+            case Some(_) => coreUnsupported c
+            case None => CoreCtl.mk(c.supported, c.sigs, c.cur, c.frames, list_append(c.insts, lcons(Tuple3.mk(instName, child, lnil), lnil)))
+        })
+    }
 
 // ---------- denotation ----------
 

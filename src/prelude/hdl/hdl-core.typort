@@ -1746,6 +1746,72 @@ def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = matc
         case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
     }
 }
+def coreInstOutAt[t: HType](inst: String, port: String): TExpr t = eInstOut inst port
+
+def coreCtlInstFind(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Option[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => None
+    case lcons(ci, t) => match str_eq(ci._1, name) {
+        case true => Some ci
+        case false => coreCtlInstFind(t, name)
+    }
+}
+
+def coreCtlConnExists(conns: List[CoreConn], port: String): Boolean = match conns {
+    case lnil => false
+    case lcons(c, t) => match str_eq(c.port, port) {
+        case true => true
+        case false => coreCtlConnExists(t, port)
+    }
+}
+
+def coreCtlInstSetConns(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String, conns: List[CoreConn]): List[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => lnil
+    case lcons(ci, t) => match str_eq(ci._1, name) {
+        case true => lcons(Tuple3.mk(ci._1, ci._2, conns)) t
+        case false => lcons ci (coreCtlInstSetConns(t, name, conns))
+    }
+}
+
+/// Record `inst.port := rhs` as a CoreConn (only outside when; each input once).
+def coreRecordConn(c: CoreCtl, inst: String, port: String, rhs: Expr): CoreCtl = match c.frames {
+    case lcons(_, _) => coreUnsupported c
+    case lnil => match coreCtlInstFind(c.insts, inst) {
+        case None => coreUnsupported c
+        case Some(ci) => match coreSigFind(ci._2.sigs, port) {
+            case None => coreUnsupported c
+            case Some(csig) => match csig.dir {
+                case dIn => match coreCtlConnExists(ci._3, port) {
+                    case true => coreUnsupported c
+                    case false => match toCore[csig.ty] rhs {
+                        case None => coreUnsupported c
+                        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, c.frames, coreCtlInstSetConns(c.insts, inst, lcons(CoreConn.mk(port, corePack[csig.ty] x)) ci._3))
+                    }
+                }
+                case dOut => coreUnsupported c
+                case dInternal => coreUnsupported c
+            }
+        }
+    }
+}
+
+/// When toCore fails on a normal assignment RHS, accept a direct child-output subSignal.
+def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match rhs {
+    case subSignal(inst, port) => match coreCtlInstFind(c.insts, inst) {
+        case None => None
+        case Some(ci) => match coreSigFind(ci._2.sigs, port) {
+            case None => None
+            case Some(csig) => match csig.dir {
+                case dOut => match hTypeDecEq csig.ty t {
+                    case yes(h) => Some (castTExpr[csig.ty, t] h (coreInstOutAt[csig.ty] inst port))
+                    case no(_) => None
+                }
+                case dIn => None
+                case dInternal => None
+            }
+        }
+    }
+    case _ => None
+}
 /// Record one statement/declaration into the typed core state. Bool declarations
 /// are recorded here; width-carrying declarations are registered here too —
 /// unsigned-width leaves are raw hBits w (legacy Expr cannot distinguish Bits
@@ -1757,13 +1823,19 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     case true => match coreSigOfBoolDecl e {
         case Some(sig) => CoreCtl.mk(true, lcons sig c.sigs, c.cur, c.frames, c.insts)
         case None => match e {
-            case assign(lhs, rhs) => match coreAssignLhsName lhs {
-                case None => coreUnsupported c
-                case Some(n) => match coreSigFind c.sigs n {
+            case assign(lhs, rhs) => match lhs {
+                case subSignal(inst, port) => coreRecordConn c inst port rhs
+                case _ => match coreAssignLhsName lhs {
                     case None => coreUnsupported c
-                    case Some(sig) => match toCore[sig.ty] rhs {
+                    case Some(n) => match coreSigFind c.sigs n {
                         case None => coreUnsupported c
-                        case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
+                        case Some(sig) => match toCore[sig.ty] rhs {
+                            case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
+                            case None => match coreSubSignalOut[sig.ty] c rhs {
+                                case None => coreUnsupported c
+                                case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
+                            }
+                        }
                     }
                 }
             }

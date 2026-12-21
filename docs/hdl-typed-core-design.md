@@ -1010,7 +1010,7 @@ struct Verified[spec: CoreSpec] {
 - 覆盖 `mux2_lowers` / `arith8_lowers` 两条 `true` rfl 与泛型 `verifiedProofUse` 下游投影；打印 `contract: Verified mux2 + arith8`。
 - 独立测试 `tests/hdl_contract_proof_tests.rs`：L13a full-prelude 成功且输出含 marker / 2 条 true rfl；L13a Backend 无 ERROR（Reference 循环已移除，见 §22）。
 
-### 21.3 尚未落地（S3-B / S3-C，设计见 [hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md)）
+### 21.3 后续（S3-B / S3-C 已落地，见 §23 / §25；以下为当初蓝图，留档）
 
 1. **层次实例核心**：`CoreDef/CombCore` 要从 `hdl-core-sem` 上移到 `hdl-core`（在 `CoreCtl` 之前），`CombCore` 加 `insts`，
    `CoreConn` + `eInstOut` + `coreInstEnv`/`coreEvalExpr` 子实例 denotation，校验 `coreInstsWellFormed`/`coreInstRefsOK`/`coreAcyclicInst`；
@@ -1201,3 +1201,76 @@ target/debug/l13a.exe check <file.typort> --full-prelude --json   # 看 verdict 
   (fragment 名映射) 同时落地；L13a-only 门禁仍全绿。
 - 验证仍全走 L13a：新 `tests/hdl_inline_hierarchy_tests.rs` 断言 inline / output-reg / 非前导穿插端口三种实例连接，
   并断言无 HDL022/HDL023/`assign a = a;`；`hdl_l13a_examples_gate` 仍覆盖 34 个示例；全部 15 个测试通过。
+
+---
+
+## 25. S3-C 结果（2026-12-21）：真实 module builder 接入层次 typed core
+
+> 蓝图见 [hdl-typed-core-contract-design.md](hdl-typed-core-contract-design.md) §3.2–§3.3、§S3-C。
+
+### 25.1 builder 钩子：module macro 正常 arm 传 `_res`
+
+- `hdl-macros.typort` 三个正常 arm 的 `mkInstanceIfParent(bn.name, stringify $name)` 改为
+  `mkInstanceIfParentCore(bn.name, stringify $name, _res)`：inline 递归 scanner 的 base arm，以及 header 的
+  cd / plain 两个 arm。blackbox / Verilog-compat arm 保持旧 `mkInstanceIfParent` 不动（其 `_res` 不能证）。
+- `hdl-core-sem.typort`（`lowerTopTree` 之后）新增 `mkInstanceIfParentCore(instName, moduleName, t: ModuleTree)`：
+  1. 先照旧 `change_mutable("ModuleTree", addInstanceIfParent …)` 把 `instance` 节点记进父树；
+  2. `lowerTopTree t`（子模块自己的 create-time `_res` 快照）→ `Some(child)` 时经 `updateCoreCtl` 把
+     `Tuple3.mk(instName, child, lnil)` 追加到父 `CoreCtl.insts`；`None` 或同名实例已存在 → `coreUnsupported`。
+
+**关键教训（`ModuleRegistry` 陷阱，别再用它做这个查询）**：prelude 装载后 `ModuleRegistry` 里已经有一条声明期
+构造的污染条目（其 `name` 是 open level-0 值）。任何对它 `.name` 的强制（哈希/str_eq/打印）都会在 `quote` 时触发
+`lvl2ix: Lvl(0) out of range`；hook 里即使不炸，模块的 `supported` 也会因 `coreRegistryChild` 走 None 分支而变 false。
+所以**不要**从 `ModuleRegistry` 反查子 core，直接把子模块自己的 `_res` 值传进钩子。
+
+### 25.2 `coreRecordStmt` 的层次记录（`hdl-core.typort`）
+
+- `struct CoreConn { port: String; value: CoreBox }` 已有（S3-B）；新增 helpers：
+  `coreCtlInstFind` / `coreCtlConnExists` / `coreCtlInstSetConns` / `coreInstOutAt[t]`。
+- `coreRecordStmt` 的 `assign(lhs, rhs)`：
+  - `lhs` 是 `subSignal(inst, port)` → `coreRecordConn c inst port rhs`：只允许 `c.frames == lnil`（when 内连接 →
+    `coreUnsupported`）；实例必须在 `c.insts`；子 sig 必须在且 `dir == dIn`；同 port 重复连接 → unsupported；
+    `toCore[csig.ty] rhs` 必须 `Some x`，然后 `CoreConn.mk(port, corePack[csig.ty] x)` 追加进该实例 conns（不 last-wins）。
+  - 其他 lhs：照旧按信号名找到 sig 再 `toCore`；`toCore` 失败时再试 `coreSubSignalOut[sig.ty] c rhs`：
+    `rhs == subSignal(inst, port)` 查子 sig 必须 `dOut`、`hTypeDecEq` 为 yes（`castTExpr[childTy, sig.ty]`）
+    → 绑定 `eInstOut[hBits…] inst port`。只在直接赋值层兜底，`u.y + 1` 仍 `toCoreBitsOp` None → unsupported（S3-D 再做）。
+- `coreRecordStmt` 的其它构造子分支未变（`regAssign*` / non-assign 照旧 unsupported）。
+
+### 25.3 `lowerCombCore` 的 instance 计数安全网
+
+`coreVecInstanceCount(md.expr)` 数 `Vec[Expr]` 里的 `instance(_,_)` 节点；`coreInstListLen(md.core.insts)`；
+两者 `natDecEq` 不等 → `None`。所以「实例存在但没 hook 上」（如 blackbox/compat 的旧 path、`instanceWithPorts`）
+不再偷偷 Some。实现挂在 `lowerCombCore` 的 `frames == lnil` 分支里，在 `lowerValidatedCore` 之前。
+
+### 25.4 无环校验的 fuel bug 修复（`coreAcyclicC` 重写）
+
+原 `coreReachesC` 每走到一个 pending 名字就扣 1 fuel（包括「不是 def 名的普通输入读」）。builder 的 `eInstOut`
+pending 集是「该实例的全部 conn 读」= `[sel, b, y]`，`fuel = succ(#defs) = 2` 在第 3 个名字 y（target）前就耗尽了，
+导致 `y := u.y; u.a := y` 这种环被**误放行**（`lowerTopTree` 返回 Some，而 hdl-check 已报 HDL031）。
+
+改为**分轮闭包**：`coreReachClosure(core, defs, names, fuel)` 每轮做 `coreExpandNames`（把每个名字若是 def target
+就并上 `corePendingOf(def.rhs)`），`fuel` 只按轮数扣（= `succ(#defs)`，足够覆盖所有简单环）；`coreNameIn` 判断
+target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变（`coreExprFacts` 的 eVar reads ∪ eInstOut 实例的
+`coreConnReads`，对 conn 表达式用 `cirReads`）。
+
+### 25.5 示例与测试（L13a only）
+
+- 新 [examples/hdl_hierarchy_builder.typort](examples/hdl_hierarchy_builder.typort)：
+  - inline 子 `builderChildMux2`（mux2）→ `childBuilt`/`child_lowers`（true rfl）；
+  - 源码层次 `builderTop`：`let u = builderChildMux2.create; u.a := a; u.b := b; u.sel := sel; y := u.y` → `top_lowers`；
+    `TopContract`/`topSatisfies(env) = childSatisfies (coreInstEnvByName topCore env "u")`，`topVerified`；
+  - 负例（`rfl` 证 `false`）：`builderBadMissing`（缺 `u.sel`）、`builderBadDup`（`u.a` 重复连接）、
+    `builderCycle`（`u.a := y` + `y := u.y`）、`builderOpRhs`（`y := u.y + 1`，S3-C 不支持，留给 S3-D）；
+  - header-style 参数化子 `headerChildMux2[w: Nat]`（`create[8]`）→ `headerChild_lowers`；`headerTop` → `headerTop_lowers`。
+- 新 [tests/hdl_hierarchy_builder_tests.rs](tests/hdl_hierarchy_builder_tests.rs)：L13a full-prelude 输出含
+  `hierarchy builder ok`、≥4 true rfl、≥4 false rfl；L13a Backend 无 ERROR。
+- `hdl_l13a_examples_gate` 加入该示例 → 共 35 个示例；全部 L13a suites 16 个测试通过。
+
+### 25.6 残余
+
+- `u.y + 1` 这类「实例输出进 typed 算子」仍 None ⇒ S3-D。
+- `when` 内连接仍 unsupported（`c.frames` 非空直接 coreUnsupported）；when 内读子输出（`y := u.y`）可。
+- 子核心来自 `_res` 的 `lowerTopTree`：若子 module 本身 unsupported / 未连接，父也 unsupported（计数网 + 连接校验）。
+- 无环闭包 `fuel = succ (#defs)`：只看简单环（长度 ≤ defs），这是求解「target 是否可达」的完备判定式（不追踪 visited
+  的重复展开会稍慢；但例子模块规模下无碍：gate 12.4s 左右，比修复前 +1s）。
+- `ModuleRegistry` 的 prelude 污染条目仍在（未修）；本切片不再读它。若将来要用它，先修它的装载期条目来源。

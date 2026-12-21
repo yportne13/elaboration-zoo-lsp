@@ -841,7 +841,7 @@ macro_rules module_inline_body {
         $($body)*
         let _res: ModuleTree = checkModuleTreeAll(get_global("ModuleTree"))
         let _ = create_global("ModuleTree", _prev)
-        let _ = mkInstanceIfParent(bn.name, stringify $name)
+        let _ = mkInstanceIfParentCore(bn.name, stringify $name, _res)
         $($alis)*
         def tree: ModuleTree = this._res
         }
@@ -950,7 +950,7 @@ macro_rules module {
 			$($body)*
 			let _res: ModuleTree = checkModuleTreeAll(get_global("ModuleTree"))
 			let _ = create_global("ModuleTree", _prev)
-			let _ = mkInstanceIfParent(bn.name, stringify $name)
+			let _ = mkInstanceIfParentCore(bn.name, stringify $name, _res)
 			$( let $p: $t[$w] = $t.mk(None, subSignal(bn.name, stringify $p)); )*
 			$( let $pb: Bool = Bool.mk(None, subSignal(bn.name, stringify $pb)); )*
 			// tree reads the create-time `_res` field (see the WHY note above).
@@ -984,7 +984,7 @@ macro_rules module {
 			$($body)*
 			let _res: ModuleTree = checkModuleTreeAll(get_global("ModuleTree"))
 			let _ = create_global("ModuleTree", _prev)
-			let _ = mkInstanceIfParent(bn.name, stringify $name)
+			let _ = mkInstanceIfParentCore(bn.name, stringify $name, _res)
 			$( let $p: $t[$w] = $t.mk(None, subSignal(bn.name, stringify $p)); )*
 			$( let $pb: Bool = Bool.mk(None, subSignal(bn.name, stringify $pb)); )*
 			// tree reads the create-time `_res` field (see the WHY note above).
