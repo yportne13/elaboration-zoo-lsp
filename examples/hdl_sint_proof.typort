@@ -189,6 +189,71 @@ def SIntResize4to8TSpec(a: Vec[Boolean] 4): Type 0 =
 def sintResize4to8_z_ok(a: Vec[Boolean] 4): SIntResize4to8ZSpec a = rfl
 def sintResize4to8_t_ok(a: Vec[Boolean] 4): SIntResize4to8TSpec a = rfl
 
+// ------------------------------------------------------------
+// Multiplication. Two width rules, both lowered to sbMul:
+//   SInt[w] * Nat          -> width w     (literal promoted to w bits)
+//   SInt[w1] * SInt[w2]    -> width w1+w2 (both operands sign-extended)
+// ------------------------------------------------------------
+
+module sintMulNat8 {
+    input a = SInt[8]
+    output m = SInt[8]
+    m := a * 2
+}
+
+def sintMulNat8Built: Option[CombCore] = lowerTopTree(sintMulNat8.create.tree)
+def sintMulNat8_lowers: Eq (isSomeCoreP sintMulNat8Built) true = rfl
+
+def envSIntMulNat8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def SIntMulNat8Spec(a: Vec[Boolean] 8): Type 0 = Eq (builtOutSIntN[8] sintMulNat8Built (envSIntMulNat8 a) "m") (sbinBits sbMul a (natToBits[8] 2))
+def sintMulNat8_mul_ok(a: Vec[Boolean] 8): SIntMulNat8Spec a = rfl
+
+module sintMul8x8 {
+    input a = SInt[8]
+    input b = SInt[8]
+    output prod = SInt[16]
+    prod := a * b
+}
+
+def sintMul8x8Built: Option[CombCore] = lowerTopTree(sintMul8x8.create.tree)
+def sintMul8x8_lowers: Eq (isSomeCoreP sintMul8x8Built) true = rfl
+
+def envSIntMul8x8(a: Vec[Boolean] 8, b: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8Val[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreSInt8Val[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hSInt w)
+                }
+                case false => zeroVal (hSInt w)
+            }
+        }
+    }
+
+def SIntMul8x8Spec(a: Vec[Boolean] 8, b: Vec[Boolean] 8): Type 0 = Eq (builtOutSIntN[16] sintMul8x8Built (envSIntMul8x8 a b) "prod") (sbinBits sbMul (resizeSBits a 16) (resizeSBits b 16))
+def sintMul8x8_mul_ok(a: Vec[Boolean] 8, b: Vec[Boolean] 8): SIntMul8x8Spec a b = rfl
+
 println(sintArith8_lowers)
 println(sintCmp4_lowers)
 println(sintResize4to8_lowers)
@@ -206,3 +271,7 @@ println(sintCmp4_ge_ok (natToBits[4] 3) (natToBits[4] 5))
 println(sintResize4to8_z_ok (natToBits[4] 3))
 println(sintResize4to8_t_ok (natToBits[4] 3))
 println("sint proof ok")
+println(sintMulNat8_lowers)
+println(sintMul8x8_lowers)
+println(sintMulNat8_mul_ok (natToBits[8] 3))
+println(sintMul8x8_mul_ok (natToBits[8] 3) (natToBits[8] 5))
