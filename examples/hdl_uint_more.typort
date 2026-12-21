@@ -1,0 +1,23 @@
+// S4 numeric slice: cross-width multiply / expand / Nat-literal arithmetic enter typed core.
+// (+^/-^ remain legacy: they need 1+width == width+1 which is not definitional for rigid width.)
+module uintMore8 {
+    input a = UInt[8]
+    input b = UInt[8]
+    output prod = UInt[16]
+    output ext = UInt[9]
+    output plusOne = UInt[8]
+    output minusOne = UInt[8]
+    prod := a * b
+    ext := a.expand
+    plusOne := a + 1
+    minusOne := a - 1
+}
+
+def isSomeCoreM(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+def uintMoreBuilt: Option[CombCore] = lowerTopTree(uintMore8.create.tree)
+def uintMore_lowers: Eq (isSomeCoreM uintMoreBuilt) true = rfl
+println(uintMore_lowers)
+println("uint more ok")

@@ -116,7 +116,7 @@ module builderOpTop {
     u.a := a
     u.b := b
     u.sel := sel
-    sum := u.y + b
+    sum := u.y + 1
     band := u.y & u.y
     lt := u.y < b
 }

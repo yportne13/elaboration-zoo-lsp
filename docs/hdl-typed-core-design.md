@@ -1310,13 +1310,54 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 - `tests/hdl_hierarchy_builder_tests.rs` 更新计数断言：输出至少 7 个 true rfl、4 个 false rfl（连同前序 proof）。
 - `hdl_l13a_examples_gate` 仍 35 个示例；全部 16 个 L13a 测试通过。
 
-### 26.4 发现但不在本切片修的边界
+### 26.4 发现并在 §27 修复的边界
 
-`u.y + 1` 这类**Nat 字面量**右操作数在 Typort 的 `Add[Nat, UInt[width]]` 实现里会经 `that.into` 留下一个
-宽度元变量未解（报错目标里可见 `?NNN` / `hBits ?NNN`）。S3-C/S3-D 的 typed 算子测试因此用同宽 UInt 变量作右 operand
-（`u.y + b`）而不是 `+ 1`。这个 meta 问题是 source typeclass 推断范畴，不是 subSignal 转换器的错误。
-遗留供后续清理：Nat 字面量到 UInt[width] 的 `into` 推断应当绑定到 receiver width（当前遗留 unsolved meta）。
+`u.y + 1` 这类 **Nat 字面量**右操作数在 S3-D 时走 `Add[Nat, UInt[width]]` 的 `this + that.into`，会留下
+一个宽度元变量未解（报错目标里可见 `?NNN` / `hBits ?NNN`）。S3-D 的测试因此曾用同宽 UInt 变量作右操作数。
+该问题已在 §27 通过把 Nat 加减改为直接 `tcoreUBin[width] … (literal(that)) …` 修复；`u.y + 1` 现在是正例。
 
 ### 26.5 文档/提交
 
 - 本文件 §26；commit 文案见 git 历史。
+
+---
+
+## 27. S4 数值算子切片（2026-12-21）：跨宽 `*`、`expand`、Nat 字面量修复；`+^-^` 调查
+
+### 27.1 hdl-ops 改动
+
+- **跨宽 UInt `*`**：`Mul[UInt[width1], UInt[width1+width2]] for UInt[width2]` 改为
+  两侧先 `tcoreUResize` 到结果宽度 `width1+width2`，再 `tcoreUBin[width1+width2] … ubMul`。
+  低 `width1+width2` 位的零扩展乘积 = 完整和宽度积。
+- **`UInt.expand`**：改为 `UInt.mk(None, tcoreCatBoolBits[width] (literal(0)) this.expr)`（原 legacy `binary(0 ## this)`）。
+- **Nat 字面量修复**：`Add[Nat, UInt[width]]` / `Sub[Nat, UInt[width]]` 不再是 `this + that.into`，
+  改为 `tcoreUBin[width] this.expr (literal(that)) ubAdd/ubSub`。原来 `that.into` 会给 Nat→UInt 的
+  `Into` 选择留一个未解宽度元变量（报错目标里 `?NNN` / `hBits ?NNN`），使 `u.y + 1` 无法 `rfl` 证明；
+  现在与 `Compare/Equal/Mul[Nat,UInt]` 的 `literal(that)` 直传一致。`generator` 中 `u.y + 1` 已改回正例。
+
+### 27.2 `+^` / `-^`：本轮没有迁入 typed core（诚实记录）
+
+- 试过直接 `tcoreUBin[width+1] (tcoreCatBoolBits[width] (literal(0)) this.expr) … ubAdd`：
+  `tcoreCatBoolBits[width]` 的 `eConcat` 类型索引是 `1 + width`，而 `UInt[width+1]` 期望 `width+1`；
+  具体宽度（8→9）没问题，但参数化 `width` 下 `1+width` 不 definitionally 等于 `width+1`，`13-adder-tree` 的
+  `adder_tree_step[width,len]` 在 elaboration/quote 时触发 `lvl2ix`。
+- 试过把 `tcoreCatBoolBits` 的 pack 索引改成 `r+1`（并用 `add_comm r 1` cast）以及 wrapper 写法
+  `(Bool.mk(None,literal(0)) ## this) + …`：前者同样让 `13-adder-tree` 的 `widenOne[width]` 路径 `lvl2ix`；
+  后者在 hdl-ops 的该位置由于 Cat 定义/解析顺序报 `Bool has no field ##`。
+- 结论：**`+^`/`-^` 保持 legacy**，本轮不宣称它们进入 verified typed subset；待后续用无 cast 的宽度对齐方式解决
+  （或者为 carry 操作设计显式节点）。
+
+### 27.3 新例子/测试
+
+- 新 [examples/hdl_uint_more.typort](examples/hdl_uint_more.typort)：module `uintMore8` 输出
+  `a * b`（UInt16 cross-width）、`a.expand`（UInt9）、`a + 1`、`a - 1`（UInt8）；`uintMore_lowers = rfl`。
+- 新 [tests/hdl_uint_more_tests.rs](tests/hdl_uint_more_tests.rs)：L13a full-prelude 中 marker+true rfl，L13a Backend 无 ERROR。
+- `hdl_hierarchy_builder.typort` 的 `builderOpTop.sum := u.y + 1` 恢复为设计原句（Nat 字面量问题已修）。
+- `hdl_l13a_examples_gate` 加入 `hdl_uint_more` → **36 个示例**。
+- 全套 L13a：**10 个 suite、17 个测试通过**。
+
+### 27.4 仍然待做
+
+- `UInt / %` 未 typed；`+^ -^`（见 §27.2）未 typed。
+- `SInt` 的 P0 节点族（`eSIntNot/Neg/Bin/Cmp/Resize` 等）未实现；设计见 `docs/hdl-typed-core-sint-design.md`。
+- kind cast、rotate、SInt Cat/resize 等仍 legacy；参数化 `∀w` 证明与时序核心未开始。

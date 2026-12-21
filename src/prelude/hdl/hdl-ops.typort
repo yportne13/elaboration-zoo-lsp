@@ -17,7 +17,7 @@ impl[width: Nat] Add[UInt[width], UInt[width]] for UInt[width] {
 
 impl[width: Nat] Add[Nat, UInt[width]] for UInt[width] {
     def +(that: Nat): UInt[width] =
-        this + that.into
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubAdd "+")
 }
 
 impl[width: Nat] Mul[Nat, UInt[width]] for UInt[width] {
@@ -32,12 +32,12 @@ impl[width: Nat] Sub[UInt[width], UInt[width]] for UInt[width] {
 
 impl[width: Nat] Sub[Nat, UInt[width]] for UInt[width] {
     def -(that: Nat): UInt[width] =
-        this - that.into
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubSub "-")
 }
 
 impl[width1: Nat, width2: Nat] Mul[UInt[width1], UInt[width1 + width2]] for UInt[width2] {
     def *(that: UInt[width1]): UInt[width1 + width2] =
-        UInt.mk(None, binary(this.expr, "*", that.expr))
+        UInt.mk(None, tcoreUBin[width1 + width2] (tcoreUResize[width2, width1 + width2] this.expr) (tcoreUResize[width1, width1 + width2] that.expr) ubMul "*")
 }
 
 // SInt arithmetic
@@ -664,7 +664,7 @@ impl[width: Nat] UInt[width] {
     // let 别名）静默丢 1 位（review-2026-09-29 P2-8）；赋值上下文不受影响
     // （旧产码依赖 RHS 零扩展，新产码宽度已显式）。
     def expand: UInt[width + 1] =
-        UInt.mk(None, binary(literal(0), "##", this.expr))
+        UInt.mk(None, tcoreCatBoolBits[width] (literal(0)) this.expr)
 }
 
 // ============================================================
