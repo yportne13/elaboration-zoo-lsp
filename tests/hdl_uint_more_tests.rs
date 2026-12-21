@@ -1,4 +1,5 @@
 //! L13a regression for S4 UInt arithmetic slice: +^/-^/cross-width */expand/Nat literals.
+//! +^/-^ re-enabled after the L13a Nat-parameter freeze fix (they were legacy-blocked before).
 use std::sync::Mutex;
 use elaboration_zoo_lsp::client::ClientLike;
 use elaboration_zoo_lsp::{Backend, Engine};
@@ -22,6 +23,8 @@ fn uint_more_ops_lower_on_l13a() {
         .expect("examples/hdl_uint_more.typort must elaborate under L13a");
     assert!(out.contains("uint more ok"), "marker missing: {out}");
     assert!(out.matches("Eq[Boolean]::refl(Boolean::true)").count() >= 1, "lower proof missing: {out}");
+    assert!(out.contains("assign carry = ({1'b0, a} + {1'b0, b});"), "typed +^ shape missing: {out}");
+    assert!(out.contains("assign borrow = ({1'b0, a} - {1'b0, b});"), "typed -^ shape missing: {out}");
     let uri = Url::parse("file:///hdl_uint_more.typort").unwrap();
     let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);
     b.load_prelude();

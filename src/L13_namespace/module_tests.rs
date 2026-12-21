@@ -379,16 +379,16 @@ println(moduleTreeVL(carryOps.create.tree))
 "#);
     assert!(!output.contains("+^"), "generated Verilog must not contain the invalid '+^' token, got: {}", output);
     assert!(!output.contains("-^"), "generated Verilog must not contain the invalid '-^' token, got: {}", output);
-    assert!(output.contains("assign sum = ({1'b0, a} + b);"), "expected UInt carry add as zero-extend + plus, got: {}", output);
-    assert!(output.contains("assign diff = ({1'b0, a} - b);"), "expected UInt borrow sub as zero-extend + minus, got: {}", output);
-    assert!(output.contains("assign nest = ({1'b0, ({1'b0, a} + b)} + ({1'b0, c} + d));"),
+    assert!(output.contains("assign sum = ({1'b0, a} + {1'b0, b});"), "expected UInt carry add as zero-extend + plus, got: {}", output);
+    assert!(output.contains("assign diff = ({1'b0, a} - {1'b0, b});"), "expected UInt borrow sub as zero-extend + minus, got: {}", output);
+    assert!(output.contains("assign nest = ({1'b0, ({1'b0, a} + {1'b0, b})} + {1'b0, ({1'b0, c} + {1'b0, d})});"),
         "expected nested +^ chain with explicit pad at every level, got: {}", output);
-    assert!(output.contains("assign ssum = ({sa[7], sa} + {sb[7], sb});"),
+    assert!(output.contains("assign ssum = ($signed(sa) + $signed(sb));"),
         "expected SInt carry add with both operands sign-extended, got: {}", output);
-    assert!(output.contains("assign sdiff = ({sa[7], sa} - {sb[7], sb});"),
+    assert!(output.contains("assign sdiff = ($signed(sa) - $signed(sb));"),
         "expected SInt borrow sub with both operands sign-extended, got: {}", output);
-    assert!(output.contains("r <= ({1'b0, a} + b);"), "expected clocked carry add as zero-extend + plus, got: {}", output);
-    assert!(output.contains("if (({1'b0, a} + b) == 0) begin"), "expected when condition carry add as zero-extend + plus, got: {}", output);
+    assert!(output.contains("r <= ({1'b0, a} + {1'b0, b});"), "expected clocked carry add as zero-extend + plus, got: {}", output);
+    assert!(output.contains("if (({1'b0, a} + {1'b0, b}) == 0) begin"), "expected when condition carry add as zero-extend + plus, got: {}", output);
     // IEEE 1364-2001 §4.1.14: unsized constants are illegal inside concats,
     // so a literal Bool operand must be emitted as a sized 1-bit literal.
     assert!(output.contains("assign w = {1'b0, c};"), "expected sized literal in concatenation, got: {}", output);

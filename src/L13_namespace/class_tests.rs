@@ -419,7 +419,7 @@ println(moduleTreeVL(probeMod.create[8].tree))
   output wire [8:0] sum
 );
   wire [7:0] x;
-  assign sum = ({1'b0, a} + b);
+  assign sum = ({1'b0, a} + {1'b0, b});
 endmodule"#;
     // Two identical prints: the def-tree chain re-runs cleanly each access
     // (idempotent, no leftover global tree state).

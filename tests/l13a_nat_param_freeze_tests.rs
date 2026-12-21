@@ -166,7 +166,7 @@ module adderTree8 (
   input wire [7:0] a7,
   output wire [10:0] sum
 );
-  assign sum = ({1'b0, ({1'b0, ({1'b0, a0} + a1)} + ({1'b0, a2} + a3))} + ({1'b0, ({1'b0, a4} + a5)} + ({1'b0, a6} + a7)));
+  assign sum = ({1'b0, ({1'b0, ({1'b0, a0} + {1'b0, a1})} + {1'b0, ({1'b0, a2} + {1'b0, a3})})} + {1'b0, ({1'b0, ({1'b0, a4} + {1'b0, a5})} + {1'b0, ({1'b0, a6} + {1'b0, a7})})});
 endmodule
 === 13b: adderTree4 (4 x UInt[16] -> UInt[18]) ===
 module adderTree4 (
@@ -176,7 +176,7 @@ module adderTree4 (
   input wire [15:0] b3,
   output wire [17:0] sum
 );
-  assign sum = ({1'b0, ({1'b0, b0} + b1)} + ({1'b0, b2} + b3));
+  assign sum = ({1'b0, ({1'b0, b0} + {1'b0, b1})} + {1'b0, ({1'b0, b2} + {1'b0, b3})});
 endmodule
 === 13c: adderTree3 (3 x UInt[8] -> UInt[10], 奇数个元素) ===
 module adderTree3 (
@@ -185,7 +185,7 @@ module adderTree3 (
   input wire [7:0] c2,
   output wire [9:0] sum
 );
-  assign sum = ({1'b0, ({1'b0, c0} + c1)} + {1'b0, c2});
+  assign sum = ({1'b0, ({1'b0, c0} + {1'b0, c1})} + {1'b0, {1'b0, c2}});
 endmodule
 11
 18

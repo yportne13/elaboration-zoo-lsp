@@ -89,9 +89,9 @@ impl[width: Nat] Sub[Nat, SInt[width]] for SInt[width] {
 
 impl[width: Nat] UInt[width] {
     def +^(that: UInt[width]): UInt[width + 1] =
-        UInt.mk(None, binary(binary(literal(0), "##", this.expr), "+", that.expr))
+        UInt.mk(None, tcoreUBin[width + 1] (tcoreCatBoolBits[width] (literal(0)) this.expr) (tcoreCatBoolBits[width] (literal(0)) that.expr) ubAdd "+")
     def -^(that: UInt[width]): UInt[width + 1] =
-        UInt.mk(None, binary(binary(literal(0), "##", this.expr), "-", that.expr))
+        UInt.mk(None, tcoreUBin[width + 1] (tcoreCatBoolBits[width] (literal(0)) this.expr) (tcoreCatBoolBits[width] (literal(0)) that.expr) ubSub "-")
 }
 
 impl[width: Nat] SInt[width] {

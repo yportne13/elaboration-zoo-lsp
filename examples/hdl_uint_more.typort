@@ -1,5 +1,6 @@
 // S4 numeric slice: cross-width multiply / expand / Nat-literal arithmetic enter typed core.
-// (+^/-^ remain legacy: they need 1+width == width+1 which is not definitional for rigid width.)
+// +^/-^ became typed after the L13a typeclass-Nat-parameter freeze fix (they used to be
+// blocked: reading back a concat-produced tcore box did natDecEq on a frozen width).
 module uintMore8 {
     input a = UInt[8]
     input b = UInt[8]
@@ -7,10 +8,14 @@ module uintMore8 {
     output ext = UInt[9]
     output plusOne = UInt[8]
     output minusOne = UInt[8]
+    output carry = UInt[9]
+    output borrow = UInt[9]
     prod := a * b
     ext := a.expand
     plusOne := a + 1
     minusOne := a - 1
+    carry := a +^ b
+    borrow := a -^ b
 }
 
 def isSomeCoreM(o: Option[CombCore]): Boolean = match o {
@@ -20,4 +25,5 @@ def isSomeCoreM(o: Option[CombCore]): Boolean = match o {
 def uintMoreBuilt: Option[CombCore] = lowerTopTree(uintMore8.create.tree)
 def uintMore_lowers: Eq (isSomeCoreM uintMoreBuilt) true = rfl
 println(uintMore_lowers)
+println(moduleTreeVL(uintMore8.create.tree))
 println("uint more ok")

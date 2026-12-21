@@ -1563,3 +1563,42 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 - `eUCmp`/`eShr` 在 `eSIntToBits/asBits` 后缺少 `$unsigned` 的既有 signedness 漏口未动；
 - Nat 字面量截断约定（`UInt[4]/17` divisor 变 1 等）未加范围 guard；
 - 非 L13a suite 观察：`cargo test --lib test_examples_hdl_dir`（default/Reference）STATUS_STACK_OVERFLOW（未确认是否 baseline 既有）。
+
+---
+
+## 35. 冻结修复之后（2026-12-22）：UInt `+^` / `-^` 进 typed core
+
+### 35.1 前置：L13a 类型类 Nat 参数冻结已根治
+
+commit `27963395`（`L13a: fix typeclass Nat-param freeze via closed meta types and spine templates`）修掉了
+`docs/l13a-nat-param-freeze-analysis.md` 记录的 L13a 编译器问题：trait meta 旧路径是裸 `Tm::Meta(m)`（无闭 Π 型、
+无 AppPruning），`Solved` 里的字典值在定义上下文 eval（width 是 Rigid(0)）。现在 trait meta 走普通 meta 同路
+（`close_meta_ty` + `AppPruning`）并用 `Lvl → spine` 模板做一次性 level 代入（`subst_lvls_once`，不 force 方法体）。
+细节见 `docs/l13a-nat-param-freeze-{analysis,repro,impl,verify}.md`。
+
+**直接后果**：之前因该 bug 被挡的「读回 concat box」路径（`(widenOne a) + b`、`(widenOne a).msb`）现在正常——
+我们 S4 尝试 `+^-^` 时遇到的 `lvl2ix`、以及 `hBits (1 + r)` vs `hBits (r + 1)` 的宽度算术，在修复后都通了
+（concrete/generic 应用时 `natDecEq` 各自归约到同一个 numeral）。
+
+### 35.2 hdl-ops 迁移（重试成功）
+
+- `UInt +^` / `-^`：`tcoreUBin[width + 1] (tcoreCatBoolBits[width] (literal(0)) this.expr) (tcoreCatBoolBits[width] (literal(0)) that.expr) ubAdd/ubSub`；
+  两侧都显式零扩展 1 位（语义与旧 `{1'b0, a} ± b` 的上下文零扩展等价）。
+- 打印形状变化：`assign carry = ({1'b0, a} + {1'b0, b});`（旧的是 `+ b`）；
+  嵌套 `({1'b0, ({1'b0, a} + {1'b0, b})} + {1'b0, ({1'b0, c} + {1'b0, d})})`。
+- 同步更新 golden：`src/L13_namespace/module_tests.rs`、`class_tests.rs`、`legacy_tests.rs`
+  （也包括 S4 早已改过的 SInt 形状 `assign ssum = ($signed(sa) + $signed(sb));`）。
+
+### 35.3 例子 / 测试
+
+- `examples/hdl_uint_more.typort` 增补 `carry := a +^ b`（UInt9）、`borrow := a -^ b`（UInt9）+ `moduleTreeVL` 打印；
+- `tests/hdl_uint_more_tests.rs` 增加 typed +^/-^ 形状断言；
+- `tests/l13a_nat_param_freeze_tests.rs` 的 `ADDER_TREE_GOLDEN` 更新到新输出（1030 字节）；
+- 全套：16 个 L13a suites + freeze(5) + extra(6) = **28 + 5 + 6 passed**；`cargo test --lib L13a` 210 passed；
+- `examples/hdl/13-adder-tree.typort` 的 gate 通过（此前被 `+^` legacy 卡住的例子现在走 typed 路径）。
+
+### 35.4 仍待办
+
+- `S5`（时序核心）、printer 吃 CombCore 未做；`eSIntLit` 打印洞、`eUCmp/eShr` signedness 洞等旧账未清；
+- div/rem 仍只有 4-bit 全值表，无 ∀w；加法器为字级 eUBin；
+- Reference-engine 的 lib golden 类测试在本机仍 stack overflow（既有，未验证修改的 Reference 行为）；

@@ -1465,8 +1465,8 @@ fn test_examples_hdl_dir() {
         ]),
         ("02-arithmetic.typort", include_str!("../../examples/hdl/02-arithmetic.typort"), &[
             "(a + b)",                // UInt 加法
-            "assign carry = ({1'b0, a} + b);", // +^ 进位加法 → 零扩展拼接 + 普通 +（进位位显式）
-            "assign borrow = ({1'b0, a} - b);", // -^ 借位减法 → 零扩展拼接 + 普通 -（借位位显式）
+            "assign carry = ({1'b0, a} + {1'b0, b});", // +^ 进位加法 → 两端显式零扩展拼接 + 普通 +（进位位显式）
+            "assign borrow = ({1'b0, a} - {1'b0, b});", // -^ 借位减法 → 两端显式零扩展拼接 + 普通 -（借位位显式）
             "(a * b)",                // 乘法（宽 16）
             "wire [15:0] prod",       // 乘积保持 UInt[16]
         ]),
