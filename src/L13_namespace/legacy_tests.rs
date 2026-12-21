@@ -1566,11 +1566,11 @@ fn test_examples_hdl_dir() {
             "if (en) begin",             // 同步写使能
         ]),
         ("14-arithmetic-extra.typort", include_str!("../../examples/hdl/14-arithmetic-extra.typort"), &[
-            "(a / b)",                   // UInt 除法
-            "(a % b)",                   // UInt 取模
-            "(a / 3)",                   // Nat 字面量除数
-            "(sa / sb)",                 // SInt 除法
-            "(sa % sb)",                 // SInt 取模
+            "($unsigned(a) / $unsigned(b))",  // UInt 除法
+            "($unsigned(a) % $unsigned(b))",  // UInt 取模
+            "($unsigned(a) / $unsigned(3))",  // Nat 字面量除数
+            "($signed(sa) / $signed(sb))",    // SInt 除法
+            "($signed(sa) % $signed(sb))",    // SInt 取模
             "(a << sh)",                 // |<< 宽度保持变量左移
             "(a >> sh)",                 // |>> 宽度保持变量右移
             "($signed(sa) >>> sh)",      // SInt |>> 算术右移（$signed 钉住左操作数符号性）

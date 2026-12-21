@@ -114,6 +114,14 @@ enum TExpr(t: HType) {
     eBitsToSInt[w: Nat](a: TExpr (hBits w)) -> TExpr (hSInt w)
     /// Explicit kind cast: reinterpret a signed value's bits as raw bits/UInt.
     eSIntToBits[w: Nat](a: TExpr (hSInt w)) -> TExpr (hBits w)
+    /// Unsigned division of raw bits (UInt carrier): q=floor(a/b), r=a-q*b; divisor 0 -> 0.
+    eUDiv[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    /// Unsigned remainder: r=a-q*b (0 <= r < b), divisor 0 -> 0.
+    eURem[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    /// Signed division: truncate toward zero (C/Verilog `$signed(a)/$signed(b)`); divisor 0 -> 0.
+    eSIntDiv[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed remainder: same sign as dividend (C/Verilog `%`); divisor 0 -> 0.
+    eSIntRem[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
     eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
@@ -152,10 +160,29 @@ def bitsToNat[w: Nat](bits: Vec[Boolean] w): Nat = match bits {
     case nil => zero
     case cons(b, rest) => (double (bitsToNat rest)) + (bool_to_nat b)
 }
+/// Parity of a Nat, structural (L13a's recursive nat_rem/nat_div are off-by-one
+/// at exact multiples: e.g. nat_div 2 2 = 0 and nat_rem 2 2 = 2).
+def natParity(v: Nat): Boolean = match v {
+    case zero => false
+    case succ(k) => match k {
+        case zero => true
+        case succ(kk) => natParity kk
+    }
+}
+/// Floor-halving of a Nat, structural (consumes two succ constructors per step).
+def natHalf(v: Nat): Nat = match v {
+    case zero => zero
+    case succ(k) => match k {
+        case zero => zero
+        case succ(kk) => succ (natHalf kk)
+    }
+}
 /// Nat literal -> width-lsb bits (truncates modulo 2^w).
+/// Uses natParity/natHalf instead of nat_rem/nat_div: this converts concrete
+/// literals identically on both engines (and correctly on L13a).
 def natToBits[w: Nat](v: Nat): Vec[Boolean] w = match w {
     case zero => nil
-    case succ(k) => cons (nat_eq (nat_rem v (succ (succ zero))) (succ zero)) (natToBits[k] (nat_div v (succ (succ zero))))
+    case succ(k) => cons (natParity v) (natToBits[k] (natHalf v))
 }
 
 def pow2Nat[w: Nat]: Nat = match w {
@@ -518,6 +545,97 @@ def sIntToBitsVal[w: Nat](a: HVal (hSInt w)): HVal (hBits w) = match a {
     case vSInt(_, x) => vBits(w, x)
 }
 
+// ---------- Division / remainder (typed core; denotation only, does not change codegen) ----------
+
+// One in w bits (for the repeated-subtraction quotient counter).
+def oneBits[w: Nat]: Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => cons(true, zeros[k])
+}
+
+def bitsIsZero[w: Nat](x: Vec[Boolean] w): Boolean = match bitsCmp x (zeros[w]) {
+    case cLt => false
+    case cEq => true
+    case cGt => false
+}
+
+// Repeated subtraction. fuel = pow2Nat w = 2^w is enough: for b > 0 the
+// quotient floor(a/b) <= 2^w - 1; one extra iteration sees a < b and stops.
+def udivmodFuel[w: Nat](fuel: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, q: Vec[Boolean] w): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match fuel {
+        case zero => (q, a)
+        case succ(f) => match bitsCmp a b {
+            case cLt => (q, a)
+            case cEq => udivmodFuel f (bitsSub a b) b (bitsAdd q (oneBits[w]))
+            case cGt => udivmodFuel f (bitsSub a b) b (bitsAdd q (oneBits[w]))
+        }
+    }
+
+// Total semantics: divisor 0 -> (0, 0).
+def udivmodBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match bitsIsZero b {
+        case true => (zeros[w], zeros[w])
+        case false => udivmodFuel[w] (pow2Nat[w]) a b (zeros[w])
+    }
+
+def udivBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Vec[Boolean] w = (udivmodBits a b)._1
+def uremBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Vec[Boolean] w = (udivmodBits a b)._2
+
+def sabsBits[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsMsb x {
+        case true => bitsSub (zeros[w]) x
+        case false => x
+    }
+
+// Truncate-toward-zero signed quotient; 0 for divisor 0.
+def sdivBits[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsIsZero y {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits y);
+            let q = p._1;
+            let sx = bitsMsb x;
+            let sy = bitsMsb y;
+            match sx ^ sy {
+                case true => bitsSub (zeros[w]) q
+                case false => q
+            }
+    }
+
+// Remainder has the sign of the dividend (C/Verilog %); 0 for divisor 0.
+def sremBits[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsIsZero y {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits y);
+            let r = p._2;
+            match bitsMsb x {
+                case true => bitsSub (zeros[w]) r
+                case false => r
+            }
+    }
+
+def udivVal[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, udivBits xa xb)
+    }
+}
+def uremVal[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, uremBits xa xb)
+    }
+}
+def sdivVal[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sdivBits xa xb)
+    }
+}
+def sremVal[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sremBits xa xb)
+    }
+}
+
 def sbinOpStr(op: SBinOp): String = match op {
     case sbAdd => "+"
     case sbSub => "-"
@@ -653,6 +771,10 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eSIntResize(a, w2) => sresizeVal (cirEval a env) w2
         case eBitsToSInt(a) => bitsToSIntVal (cirEval a env)
         case eSIntToBits(a) => sIntToBitsVal (cirEval a env)
+        case eUDiv(a, b) => udivVal (cirEval a env) (cirEval b env)
+        case eURem(a, b) => uremVal (cirEval a env) (cirEval b env)
+        case eSIntDiv(a, b) => sdivVal (cirEval a env) (cirEval b env)
+        case eSIntRem(a, b) => sremVal (cirEval a env) (cirEval b env)
         case eInstOut(inst, port) => env t (inst + "_" + port)
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
@@ -719,6 +841,10 @@ def cirVL[t: HType](e: TExpr t): String =
         case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
         case eBitsToSInt(a) => "$signed(" + (cirVL a) + ")"
         case eSIntToBits(a) => cirVL a
+        case eUDiv(a, b) => "($unsigned(" + (cirVL a) + ") / $unsigned(" + (cirVL b) + "))"
+        case eURem(a, b) => "($unsigned(" + (cirVL a) + ") % $unsigned(" + (cirVL b) + "))"
+        case eSIntDiv(a, b) => "($signed(" + (cirVL a) + ") / $signed(" + (cirVL b) + "))"
+        case eSIntRem(a, b) => "($signed(" + (cirVL a) + ") % $signed(" + (cirVL b) + "))"
         case eInstOut(inst, port) => inst + "_" + port
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
@@ -784,6 +910,10 @@ def cirKey[t: HType](e: TExpr t): String =
         case eSIntResize(a, w2) => "SR(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
         case eBitsToSInt(a) => "B2S(" + (cirKey a) + ")"
         case eSIntToBits(a) => "S2B(" + (cirKey a) + ")"
+        case eUDiv(a, b) => "UDiv(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eURem(a, b) => "URem(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntDiv(a, b) => "SIntDiv(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntRem(a, b) => "SIntRem(" + (cirKey a) + "," + (cirKey b) + ")"
         case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
@@ -825,6 +955,10 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eSIntResize(a, _) => cirReads a acc
         case eBitsToSInt(a) => cirReads a acc
         case eSIntToBits(a) => cirReads a acc
+        case eUDiv(a, b) => cirReads b (cirReads a acc)
+        case eURem(a, b) => cirReads b (cirReads a acc)
+        case eSIntDiv(a, b) => cirReads b (cirReads a acc)
+        case eSIntRem(a, b) => cirReads b (cirReads a acc)
         case eInstOut(inst, port) => lcons (inst + "_" + port) acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
@@ -1597,6 +1731,24 @@ def tcoreSIntCmp[w: Nat](a: Expr, b: Expr, op: SCmpOp, legacyOp: String): Expr =
         case None => binary(a, legacyOp, b)
     }
 
+def tcoreSIntDiv[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntDiv(x, y)))
+            case None => binary(a, "/", b)
+        }
+        case None => binary(a, "/", b)
+    }
+
+def tcoreSIntRem[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntRem(x, y)))
+            case None => binary(a, "%", b)
+        }
+        case None => binary(a, "%", b)
+    }
+
 def tcoreSIntResize[w: Nat, w2: Nat](e: Expr): Expr =
     match toCoreSIntOp[w] e {
         case Some(x) => tcore(corePack[hSInt w2] (eSIntResize(x, w2)))
@@ -1780,6 +1932,24 @@ def tcoreUCmp[w: Nat](a: Expr, b: Expr, op: UCmpOp, legacyOp: String): Expr =
             case None => binary(a, legacyOp, b)
         }
         case None => binary(a, legacyOp, b)
+    }
+
+def tcoreUDiv[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eUDiv(x, y)))
+            case None => binary(a, "/", b)
+        }
+        case None => binary(a, "/", b)
+    }
+
+def tcoreURem[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eURem(x, y)))
+            case None => binary(a, "%", b)
+        }
+        case None => binary(a, "%", b)
     }
 def tcoreBitSel[w: Nat](e: Expr, idx: Nat): Expr =
     match toCoreBitsOp[w] e {

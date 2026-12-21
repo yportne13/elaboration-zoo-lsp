@@ -115,32 +115,32 @@ impl[width: Nat] SInt[width] {
 
 impl[width: Nat] Div[UInt[width], UInt[width]] for UInt[width] {
     def /(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "/", that.expr))
+        UInt.mk(None, tcoreUDiv[width] this.expr that.expr)
 }
 
 impl[width: Nat] Div[Nat, UInt[width]] for UInt[width] {
     def /(that: Nat): UInt[width] =
-        UInt.mk(None, binary(this.expr, "/", literal(that)))
+        UInt.mk(None, tcoreUDiv[width] this.expr (literal(that)))
 }
 
 impl[width: Nat] Div[SInt[width], SInt[width]] for SInt[width] {
     def /(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "/", that.expr))
+        SInt.mk(None, tcoreSIntDiv[width] this.expr that.expr)
 }
 
 impl[width: Nat] Div[Nat, SInt[width]] for SInt[width] {
     def /(that: Nat): SInt[width] =
-        SInt.mk(None, binary(this.expr, "/", literal(that)))
+        SInt.mk(None, tcoreSIntDiv[width] this.expr (literal(that)))
 }
 
 impl[width: Nat] UInt[width] {
     def %(that: UInt[width]): UInt[width] =
-        UInt.mk(None, binary(this.expr, "%", that.expr))
+        UInt.mk(None, tcoreURem[width] this.expr that.expr)
 }
 
 impl[width: Nat] SInt[width] {
     def %(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "%", that.expr))
+        SInt.mk(None, tcoreSIntRem[width] this.expr that.expr)
 }
 
 // ============================================================

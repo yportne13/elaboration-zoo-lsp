@@ -1,0 +1,95 @@
+// ============================================================
+// UInt/SInt division & remainder typed-core contracts (S4 P2).
+// Exercises the six hdl-ops `/ %` impls (UInt/UInt, UInt/Nat, UInt.%,
+// SInt/SInt, SInt/Nat, SInt.%), their lowering to CombCore, and the
+// cirEval / coreEvalQuery arms on 4-bit concrete constants.
+// ============================================================
+
+def divModIsSomeCore(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+module divMod4 {
+    input a = UInt[4]
+    input b = UInt[4]
+    input sa = SInt[4]
+    input sb = SInt[4]
+    output q = UInt[4]
+    output r = UInt[4]
+    output sq = SInt[4]
+    output srm = SInt[4]
+    output qNat = UInt[4]
+    output sqNat = SInt[4]
+    q := a / b
+    r := a % b
+    sq := sa / sb
+    srm := sa % sb
+    qNat := a / 2
+    sqNat := sa / 2
+}
+
+def divMod4Built: Option[CombCore] = lowerTopTree(divMod4.create.tree)
+def divMod4_lowers: Eq (divModIsSomeCore divMod4Built) true = rfl
+def divMod4Core: CombCore = match divMod4Built {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+
+// Whole-core contracts: for every environment the lowered combinational core
+// denotes exactly the structural division/remainder semantics.
+def DivMod4Q(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 4] core env "q") (Some (udivVal[4] (env (hBits 4) "a") (env (hBits 4) "b")))
+def DivMod4R(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 4] core env "r") (Some (uremVal[4] (env (hBits 4) "a") (env (hBits 4) "b")))
+def DivMod4SQ(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hSInt 4] core env "sq") (Some (sdivVal[4] (env (hSInt 4) "sa") (env (hSInt 4) "sb")))
+def DivMod4SRM(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hSInt 4] core env "srm") (Some (sremVal[4] (env (hSInt 4) "sa") (env (hSInt 4) "sb")))
+def DivMod4Contract(core: CombCore, env: CoreEnv): Type 0 =
+    Tuple4[DivMod4Q core env, DivMod4R core env, DivMod4SQ core env, DivMod4SRM core env]
+
+def divMod4Satisfies(env: CoreEnv): DivMod4Contract divMod4Core env = (rfl, rfl, rfl, rfl)
+def divMod4Verified: Verified[DivMod4Contract] = Verified.mk[DivMod4Contract] divMod4Core divMod4Satisfies
+
+// Nat literal divisors go through literal(that) -> natToBits[4] 2 (value 2).
+def DivMod4QNat(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 4] core env "qNat") (Some (udivVal[4] (env (hBits 4) "a") (vBits 4 (natToBits[4] 2))))
+def DivMod4SQNat(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hSInt 4] core env "sqNat") (Some (sdivVal[4] (env (hSInt 4) "sa") (vSInt 4 (natToBits[4] 2))))
+def DivMod4NatContract(core: CombCore, env: CoreEnv): Type 0 =
+    Tuple2[DivMod4QNat core env, DivMod4SQNat core env]
+
+def divMod4NatSatisfies(env: CoreEnv): DivMod4NatContract divMod4Core env = (rfl, rfl)
+def divMod4NatVerified: Verified[DivMod4NatContract] = Verified.mk[DivMod4NatContract] divMod4Core divMod4NatSatisfies
+
+// ---- 4-bit concrete values (LSB first) ----
+def divModV4(a: Boolean, b: Boolean, c: Boolean, d: Boolean): Vec[Boolean] 4 =
+    cons(a, cons(b, cons(c, cons(d, nil))))
+def divModU0: Vec[Boolean] 4 = divModV4(false, false, false, false)
+def divModU1: Vec[Boolean] 4 = divModV4(true, false, false, false)
+def divModU2: Vec[Boolean] 4 = divModV4(false, true, false, false)
+def divModU3: Vec[Boolean] 4 = divModV4(true, true, false, false)
+def divModU7: Vec[Boolean] 4 = divModV4(true, true, true, false)
+def divModUNeg3: Vec[Boolean] 4 = divModV4(true, false, true, true)
+def divModUNeg7: Vec[Boolean] 4 = divModV4(true, false, false, true)
+def divModUNeg1: Vec[Boolean] 4 = divModV4(true, true, true, true)
+
+def divModEnv: (t: HType) -> String -> HVal t = t => name => zeroVal t
+
+// Real TExpr nodes through cirEval: 7/2 = 3 r 1 and -7/2 = -3 r -1.
+def divMod_u7_2_q: Eq (cirEval (eUDiv (eBitsLit 4 divModU7) (eBitsLit 4 divModU2)) divModEnv) (vBits 4 divModU3) = rfl
+def divMod_u7_2_r: Eq (cirEval (eURem (eBitsLit 4 divModU7) (eBitsLit 4 divModU2)) divModEnv) (vBits 4 divModU1) = rfl
+def divMod_sneg7_2_q: Eq (cirEval (eSIntDiv (eSIntLit 4 divModUNeg7) (eSIntLit 4 divModU2)) divModEnv) (vSInt 4 divModUNeg3) = rfl
+def divMod_sneg7_2_r: Eq (cirEval (eSIntRem (eSIntLit 4 divModUNeg7) (eSIntLit 4 divModU2)) divModEnv) (vSInt 4 divModUNeg1) = rfl
+// Divisor 0 is the total (0,0) semantic for both UInt and SInt.
+def divMod_u7_0_q: Eq (cirEval (eUDiv (eBitsLit 4 divModU7) (eBitsLit 4 divModU0)) divModEnv) (vBits 4 divModU0) = rfl
+def divMod_sneg7_0_r: Eq (cirEval (eSIntRem (eSIntLit 4 divModUNeg7) (eSIntLit 4 divModU0)) divModEnv) (vSInt 4 divModU0) = rfl
+
+// The same TExpr nodes through coreEvalQuery (the hierarchical evaluator arm).
+def divMod_query_udiv: Eq (coreEvalQuery divMod4Core divModEnv (qExpr (eUDiv (eBitsLit 4 divModU7) (eBitsLit 4 divModU2)))) (vBits 4 divModU3) = rfl
+def divMod_query_srem: Eq (coreEvalQuery divMod4Core divModEnv (qExpr (eSIntRem (eSIntLit 4 divModUNeg7) (eSIntLit 4 divModU2)))) (vSInt 4 divModUNeg1) = rfl
+
+println(divMod4_lowers)
+println(moduleTreeVL(divMod4.create.tree))
+println("divmod proof ok")

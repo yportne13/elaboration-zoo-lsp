@@ -2,7 +2,7 @@
 
 > 测试口径（2026-12-20 起）：所有 typed-core 回归与示例 gate **统一用 L13a 引擎**编译/运行；较早章节中的“两引擎 / Reference”只作历史对照记录。见 §22。
 >
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）、S3-B 层次核心数据/denotation/校验（§23）、S3-C/D 与 S4 的算子/参数化/组合切片（§25–§33）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）、S3-B 层次核心数据/denotation/校验（§23）、S3-C/D 与 S4 的算子/参数化/组合切片（§25–§34）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -1526,3 +1526,40 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 - `tests/hdl_compose_proof_tests.rs`（1 测）。
 - 边界：instLiftSpec 只陈述派生 env 的合同，认作父输出合同靠具体 rfl 桥（无任意父表达式的通用同余定理）；
   `coreInstEnvByName` 找不到实例会退回 env，所以 composeVerified 对不存在实例名也成立；仅具体宽度 8。
+
+---
+
+## 34. S4 除/余（2026-12-21，divmod-probe phase 2）
+
+### 34.1 新节点与语义
+
+- `eUDiv[w]`/`eURem[w]`（hBits w）与 `eSIntDiv[w]`/`eSIntRem[w]`（hSInt w）；
+- 位级结构语义：`bitsIsZero`、`oneBits`、`udivmodFuel[w]`（逐次减法，fuel=`pow2Nat w`）、`udivmodBits` / `udivBits` / `uremBits`；
+  `sabsBits` + `sdivBits`（向零截断）/ `sremBits`（余数随被除数）；HVal 包装 `udivVal` / `uremVal` / `sdivVal` / `sremVal`；
+- 除零为 total `(0,0)`；`−8 / −1` 4-bit 回绕为 −8；
+- 所有 TExpr 消费者补 arm；`cirVL`: `eUDiv/eURem` 两侧 `$unsigned(...)`，`eSIntDiv/eSIntRem` 两侧 `$signed(...)`；
+  `cirKey` tag `UDiv(`/`URem(`/`SIntDiv(`/`SIntRem(`；
+- hdl-ops 6 个 impl 迁移：`Div[UInt,UInt]`、`Div[Nat,UInt]`、UInt `%`、`Div[SInt,SInt]`、`Div[Nat,SInt]`、SInt `%`；
+  emitters `tcoreUDiv/tcoreURem/tcoreSIntDiv/tcoreSIntRem`，失败 fallback legacy。
+
+### 34.2 顺手修的 `natToBits` 字面量化 bug
+
+- L13a 递归 `nat_div/nat_rem` 在整除时差一（实测 `nat_div 2 2 = 0`、`nat_rem 2 2 = 2`），
+  使 `natToBits` 把 `literal(2)` 变成 0、`literal(5)` 变成 1 …；`a / 2` 会被降成 `/0`。
+- 修：在 hdl-core 里新增结构递归 `natParity` / `natHalf`，`natToBits` 改走它们（不再用 `nat_div/nat_rem`）；
+  0..15 round-trip 正确。`src/prelude/core/nat.typort` 本体未动，直接写 Nat `2/2` 仍可能得 0（另开 slice）。
+
+### 34.3 例子/测试/golden
+
+- 新 `examples/hdl_divmod_proof.typort`：`divMod4` 6 个输出（UInt/SInt `/ %` × SInt lit 等）；全 env 合同 rfl；
+  另有 `cirEval`/`coreEvalQuery` 的 4-bit 常量 rfl（7/2、−7/2、除零）；
+- 新 `tests/hdl_divmod_proof_tests.rs`（3 测）；gate 加入 → **42 示例**；全套 L13a：**16 suites、28 tests**；
+- `src/L13_namespace/legacy_tests.rs`：同步 5 条受影响的 golden 子串（`$unsigned(...)` / `$signed(...)`）。
+
+### 34.4 仍然限制
+
+- 无 ∀w 证明（只有 4-bit 全值表 / 具体 rfl）；除零 total (0,0) 与 Verilog `/0 = x` 不一致（无 guard）；
+- `eSIntLit` 打印洞未修（`bitsToNat` 十进制，高位为 1 的 SInt 字面量在 `$signed(...)` 内仍错；`eSIntCmp` 同）；
+- `eUCmp`/`eShr` 在 `eSIntToBits/asBits` 后缺少 `$unsigned` 的既有 signedness 漏口未动；
+- Nat 字面量截断约定（`UInt[4]/17` divisor 变 1 等）未加范围 guard；
+- 非 L13a suite 观察：`cargo test --lib test_examples_hdl_dir`（default/Reference）STATUS_STACK_OVERFLOW（未确认是否 baseline 既有）。

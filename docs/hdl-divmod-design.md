@@ -392,3 +392,62 @@ Get-Content out.txt
 4. 构造子命名 `eUDiv/eURem` 是否定稿（我按这个写的 probe）。
 5. 是否要 Phase-2 里顺便把「eSIntCmp 打印对 literal 的洞」和「eUCmp/eShr 在 eSIntToBits 后的 signedness 洞」一起记账；本轮只记录没动。
 
+## 10. Phase 2 实施记录（2026-12-21，实现完成）
+
+**状态：已实现并通过 lead 指定的 15 个 L13a suites（25 passed / 0 failed）；新增 `hdl_divmod_proof_tests` 3 passed / 0 failed（单独跑）；`hdl_l13a_examples_gate` 通过（未改 gate，当前 41 examples 的 gate 未把新 example 列入）。**
+
+### 10.1 实际改动文件
+
+- `src/prelude/hdl/hdl-core.typort`：`TExpr` 加 4 个构造子；§3 位级 + HVal 语义；`cirEval`/`cirVL`/`cirKey`/`cirReads` 各 4 arm；`tcoreUDiv`/`tcoreURem`/`tcoreSIntDiv`/`tcoreSIntRem`；另外修了 `natToBits`（见 §10.3）。
+- `src/prelude/hdl/hdl-core-sem.typort`：`coreExprFacts` 4 arm；`coreEvalQuery` 4 arm。
+- `src/prelude/hdl/hdl-ops.typort`：6 个 `/ %` impl 改 typed emitter（§5.2）。
+- `src/L13_namespace/legacy_tests.rs:1569-1573`：只改 5 条受影响 golden 子串（`14-arithmetic-extra.typort`）为新 `$unsigned`/`$signed` 文本。
+- 新 `examples/hdl_divmod_proof.typort`：module `divMod4`（6 个输出覆盖 6 个 impl）；`DivMod4Contract`（4 个 same-width 输出，全 env rfl）、`DivMod4NatContract`（2 个 Nat literal 输出 / rfl）；真实的 `cirEval` / `coreEvalQuery` 4-bit 常量 rfl（7/2、−7/2、除数 0）；打印 lowering 证明和 moduleTreeVL。
+- 新 `tests/hdl_divmod_proof_tests.rs`（3 测）：contract/打印形状；Backend 零 ERROR；参数化 `w` 的 `/ %` 不 dangling。
+- 本文件（§10）。
+
+### 10.2 测试命令与结果
+
+```text
+cargo test --test hdl_divmod_proof_tests
+  -> 3 passed; 0 failed  (contract/print, no-errors, param-width)
+
+cargo test --test hdl_typed_core_tests --test hdl_shift_proof_tests \
+  --test hdl_typed_core_edge_tests --test hdl_typed_core_cirkey_tests \
+  --test hdl_contract_proof_tests --test hdl_hierarchy_core_tests \
+  --test hdl_inline_hierarchy_tests --test hdl_hierarchy_builder_tests \
+  --test hdl_uint_more_tests --test hdl_sint_ops_tests \
+  --test hdl_sint_proof_tests --test hdl_sint_extras_tests \
+  --test hdl_compose_proof_tests --test hdl_param_adder_tests \
+  --test hdl_l13a_examples_gate
+  -> all ok; 25 passed; 0 failed (15 test binaries, cargo_exit=0)
+```
+
+| suite | passed | suite | passed |
+|---|---|---|---|
+| hdl_typed_core_tests | 5 | hdl_shift_proof_tests | 3 |
+| hdl_typed_core_edge_tests | 2 | hdl_typed_core_cirkey_tests | 1 |
+| hdl_contract_proof_tests | 1 | hdl_hierarchy_core_tests | 1 |
+| hdl_inline_hierarchy_tests | 1 | hdl_hierarchy_builder_tests | 1 |
+| hdl_uint_more_tests | 1 | hdl_sint_ops_tests | 1 |
+| hdl_sint_proof_tests | 1 | hdl_sint_extras_tests | 3 |
+| hdl_compose_proof_tests | 1 | hdl_param_adder_tests | 2 |
+| hdl_l13a_examples_gate | 1 | **合计** | **25** |
+
+另：`target/debug/l13a.exe check examples/hdl_divmod_proof.typort --full-prelude --json` → `verdict: Ok`。重跑新增 suite 后，15-suite 矩阵的原始输出保存在 `target/divmod_tests_out.txt`（15 个 `test result: ok`）。
+
+### 10.3 实现中发现的既有 L13a Nat bug 与 `natToBits` 修复（额外改动，必须知会）
+
+- L13a 保留递归的 `nat_div`/`nat_rem`（cxt.rs 注释称保持 prelude 递归 def）；它们**在整除时差一**：L13a 实测 `nat_div 2 2 = 0`、`nat_rem 2 2 = 2`、`nat_div 4 2 = 1`、`nat_rem 4 2 = 2`。
+- 原 `natToBits` 用 `nat_rem`/`nat_div` 逐位，因此具体值也错：`bitsToNat (natToBits[4] 2) = 0`、`… 5 = 1`、`… 8 = 6`（0..15 的实测表）。于是 `a / 2` 经 `literal(2)` 变成 `eBitsLit 4 0`，打印 `$unsigned(0)`（我们新 example 第一版就撞到）。这不只是 divmod 的设计问题：所有走 `toCore*Op literal(v)` 的 Nat 字面量都受影响（例如 `a + 2`）。
+- 修法（在 `hdl-core.typort`，未改 `core/nat.typort`）：新增结构递归的 `natParity` / `natHalf`，`natToBits[w] (v)` 改为 `cons (natParity v) (natToBits[k] (natHalf v))`；不再经过 `nat_div/nat_rem`。L13a 上实测 round-trip `bitsToNat (natToBits[4] n) == n`（0..15）；`bitsToNat (natToBits[4] 2) = 2`，新 example 的 `qNat`/`sqNat` 打印 `$unsigned(2)`/`$signed(2)`。改后上列 15 suites 全部通过。
+- **未修**：`core/nat.typort` 的 `nat_div`/`nat_rem` 本体（不在本 slice 文件范围，且它被 Reference 链使用）。直接写 Nat `2/2` 仍可能得 0；这是既有独立 bug，建议另开 slice。`natToBits` 改后的定义对符号 v 仍会卡（与改前相同的非可判定性）；未做任意 w 定理。
+
+### 10.4 本轮没做 / 仍留的限制
+
+- **`eSIntLit` 打印洞未修**（§4.2 / §7.2 仍适用）：`eSIntLit(w,bits)` 仍打 `bitsToNat` 十进制；高位为 1 的 SInt 字面量在 `$signed(...)` 中仍是 32-bit 正值。影响 eSIntCmp 与 div/rem 的 literal 操作数；按 lead 指示未做（改动面大）。
+- **`$unsigned` 已按 §4.2 实装**（eUDiv/eURem 两侧），带来的 5 条 golden 已同步；`eUCmp`/`eShr` 的 signedness 漏口未动（既有，本轮只记录）。
+- 除零 total=(0,0) 与无 guard 的 Verilog `/0 = x` 的差异保持（§1.1/§7.4）；未加 guard。
+- 没有任意 w 的证明；只有具体 4-bit 全值表（`target/agent-divmod-table.typort`）+ 主 probe。`-8/-1` 回绕、Nat literal 截断约定（§7.3）未变。
+- 参数化 width 的 4 个 `/ %` 输出已在新增 suite 验过不 dangling；没跑 `cargo test --features l13a --lib` 全库、也没跑其它未列 suites。
+
