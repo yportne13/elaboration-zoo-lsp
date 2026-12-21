@@ -1602,3 +1602,44 @@ commit `27963395`（`L13a: fix typeclass Nat-param freeze via closed meta types 
 - `S5`（时序核心）、printer 吃 CombCore 未做；`eSIntLit` 打印洞、`eUCmp/eShr` signedness 洞等旧账未清；
 - div/rem 仍只有 4-bit 全值表，无 ∀w；加法器为字级 eUBin；
 - Reference-engine 的 lib golden 类测试在本机仍 stack overflow（既有，未验证修改的 Reference 行为）；
+
+---
+
+## 36. S4 旧账清零 + printer 设计（2026-12-22，5 个 subagent）
+
+### 36.1 打印洞修复（`370e3e8a`）
+
+- `cirVL eSIntLit(w,bits)` 改打带宽度 signed 字面量（如 `4'sd9` = 4-bit 1001 = −7），不再打无宽度十进制 `9`；
+- `eUCmp` 两侧包 `$unsigned(...)`、`eShr`/`eShrVar` 左操作数包 `$unsigned(...)`（`cirCondVL` 的 eUCmp 去括号 arm 同步）；修掉「`asBits`/`asUInt` 后 signed wire 被当 signed 解释」的洞。选了 (b) 而不是把 `eSIntToBits` 一律 `$unsigned`：Verilator 对 `$unsigned(s)[0]` 报错，且会大面积改 golden。
+- golden 同步：hdl_shift_proof_tests、hdl_typed_core_tests、hdl_typed_core_edge_tests、l13a_nat_param_freeze_extra_tests、hdl_divmod_proof_tests；新 `examples/hdl_print_fix.typort` + `tests/hdl_print_fix_tests.rs`(3)；`docs/hdl-print-fix-report.md`。
+- 残余（报告 §6）：`eResize` 仍打印裸 `cirVL a` → signed 操作数在更宽上下文会符号扩展（实测 `(sa.asUInt + sb.asUInt).resize[8]` 打出来是 248 应 8）；`eShl/eShlVar/eUBin/eUNot/eMux` 经 eSIntToBits 后文本仍 signed（同宽值安全）；eBitsLit/eUIntLit 仍无宽度十进制。
+
+### 36.2 SInt 乘法行为契约（`0fbd95d9`）
+
+- `examples/hdl_sint_proof.typort` 增 `sintMulNat8`（`a * 2`，SInt8→SInt8）与 `sintMul8x8`（`a * b`，SInt8×SInt8→SInt16）两组 module；各 lowering 证明 + 行为 rfl：`builtOutSIntN … = sbinBits sbMul …`（跨宽用 `resizeSBits` 两侧扩到 16）；
+- **直接 rfl 成功**（`sbMul` = `natToBits[w] (bitsToNat x * bitsToNat y)` 的 Nat 语义不用换结构式），prelude 零改动；
+- `tests/hdl_sint_proof_tests.rs` 计数更新（true>=7, false>=2, Eq[Vec[Boolean]>=11）；`docs/hdl-sint-mul-contract.md`。
+- 移位的行为 rfl 早已在 `examples/hdl_shift_proof.typort`（S3e，6 条 `sintShift8_*_ok`）——之前 §30 的「移位也未证」是笔误。
+
+### 36.3 div/rem 的 ∀w 定理（`540972f2`）
+
+- 新 `examples/hdl_divmod_allwidths.typort`（346 行）+ `tests/hdl_divmod_allwidths_tests.rs`(3) + `docs/hdl-divmod-allwidths.md`；
+- 证：`dmwUDivLt : bitsCmp a b = cLt → udivmodBits a b = (0, a)`（∀w）；除零 total（UDiv/SDiv/SRem=0）；SInt 非负一致（sdiv/srem nonneg）等；支撑引理 `dmwPow2Succ`（pow2Nat successor form）、`dmwZeroMin`、`dmwLtNonzero`。
+- 仍未证：一般商余恒等式 a = q*b + r ∧ r < b；负 SInt 语义；cEq/cGt 分支。旧 docs/hdl-divmod-design.md §7.1「没有任意 w」记载被本文取代。
+
+### 36.4 bit-level 行波加法器（`de92fae9`）
+
+- 新 `examples/hdl_ripple_adder.typort`（546 行）+ `tests/hdl_ripple_adder_tests.rs`(2) + `docs/hdl-ripple-adder-design.md`；
+- `rippleExpr[w] a b cin` 对 w 结构递归，每列门级 full adder（eXor/eAnd/eOr/eWord1/eConcat，无 eUBin）；`rippleCore[w]` 返回 CombCore（sum hBits w, cout hBool，literal-baked 无端口）；
+- 已证 ∀w：`rippleSum_correct` / `rippleCarry_correct`（= rippleGo）、`rippleGo_bitsAddWithCarry`、`rippleSum_eq_bitsAdd`（cin=false）、数值合同 `rippleArith`（bitsToNat sum + 2^w·cout = a + b + ci）。
+- 限制：literal-baked（不用 CoreEnv）；`lowerValidatedCore` 只证 w=4/8 具体；交换引理镜像 evaluator shape（eval 改则 rfl 会 red）。
+
+### 36.5 printer 吃 CombCore 的设计（`f16bfeaf`）
+
+- 新 `docs/hdl-printer-core-design.md`（770 行）：现状盘点、候选设计（CombCore → `VExpr(t)` typed AST → render，ANF wire-per-node 隔离 context width）、保持性定理 `⟦print M⟧_V = ⟦M⟧` 的逐构造子引理草图、Verilog 子集形式语义、分阶段计划与 16 条风险。
+- 现状 bug 实证：`eResize(eUBin[4](ubAdd,15,1),8)` 的 cirEval = 0，但 cirVL 打 `(15 + 1)`；源 `y := (a+b).resize[8]` 打成 `assign y = (a + b)` → Verilog 上下文 8 位算出 16（context-determined width）。printer 仍是信任基。
+
+### 36.6 gate / 总计
+
+- `hdl_l13a_examples_gate` 加 `hdl_print_fix` / `hdl_divmod_allwidths` / `hdl_ripple_adder` → **45 个示例**（`a77cd742`）；
+- 全套：**21 个 L13a suite、47 passed**（原 18 suite 39 条 + 新 3 suite 8 条）。
