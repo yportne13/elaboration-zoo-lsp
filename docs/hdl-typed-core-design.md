@@ -2,7 +2,7 @@
 
 > 测试口径（2026-12-20 起）：所有 typed-core 回归与示例 gate **统一用 L13a 引擎**编译/运行；较早章节中的“两引擎 / Reference”只作历史对照记录。见 §22。
 >
-> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）、S3-B 层次核心数据/denotation/校验（§23）已落地。
+> 状态：设计草案；S1 原型（§10）、S2a Bool 组合切片（§13）、S2b 结构化 when / `boolMux`（§14）、S2c 泛型核心 / 真实 UInt[8] `mux2`（§15）、S3a typed equality / `switch`（§16）、S3b raw-bit UInt 算术/位运算/比较（§17）、S3c 位选/切片（§18）、S3d 拼接与无符号 resize（§19）、S3e typed 移位（§20）、S3-A 契约层（§21）、S3-B 层次核心数据/denotation/校验（§23）、S3-C/D 与 S4 的算子/参数化/组合切片（§25–§33）已落地。
 > 范围：先定**组合逻辑最小核**：类型、表达式、模块、语义、surface 降级规则，以及两个手算样例（`mux2` / `fullAdder1`）。
 > 结论来源：讨论定下的方向——保留 surface 宏与副作用 builder（它的职责是 elaboration 期的语法脱糖），
 > 在它之后引入**纯的、一等的、带类型的电路核心 IR**，作为语义、证明、与（未来）Verilog 形式语义之间的唯一对象。
@@ -1447,3 +1447,82 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 
 这些 rfl 直接验证 `coreEvalQuery` 的 SInt 语义与 `sbinBits/scmpBool/resizeSBits` 一致（含 `neg = 0 - x`、
 有符号比较 order、符号扩展）。乘法/移位仍只经 lowering 证明，未新增行为 rfl（乘法走 bitsToNat/nat 乘，仍受问题 A 约束）。
+
+---
+
+## 31. S4 显式转换与 SInt 剩余算子（2026-12-21，casts-slice）
+
+### 31.1 新节点
+
+- `eBitsToSInt[w](a: TExpr (hBits w)) -> TExpr (hSInt w)`、`eSIntToBits[w]` 反向。
+- HVal 包装 `bitsToSIntVal` / `sIntToBitsVal`（逐位恒等，只换索引）。
+- `cirVL`：`eBitsToSInt` → `$signed(...)`，`eSIntToBits` → 透传；`cirKey` 用 `B2S(...)` / `S2B(...)`；
+  `cirEval`/`cirReads`/`coreExprFacts`/`coreEvalQuery` 补 arm。
+- emitters：`tcoreBitsToSInt`、`tcoreSIntToBits`、`tcoreBoolToBits`、`tcoreBoolToSInt`、
+  `tcoreSIntBitSel`、`tcoreSIntSlice`、`tcoreSIntAbs`、4 个 SInt Cat helper、`tcoreRotateLeft/Right`。
+
+### 31.2 hdl-ops 迁移
+
+- UInt/Bits `.asSInt` → `tcoreBitsToSInt`；SInt `.asBits`/`.asUInt` → `tcoreSIntToBits`；
+  Bool 三个 cast → `eWord1`（`.asSInt` 再 `eBitsToSInt`）；
+- SInt `msb/lsb/apply/slice`（经 eSIntToBits/eBitSel/eSlice/eBitsToSInt），4 条 SInt Cat，SInt.abs；
+- Bits `rotateLeft/rotateRight` → `eShlVar/eShrVar` + `eOr`（保留文本 `(a << sh) | (a >> 5)`）。
+- 因 asUInt 变 typed，原 `shiftLegacy8` 的 `sa.asUInt << 1` 不再 fallback；改为 legacy `Expr.mux` 操作数
+  (`legacyMuxUInt`) 保持 fallback 例子；测试期望改为 `((sel ? a : b) << 1)`。
+
+### 31.3 新例子/测试
+
+- `examples/hdl_sint_extras.typort`（5 modules：casts / views / Cat / abs / rotate）：5 lowering + 19 Vec 行为 rfl；
+- `tests/hdl_sint_extras_tests.rs`（3 测：full-prelude 证明、Backend 零 ERROR、参数化宽度 cast/view 回归）。
+
+### 31.4 诚实边界（含新发现的既有 bug）
+
+- **concat-box 重读 lvl2ix**：任何由 `eConcat` 生成的 tcore box 被 typed 算子重读（`toCoreBitsOp` → `coreBoxAt`）
+  会 panic。已在独立 HEAD worktree 复现：`(widenOne a) + b`、`(widenOne a).msb`、`(x ## Bool) + y` 均 lvl2ix；
+  `widenOne` 是 Bool ## UInt。这是 baseline 既有潜伏 bug，不是本 slice 引入。
+  因此 `UInt +^/-^` 尝试 typed（eConcat + eResize + eUBin 等）依旧撞上 → **回退 legacy**；新增的
+  `tcoreUIntCarryBin` 已删。`examples/hdl/13-adder-tree.typort` 的 `widenOne +^` 即此路径。
+- `SInt.abs` 一般 neutral-msb 形式是 HVal stuck match，无法与 plain Boolean match 做 rfl，
+  只做了 4 条具体真值表 rfl（正 5、`bitsNot(natToBits 5)` 负值、-1、0）。
+- `Bool ## SInt` 为对齐 `1+r` ↔ `r+1` 包了一层 `eSIntResize`（具体宽度恒等；打印 `$signed($signed(...))`）。
+- 既有 SInt Cat 结果链式再运算同样可能触发 concat-box lvl2ix（只证了直接输出合同）。
+- 非 gate 观察：`cargo test --test emit_tests` / `hdl_completion_tests` 在 default Reference 路径有
+  STATUS_STACK_OVERFLOW（不是 L13a suite；本 slice 未改这些测试）。
+
+---
+
+## 32. S4 参数化 ∀w 加法器（2026-12-21，param-adder）
+
+- `examples/hdl_param_adder.typort`（新）：
+  - `adderCore[w: Nat]: CombCore` 纯生成器（无 module 宏、无 builder 全局）：sigs `a,b:hBits w dIn`、`s:hBits w dOut`；
+    `s ↦ eUBin[w](ubAdd, eVar a, eVar b)`（字级 ubAdd）；
+  - `adderLitCore[w] a b` 把 a,b 作为 eBitsLit 烘焙进核心；`mux2Core[w]`（eMux）+`mux2Satisfies[w]`。
+  - `adderSatisfies[w: Nat](env: CoreEnv): AdderSpec[w] (adderCore[w]) env` 对任意 w / 任意 CoreEnv；
+    `adderLit_correct[w] a b : Eq (coreOutBits[w] (adderLitCore[w] a b) envEmpty "s") (bitsAdd a b)`；
+  - `adderCore8_valid` / `adderLit8_valid`：w=8 的 lowerValidatedCore = true rfl 与 `bitsToNat (bitsAdd 13 11) = 8`。
+- **neutral w 的 wake 技术**：`coreOutBits` 依赖 `natDecEq w w` 卡住，直接 rfl 不行；
+  example 里证 `natDecEq_same[n] : Eq (natDecEq n n) (yes rfl)`（归纳 + `cong natDecSucc`）和
+  `hTypeDecEqBitsSame(w) : Eq (hTypeDecEq (hBits w) (hBits w)) (yes rfl)`；
+  再用 `coreWakeOpt/coreWakeBits` 逐字 mirror coreOutBits 的 Option/Dec match 形状，
+  `adderWakeEq` rfl、`adderWakeStep` 用 cong 把 Dec 改写成 yes，yes 分支归约到 ubinVal→bitsAdd，
+  `trans` 串联得定理。无 trusted/axiom。
+- `tests/hdl_param_adder_tests.rs`（2 测）；gate 加入（现 41 示例）。
+- 边界：生成器是字级 eUBin（非 bit-level 行波链）；neutral w 的 lowerValidatedCore 仍 rfl 不行（只证 w=8）；
+  显式 a,b 定理用 literal-baked 核心（neutral w 下没法构造 env 的 hBits 分支，问题 B 残余）。
+
+---
+
+## 33. S4 层次契约组合的泛型 helper（2026-12-21，compose-proof）
+
+- `examples/hdl_compose_proof.typort`：
+  - `verifiedUse[spec](v: Verified[spec], env: CoreEnv): spec v.core env = v.proof env`；
+  - `instLiftSpec(spec, child, inst): CoreSpec` = 在 `coreInstEnvByName parent env inst` 处的子合同；
+  - `composeProof` / `composeVerified : Verified[spec] → Verified[instLiftSpec spec v.core inst]`（对任意 spec/parent/inst，
+    证明 = `v.proof` 作用于 `coreInstEnvByName`，无 axiom）；
+  - 2 层真实 builder 层次：composeLeaf(mux2) → composeMid(u) → composeTop(m)；leafVerified / midComposed / midVerified /
+    topComposed / topVerified；`midLiftBridge`/`topLiftBridge` 是 type-valued rfl 桥（lifted spec == 具体父 coreOut 合同）；
+  - 加分：`composeWhen`（`when gate { y := u.y } otherwise { y := b }`）：whenSatisfiesRfl + whenSatisfiesViaChild
+    + whenVerified；`composeOp`（`sum := u.y + b`）：opSatisfiesRfl / opSatisfiesViaChild / opVerified。
+- `tests/hdl_compose_proof_tests.rs`（1 测）。
+- 边界：instLiftSpec 只陈述派生 env 的合同，认作父输出合同靠具体 rfl 桥（无任意父表达式的通用同余定理）；
+  `coreInstEnvByName` 找不到实例会退回 env，所以 composeVerified 对不存在实例名也成立；仅具体宽度 8。
