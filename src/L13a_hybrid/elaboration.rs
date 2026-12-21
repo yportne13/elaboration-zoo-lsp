@@ -308,9 +308,12 @@ impl Infer {
         }
         if let Some(m) = hole {
             if self.quickfix_collect {
+                // 不持有 decl Rc 的轻快照：否则下一个 def 的 `decl_insert_mut`
+                // 会因强计数 >1 深拷整张 decl 表（见 `detached_snapshot_without_decl`）。
+                // 未解洞错误分支取用时会用同一个 def 的 `cxt.decl` 补回。
                 self.meta_search
                     .entry(m.0)
-                    .or_insert_with(|| (cxt.detached_snapshot(), oty.clone()));
+                    .or_insert_with(|| (cxt.detached_snapshot_without_decl(), oty.clone()));
             }
         }
     }
@@ -1080,17 +1083,35 @@ impl Infer {
                     // 每次 click 才 clone Infer + 跑 iddfs；正常类型检查不付搜索成本。
                     // 闭包**不放进 Error**（保持 Error 40 字节 + Send）；旁挂到
                     // `quickfix_records`，由 `elaborate_l13a` 按 message 取出。
-                    if let Some((search_cxt, oty)) = self.meta_search.get(&m.0).cloned() {
+                    if let Some((mut search_cxt, oty)) = self.meta_search.get(&m.0).cloned() {
+                        // `mark_hole_meta` 的快照不持有 decl Rc（见该函数）；在
+                        // 这里补回同一个 def 的 decl。def 体内只有开头的递归
+                        // 占位会写 decl，它的名字已被 `avoid_recurse` 排除，
+                        // 所以补回后的候选集与洞当时相同（也不会把后续 def 带进来）。
+                        search_cxt.decl = Rc::clone(&cxt.decl);
                         let infer = self.clone();
                         let avoid_recurse = name.data.to_string();
                         let ret = move || {
                             let mut infer = infer.clone();
+                            // 搜索只做类型探测：候选 `check` 产生的观察面条目
+                            // 与 quickfix 旁挂记录随这个 clone 一起丢弃，没有
+                            // 消费方；关掉可省渲染开销与随候选数增长的快照。
+                            infer.lsp_collect = false;
+                            infer.quickfix_collect = false;
+                            // search 会在目标 Π 上 `bind` 出新名字（改 name trail），
+                            // 而候选 `check` 用的是 origin_cxt；两者若共享同一个
+                            // `NameState`，check 的 `lookup_src` 会把 trail unwind
+                            // 到 origin 的 mark，把 search 侧的 bind 抹掉（之后
+                            // search cxt 的 mark 越过 trail 长度：debug 断言 /
+                            // release 下名字表错位——曾把 Nat 当函数应用）。
+                            // 所以搜索上下文与 origin 上下文各用一份独立快照。
                             let cxt = search_cxt.detached_snapshot();
+                            let origin_cxt = search_cxt.detached_snapshot();
                             infer
                                 .iddfs(
                                     &cxt,
                                     std::slice::from_ref(&oty),
-                                    &cxt,
+                                    &origin_cxt,
                                     &oty,
                                     Rc::new(|x| x.head().unwrap().clone()),
                                     5,

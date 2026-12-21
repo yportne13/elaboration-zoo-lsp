@@ -1095,6 +1095,10 @@ pub struct Infer {
     /// 是否收集 canonical quickfix 的 hole 上下文（只有 LSP `elaborate_l13a`
     /// 置 true；CLI/prelude 装载及其它 API 保持 false）。
     pub(crate) quickfix_collect: bool,
+    /// canonical 搜索的候选探测预算（`iddfs` 进入时重置）：一次搜索最多处理
+    /// `canonical::CANONICAL_SEARCH_BUDGET` 个候选。耗尽是 `SearchError::BudgetExhausted`，
+    /// 不当作「目标无解」。`clone` 复制当前值（搜索前 `iddfs` 总会重置）。
+    pub(crate) canonical_search_budget: std::cell::Cell<u32>,
 }
 
 const UNIFY_FUEL: u32 = 4096;
@@ -1382,6 +1386,7 @@ impl Infer {
             meta_search: FxHashMap::default(),
             quickfix_records: Vec::new(),
             quickfix_collect: false,
+            canonical_search_budget: std::cell::Cell::new(0),
         }
     }
 }
@@ -1438,6 +1443,7 @@ impl Clone for Infer {
             meta_search: FxHashMap::default(),
             quickfix_records: Vec::new(),
             quickfix_collect: self.quickfix_collect,
+            canonical_search_budget: std::cell::Cell::new(self.canonical_search_budget.get()),
         }
     }
 }

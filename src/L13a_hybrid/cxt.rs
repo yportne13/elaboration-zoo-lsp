@@ -417,6 +417,22 @@ impl Cxt {
         }
     }
 
+    /// [`Self::detached_snapshot`] 的 canonical-quickfix 变体：`decl` 先放一个
+    /// 空占位，不持有 `self.decl` 的 Rc。
+    ///
+    /// `meta_search` 里的快照会一直活到 def 收尾（只有无解洞才取用）。若它
+    /// 持有洞当时的 decl 表，下一个 def 的 `decl_insert_mut` 会看到 `Rc` 强计数
+    /// > 1 而把整张 decl 表深拷一遍——2000-hole 压力源里 collect=true 的
+    /// +61% 主要就是这个 O(#decls) COW（每个 def 一次），而不是快照本身。
+    /// 取用点（elaboration.rs 的未解洞错误）在同一个 def 的 `cxt` 上把 `decl`
+    /// 补回：def 体内只有检查前的递归占位会写 decl，且该名字已由
+    /// `avoid_recurse` 排除，所以补回后的候选集与洞当时一致。
+    pub(crate) fn detached_snapshot_without_decl(&self) -> Cxt {
+        let mut c = self.detached_snapshot();
+        c.decl = Rc::new(Decls::new());
+        c
+    }
+
     /// 源码名是否已在本作用域绑定（`Enum.case` 限定构造子快捷路径的
     /// 局部遮蔽判定用）。
     pub fn has_src(&self, n: &str) -> bool {

@@ -1324,6 +1324,145 @@ def f(x: Bool): Bool =
     assert!(candidate.is_some(), "a real candidate should still be found");
 }
 
+/// Regression: a failed canonical candidate probe must roll back the mutable
+/// `Infer` state (meta table + undo log, etc).  Without the per-candidate
+/// snapshot every candidate leaked its fresh metas; with depth 5 / target_limit
+/// 6 a search over an uninhabited goal grew without bound (measured >4GB after
+/// 30s before the fix, here bounded to the initial state).
+#[test]
+fn test_canonical_search_rolls_back_failed_candidate_state() {
+    let src = r#"
+enum Empty {}
+
+def bad : Empty = _
+"#;
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let mut infer = Infer::new();
+            infer.source_path_id = Some(0);
+            infer.quickfix_collect = true;
+            let ast = parser::parser_with_span(&preprocess(&src), 0)
+                .expect("test source must parse");
+            let mut cxt = Cxt::new(&infer);
+            for d in ast {
+                // `meta_search` 的 Cxt 快照不持有 decl Rc（避免 collect 模式下的
+                // COW 全表拷贝）；直接驱动 iddfs 时在这里把同一个 def 的 decl 补回。
+                let decl_for_search = cxt.decl.clone();
+                match infer.infer_owned(cxt, d) {
+                    Ok((_, _, nc)) => cxt = nc,
+                    Err(e) => {
+                        assert!(e.0.contains("find unsolved meta"), "{}", e.0);
+                        let (mut search_cxt, oty) = infer
+                            .meta_search
+                            .values()
+                            .next()
+                            .cloned()
+                            .expect("unsolved hole must have a canonical search context");
+                        search_cxt.decl = decl_for_search;
+                        let mut probe = infer.clone();
+                        probe.quickfix_collect = false;
+                        probe.lsp_collect = false;
+                        let search_ctx = search_cxt.detached_snapshot();
+                        let origin_ctx = search_cxt.detached_snapshot();
+                        let meta_len = probe.meta.len();
+                        let undo_len = probe.meta_undo.len();
+                        let r = probe.iddfs(
+                            &search_ctx,
+                            std::slice::from_ref(&oty),
+                            &origin_ctx,
+                            &oty,
+                            Rc::new(|x| x.head().unwrap().clone()),
+                            1,
+                            1,
+                            "bad",
+                        );
+                        assert_eq!(r, Err(super::canonical::SearchError::NoCandidate), "Empty has no inhabitants");
+                        assert_eq!(
+                            probe.meta.len(),
+                            meta_len,
+                            "failed candidate probes must roll back the meta table"
+                        );
+                        assert_eq!(
+                            probe.meta_undo.len(),
+                            undo_len,
+                            "failed candidate probes must roll back the meta undo log"
+                        );
+                        // 预算耗尽必须是与 NoCandidate 不同的结果，且同样把探测状态回滚。
+                        let r = probe.iddfs_with_budget(
+                            &search_ctx,
+                            std::slice::from_ref(&oty),
+                            &origin_ctx,
+                            &oty,
+                            Rc::new(|x| x.head().unwrap().clone()),
+                            1,
+                            1,
+                            "bad",
+                            1,
+                        );
+                        assert_eq!(r, Err(super::canonical::SearchError::BudgetExhausted));
+                        assert_eq!(probe.canonical_search_budget.get(), 0);
+                        assert_eq!(
+                            probe.meta.len(),
+                            meta_len,
+                            "operations after budget exhaustion must not leak speculative metas"
+                        );
+                        assert_eq!(probe.meta_undo.len(), undo_len);
+                        return;
+                    }
+                }
+            }
+            panic!("expected unsolved-hole error");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+
+/// 回归：`quickfix_collect=true` 时 `meta_search` 的 Cxt 快照不能持有 decl 表的
+/// `Rc`。否则下一个 def 的 `decl_insert_mut` 每次都会把整张 decl 表深拷一遍
+/// （2000-hole 压测里 collect=true 曾因此 +61%；改成占位 decl 后回到噪声内）。
+#[test]
+fn test_canonical_hole_snapshot_does_not_hold_decl_rc() {
+    let src = r#"
+enum Nat {
+    zero
+}
+enum MyEq[A](x: A, y: A) {
+    refl(a: A) -> MyEq a a
+}
+def ok : MyEq _ _ = refl zero
+"#;
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let mut infer = Infer::new();
+            infer.quickfix_collect = true;
+            infer.source_path_id = Some(0);
+            let ast = parser::parser_with_span(&preprocess(&src), 0)
+                .expect("test source must parse");
+            let mut cxt = Cxt::new(&infer);
+            for d in ast {
+                let (_, _, nc) = infer
+                    .infer_owned(cxt, d)
+                    .expect("a solved hole must elaborate");
+                cxt = nc;
+            }
+            assert!(!infer.meta_search.is_empty(), "the source holes must be collected");
+            assert_eq!(
+                Rc::strong_count(&cxt.decl),
+                1,
+                "meta_search snapshots must not keep the old decl table alive"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// 嵌套模式 + 深层绑定器的 de Bruijn 对齐
 #[test]
 fn test_nested_patterns() {
@@ -2348,6 +2487,7 @@ def t(w: W (n => succ zero)): Nat =
         assert!(!msg.contains("分支不可达"), "undecided 不得伪装成不可达: {msg}");
     }
 }
+
 
 /// P1（构造子良构性）：ret 不是本 enum——c -> Nat 向构造子名字空间注入
 /// phantom 值（对 Nat 的覆盖完备 match 在该值上卡死），修复后注册期拒绝。

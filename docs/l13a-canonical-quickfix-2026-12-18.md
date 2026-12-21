@@ -109,6 +109,7 @@ binary，与 final 无收集 binary 交错 A/B：
 成本**（只是普通样例文件太小，测不出）。上表的“同性能”严格说只覆盖不收集路径。临时构建已
 还原，没有进源码。下一步若要消掉这个成本，可把 detached snapshot 推迟到出错时——难点是
 `Cxt.names` 的共享 trail 到那时已被 unwind，不能直接用原 Cxt 的 name_mark。
+（2026-12-19：§4.4 换了另一条路——快照不持有 decl Rc，collect=true 的增量回到噪声内。）
 
 注：只测了 wall time，没有测内存；新增的 quickfix 元数据只在 LSP 的 `quickfix_collect=true`
 路径、且源码有 `_` 洞时才产生。
@@ -123,6 +124,104 @@ L13a 的 `Pattern::Any` 把通配模式 binder 直接绑成源码名 `_`（L13 �
   不能把它当变量引用）。`outParam` 与 `avoid_recurse` 的过滤不变。
 - 回归：`test_canonical_quickfix_does_not_return_wildcard_binder`（`match x { case _ => _ }`）：
   修前实测 `Some("_")`，修后 `Some("x")`。
+
+### 4.3 2026-12-18 canonical 搜索内存无界（根因 + 修复）
+
+- **现象**：对无解的 hole 目标（full prelude，`def bad (x: Nat) (y: Nat) : Eq x y = _`）
+  触发搜索后内存一路上涨：before 1s 300.6MB → 10s 1.67GB → 30s 4.76GB（探针 kill）；
+  10s 时 892k 次候选迭代把 `meta` 从 17012 条涨到 2,378,620 条（同时 `meta_undo`
+  137,545、`hover_table` 83,817）。
+- **根因**：`search` 的候选探测是投机的，但失败后从未回滚它写入 `Infer` 的状态。
+  每个候选 `fresh_meta` 都向 `self.meta` 追加新槽（+ `meta_spans`/`meta_hole`），
+  `unify`/`check` 写 undo log / 预算 / 观察表；候选值 `v_app` 还会执行 prim 副作用
+  改 `mutable_map`。depth 5 / target_limit 6 本身有限，但**每候选泄漏的状态**随
+  候选组合数相乘 → 无界内存。
+- **修复（`src/L13a_hybrid/canonical.rs`）**：
+  - 每个候选前 `canonical_probe_snapshot()`，候选分支失败后 `canonical_probe_restore()`：
+    复用既有 `meta_snapshot`/`meta_restore`（meta + meta_spans + meta_hole + meta_search
+    + quickfix_records），并回滚 `mutable_map`、fuel / match_cmp_budget / unify_kind、
+    trait_error、out_hint / binding_name / meta_expanding、quoted 与观察表长度。
+  - 候选枚举不再取/克隆候选的 `Val`：原 `(t, v, vtm)` 的 `vtm` 从未被读取。删掉 dead
+    `vtm` 及其 `v_app`（只白算候选值，还触发 change_mutable* 等副作用）。
+  - quickfix 搜索用的 Infer clone 关 `lsp_collect` / `quickfix_collect`（候选 check 的
+    观察面与旁挂记录没有消费方）；`search` 上下文与 `origin_cxt` 各用一份
+    `detached_snapshot()`：两者共享同一 `NameState` 时，候选 check 的 `lookup_src` 会把
+    trail unwind 到 origin 的 mark，抹掉 search 在目标 Π 上 bind 的名字（debug:
+    `unwind: mark 超出轨迹长度`；release 下名字表错位）。
+- **回归**：`test_canonical_search_rolls_back_failed_candidate_state`（`enum Empty {}` +
+  `def bad : Empty = _`，`iddfs(depth=1, target_limit=1)` 必 Err；断言 `meta.len()` /
+  `meta_undo.len()` 不变）。关掉 restore 即红：33 vs 1。
+- **实测（release，full prelude，临时 counting-allocator 探针，已删）**：
+  - 单 hole `def bad : Nat = _` closure：before 0.021s / total alloc 11,781,627 B /
+    62,955 allocs / peak +7,059,938 B → after 0.011s / 8,554,007 B / 25,605 allocs /
+    peak +6,559,850 B；候选仍 `Some("0")`。
+  - `eq_unsolvable` 30s：before live 149MB→4.76GB（未终止）→ after live 稳定 ~160.3MB
+    （peak 160.38MB；仍不终止）。
+  - 100-hole 文件常驻：before/after 均 +335.1MB（100 个 `Infer::clone()` 闭包，未改）。
+  - `Infer::clone()`（full prelude）：0.0026s / 3,203,794 B。
+- **复现**：`def bad (x: Nat) (y: Nat) : Eq x y = _`（full prelude）触发 “Search
+  solution”；或 `cargo test --lib test_canonical_search_rolls_back_failed_candidate_state`。
+- **未解决（2026-12-18；§4.4 已补搜索预算与 collect 快照成本）**：每个 unsolved hole 的
+  闭包仍捕获整份 `Infer::clone()`（full prelude 约 3.2MB；100 个未解 hole 常驻 +335MB）；
+  `src/L13_namespace/canonical.rs`（reference 引擎）同一算法/同一漏回滚，仍用旧的无预算
+  搜索（默认引擎是 L13a，未改参考引擎）。
+
+### 4.4 2026-12-19 继续：搜索预算 + collect 路径的 decl COW
+
+§4.3 剩下两条主要代价（无解目标 CPU 无界、quickfix_collect 的 2000-hole 快照成本）本轮处理。
+
+#### (a) 候选探测预算（`canonical.rs`）
+
+- `iddfs` 入口把 `Infer::canonical_search_budget` 置 `CANONICAL_SEARCH_BUDGET = 100_000`；
+  `search` 每进入一个候选探测扣 1。预算是一次 iddfs 的总预算，跨 target_limit=1..6 的
+  反复加深不重置。
+- 预算 0 返回新的 `SearchError::BudgetExhausted`，与走完搜索空间的
+  `SearchError::NoCandidate` 分档；`iddfs` 遇到 BudgetExhausted 立即停（不再加深），两个
+  递归调用点把它原样上抛前先 `canonical_probe_restore(snapshot)`（状态不泄漏）。
+  `NoCandidate` 的语义保持：继续下一个 target_limit。
+- quickfix 闭包还是 `.ok()`（`Option<String>`），所以 LSP 侧 `BudgetExhausted` 与 `NoCandidate`
+  同样落到 “failed to find a solution”；内部 API 可区分，文档/测试不再把两种结果当成一个。
+  测试另走 `iddfs_with_budget(..., 1)` 的极小预算钉住耗尽路径，不跑满 100k。
+- 实测（release lib 测试，full prelude 已在同进程缓存；`started` 在 `Infer::clone` 之后，
+  所以下表只计 iddfs 段）：
+
+  | 目标 | 结果 | 候选探测 |
+  |---|---|---:|
+  | `def bad (x: Nat) (y: Nat) : Eq x y = _` | before 30s 不终止（§4.3）；after `BudgetExhausted` 0.972s | 100,000（limit=1: 2,464；limit=2: 32,032；limit=3: 100,000） |
+  | `def bad : Nat = _` | `Ok` 8ms | 249 |
+  | `def bad : Bool = _` | `Ok` 10ms | 474 |
+
+  100k 默认预算给这两个常规成功搜索留了约 200× 余量。这只是启发式上限：和原来
+  target_limit=6 的边界同一性质，不保证任何给定目标在预算内找到候选。
+- 未加 env 覆盖；候选预算独立于 unify fuel / match_cmp_budget（后者按合一入口重置）。
+
+#### (b) quickfix_collect=true 的成本：meta_search 快照持有 decl Rc → 每个 def COW
+
+- 复测 2000-hole 源（`enum MyEq[A](x: A, y: A) { refl(a: A) -> MyEq a a }` + 2000 个
+  `def tN : MyEq _ _ = refl zero`，full prelude 同进程缓存，计时只含 2000 个 def 的类型
+  检查、不含 parse/prelude；交替 4 轮）：collect=false 0.180/0.190/0.183/0.188s，
+  collect=true 0.301/0.306/0.297/0.291s → 这一段 +58–63%。§4.1 的 +27.9% 含 parse/load 等
+  固定成本，纯检查段里更显眼。
+- 根因不是 `NameState` 的 map 克隆（这些洞的 cxt 都是 map=0/trail=0，`detached_snapshot`
+  约 0.3µs/次）：快照的 `Cxt.decl = Rc::clone(&self.decl)` 让旧 decl 表活到 def 收尾。随后
+  下一个 def 的 `cxt.decl_insert_mut` → `Rc::make_mut(&mut self.decl)` 看到强计数 >1，每次
+  def 都深拷整张 decl 表（逐条 `Rc::clone`）——主项是 O(#decls)。
+- 修法：新增 `Cxt::detached_snapshot_without_decl()`；`mark_hole_meta` 的 `meta_search` 快照
+  改用它（其余字段照旧，`decl` 放空 `Rc::new(Decls::new())` 占位、不持有旧表）。未解洞错误
+  分支真正取 closure 时 `search_cxt.decl = Rc::clone(&cxt.decl)` 补回同一个 def 的 decl。
+  等价性：Def 臂的 `decl_insert_mut` 只在类型检查之后、体检查之前放递归占位（它的名字即
+  `avoid_recurse`，候选枚举本来就跳过）；ret_type 的洞在占位前创建，补回只多出自身名字、
+  同样被 `avoid_recurse` 排除；用的是 def 内 cxt 而不是循环结束的全局表，不会带入后续
+  def 的名字。
+- 修后（同源同法）：collect=false 0.182/0.178/0.180/0.186s，collect=true
+  0.187/0.183/0.183/0.193s → 差 +5ms（min，+2.8%）/ +4ms（med，+2.2%），回噪声内。另跑
+  200-hole 确认 collect=true 时 `meta_search` = 400（200 def × 2 洞），没有把收集关掉。
+- 回归：`test_canonical_hole_snapshot_does_not_hold_decl_rc`（`def ok : MyEq _ _ = refl zero`
+  成功后 meta_search 非空且 `Rc::strong_count(&cxt.decl) == 1`；改前会 >1）。原 rollback 测试
+  扩了 `iddfs_with_budget(..., 1)` → `BudgetExhausted` + meta 回滚断言；canonical quickfix
+  套件 5 passed。
+- 仍未动：每个 unsolved-hole 的 closure 仍 `Infer::clone()`（full prelude ≈3.2MB；100 hole
+  +335MB）；L13 参考引擎的 canonical 同样算法、同样没改搜索预算/collect（默认 L13a）。
 
 ## 5. 边界与遗留
 

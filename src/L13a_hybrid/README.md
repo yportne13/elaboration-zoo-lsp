@@ -111,9 +111,9 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
 
 ```powershell
 $env:CARGO_TARGET_DIR='C:\ezl-target'     # F 盘空间紧；复用已有构建缓存
-cargo test --features l13a --lib            # 1540 passed / 0 failed / 19 ignored（2026-12-18 quickfix 移植后）
-cargo test --lib                            # 默认特性同一套：1540 passed / 0 failed / 19 ignored
-cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 140 条）
+cargo test --features l13a --lib            # 1543 passed / 0 failed / 19 ignored（2026-12-19 canonical 预算/快照后）
+cargo test --lib                            # 默认特性同一套：1543 passed / 0 failed / 19 ignored
+cargo test --features l13a --lib L13a_hybrid::tests      # 主回归（tests.rs 145 条）
 cargo test --features l13a --lib L13a_hybrid::lsp_tests  # LSP 观察面（21 条）
 cargo test --features l13a --lib L13a_hybrid::termination_tests  # 终止性检查（15 条）
 cargo check --features l13a,l12-twin --lib --bin l13a    # 孪生编译
@@ -142,6 +142,15 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - **canonical iddfs/search 已补（2026-12-18）**：仅未解源码 `_` 洞才带 search 闭包；搜索是 L13 同口径
   的启发式（depth 5 / target_limit 6），可能找不到候选。无 `Cxt.namespace` inherent 方法分发
   （trait 方法分发不受影响）。
+- **canonical 搜索回滚 + 预算 + 剩余代价（2026-12-18/19）**：候选探测的 Infer 状态按候选
+  snapshot/restore（meta 表、预算、观察表、mutable_map）；dead value 求值已删。`iddfs` 有
+  100_000 个候选探测的总预算（跨 target_limit 各档；耗尽返回 `SearchError::BudgetExhausted`，
+  区别于走完搜索的 `NoCandidate`，quickfix UI 两者仍都显示 failed to find a solution）。无解
+  目标不再 CPU 无界：full-prelude 的无解 `Eq x y` hole 0.97s 内停。`quickfix_collect` 的 hole
+  快照不再持有 decl 表 Rc（占位；未解洞出错取 closure 时补回同一 def 的 decl），2000-hole 压测
+  collect 增量从 +58–63% 回到噪声内。仍存：每个未解 hole 的闭包持整份 `Infer::clone()`
+  （full prelude ≈3.2MB；100 hole +335MB）。详见 `docs/l13a-canonical-quickfix-2026-12-18.md`
+  §4.3–4.4。
 - **有界预算**：极深卡住 match 比较 / 深展开超过 `MATCH_CMP_BUDGET` / fuel 时按 `Undecided` 失败，
   不伪装成证明；`occurs_transitive` 的预算耗尽记 `Fuel` 并拒绝该解（不伪装成无环），
   typeclass 求解超过 1000 步报「求解超出预算」而不是 panic 或「没有实例」。
