@@ -37,6 +37,30 @@ enum UCmpOp {
     ucGe
 }
 
+/// Signed arithmetic/bitwise operator tags (SInt P0).
+enum SBinOp {
+    sbAdd
+    sbSub
+    sbMul
+    sbAnd
+    sbOr
+    sbXor
+}
+
+/// Signed comparison tags (result hBool).
+enum SCmpOp {
+    scLt
+    scLe
+    scGt
+    scGe
+}
+
+/// Internal three-way comparison result for structural signed ordering.
+enum Cmp {
+    cLt
+    cEq
+    cGt
+}
 /// Typed core expression, indexed by its result type.
 enum TExpr(t: HType) {
     eBool(b: Boolean) -> TExpr hBool
@@ -76,6 +100,16 @@ enum TExpr(t: HType) {
     eSIntShlVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
     /// Signed variable arithmetic right shift (sign extension, Verilog `>>>`).
     eSIntShrVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
+    /// Signed bitwise NOT (same bit shape as unsigned NOT; hSInt indexed).
+    eSIntNot[w: Nat](a: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed two's-complement negation `0 - a` (w-bit wrap).
+    eSIntNeg[w: Nat](a: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed same-width arithmetic/bitwise binary operator.
+    eSIntBin[w: Nat](op: SBinOp, a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed comparison (two's-complement order), returning hBool.
+    eSIntCmp[w: Nat](op: SCmpOp, a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr hBool
+    /// Signed resize (two's-complement sign extension / truncation to w2).
+    eSIntResize[w: Nat](a: TExpr (hSInt w), w2: Nat) -> TExpr (hSInt w2)
     eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
@@ -353,6 +387,140 @@ def unotVal[w: Nat](a: HVal (hBits w)): HVal (hBits w) = match a {
     case vBits(_, x) => vBits(w, bitsNot x)
 }
 
+// ---------- SInt (signed) structural semantics ----------
+
+def bitCmp1(a: Boolean, b: Boolean): Cmp = match a {
+    case false => match b {
+        case false => cEq
+        case true => cLt
+    }
+    case true => match b {
+        case true => cEq
+        case false => cGt
+    }
+}
+
+/// Compare from the MSB side: recuse on the tail (higher bits), fall back to low bit.
+def bitsCmp[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Cmp = match x {
+    case nil => match y {
+        case nil => cEq
+    }
+    case cons(a, xs) => match y {
+        case cons(b, ys) => match bitsCmp xs ys {
+            case cEq => bitCmp1 a b
+            case cLt => cLt
+            case cGt => cGt
+        }
+    }
+}
+
+/// Structural MSB (false for the empty vector degenerate case).
+def bitsMsb[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => match xs {
+        case nil => a
+        case cons(_, _) => bitsMsb xs
+    }
+}
+
+def flipMsb[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match xs {
+        case nil => cons(a.not, nil)
+        case cons(_, _) => cons(a, flipMsb xs)
+    }
+}
+
+def scmpCmp[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Cmp =
+    bitsCmp (flipMsb x) (flipMsb y)
+
+def scmpBool[w: Nat](op: SCmpOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean =
+    match scmpCmp x y {
+        case cLt => match op {
+            case scLt => true
+            case scLe => true
+            case scGt => false
+            case scGe => false
+        }
+        case cEq => match op {
+            case scLt => false
+            case scLe => true
+            case scGt => false
+            case scGe => true
+        }
+        case cGt => match op {
+            case scLt => false
+            case scLe => false
+            case scGt => true
+            case scGe => true
+        }
+    }
+
+def signFill[n: Nat](b: Boolean): Vec[Boolean] n = match n {
+    case zero => nil
+    case succ(k) => cons(b, signFill[k] b)
+}
+
+/// Structural signed resize: consume w2 (sign-fill once source has one bit left).
+def resizeSBits[w: Nat](x: Vec[Boolean] w, w2: Nat): Vec[Boolean] w2 =
+    match w2 {
+        case zero => nil
+        case succ(k) => match x {
+            case nil => signFill[succ k] false
+            case cons(b, xs) => match xs {
+                case nil => cons(b, signFill[k] b)
+                case cons(_, _) => cons(b, resizeSBits xs k)
+            }
+        }
+    }
+
+def sbinBits[w: Nat](op: SBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match op {
+        case sbAdd => bitsAdd x y
+        case sbSub => bitsSub x y
+        case sbMul => natToBits[w] ((bitsToNat x) * (bitsToNat y))
+        case sbAnd => bitsAnd x y
+        case sbOr => bitsOr x y
+        case sbXor => bitsXor x y
+    }
+
+def snegBits[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = bitsSub (zeros[w]) x
+
+def sbinVal[w: Nat](op: SBinOp, a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sbinBits op xa xb)
+    }
+}
+def scmpVal[w: Nat](op: SCmpOp, a: HVal (hSInt w), b: HVal (hSInt w)): Boolean = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => scmpBool op xa xb
+    }
+}
+def snegVal[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, x) => vSInt(w, snegBits x)
+}
+def snotVal[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, x) => vSInt(w, bitsNot x)
+}
+def sresizeVal[w: Nat](a: HVal (hSInt w), w2: Nat): HVal (hSInt w2) = match a {
+    case vSInt(_, x) => vSInt(w2, resizeSBits x w2)
+}
+
+def sbinOpStr(op: SBinOp): String = match op {
+    case sbAdd => "+"
+    case sbSub => "-"
+    case sbMul => "*"
+    case sbAnd => "&"
+    case sbOr => "|"
+    case sbXor => "^"
+}
+def scmpOpStr(op: SCmpOp): String = match op {
+    case scLt => "<"
+    case scLe => "<="
+    case scGt => ">"
+    case scGe => ">="
+}
+
 def ubinOpStr(op: UBinOp): String = match op {
     case ubAdd => "+"
     case ubSub => "-"
@@ -466,6 +634,11 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
                 case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
             }
         }
+        case eSIntNot(a) => snotVal (cirEval a env)
+        case eSIntNeg(a) => snegVal (cirEval a env)
+        case eSIntBin(op, a, b) => sbinVal op (cirEval a env) (cirEval b env)
+        case eSIntCmp(op, a, b) => vBool (scmpVal op (cirEval a env) (cirEval b env))
+        case eSIntResize(a, w2) => sresizeVal (cirEval a env) w2
         case eInstOut(inst, port) => env t (inst + "_" + port)
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
@@ -525,6 +698,11 @@ def cirVL[t: HType](e: TExpr t): String =
         case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
         case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
         case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
+        case eSIntNot(a) => "~" + (cirVL a)
+        case eSIntNeg(a) => "(-" + (cirVL a) + ")"
+        case eSIntBin(op, a, b) => "(" + (cirVL a) + " " + (sbinOpStr op) + " " + (cirVL b) + ")"
+        case eSIntCmp(op, a, b) => "($signed(" + (cirVL a) + ") " + (scmpOpStr op) + " $signed(" + (cirVL b) + "))"
+        case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
         case eInstOut(inst, port) => inst + "_" + port
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
@@ -583,6 +761,11 @@ def cirKey[t: HType](e: TExpr t): String =
         case eSIntShr(a, n) => "SSHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
         case eSIntShlVar(a, amount) => "SSHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
         case eSIntShrVar(a, amount) => "SSHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntNot(a) => "SN(" + (cirKey a) + ")"
+        case eSIntNeg(a) => "SNeg(" + (cirKey a) + ")"
+        case eSIntBin(op, a, b) => "SB[" + (sbinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntCmp(op, a, b) => "SC[" + (scmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntResize(a, w2) => "SR(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
         case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
@@ -617,6 +800,11 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eSIntShr(a, _) => cirReads a acc
         case eSIntShlVar(a, amount) => cirReads amount (cirReads a acc)
         case eSIntShrVar(a, amount) => cirReads amount (cirReads a acc)
+        case eSIntNot(a) => cirReads a acc
+        case eSIntNeg(a) => cirReads a acc
+        case eSIntBin(_, a, b) => cirReads b (cirReads a acc)
+        case eSIntCmp(_, a, b) => cirReads b (cirReads a acc)
+        case eSIntResize(a, _) => cirReads a acc
         case eInstOut(inst, port) => lcons (inst + "_" + port) acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
@@ -1359,6 +1547,41 @@ def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
         case _ => None
     }
 
+def tcoreSIntNot[w: Nat](a: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntNot x))
+        case None => unary("~", a)
+    }
+
+def tcoreSIntNeg[w: Nat](a: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntNeg x))
+        case None => unary("-", a)
+    }
+
+def tcoreSIntBin[w: Nat](a: Expr, b: Expr, op: SBinOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntBin(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreSIntCmp[w: Nat](a: Expr, b: Expr, op: SCmpOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hBool] (eSIntCmp(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreSIntResize[w: Nat, w2: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hSInt w2] (eSIntResize(x, w2)))
+        case None => e
+    }
 def toCoreOp[t: HType](e: Expr): Option[TExpr t] =
     match t {
         case hBool => toCoreBool e

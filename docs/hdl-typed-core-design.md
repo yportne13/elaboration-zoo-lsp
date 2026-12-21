@@ -1361,3 +1361,52 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 - `UInt / %` 未 typed；`+^ -^`（见 §27.2）未 typed。
 - `SInt` 的 P0 节点族（`eSIntNot/Neg/Bin/Cmp/Resize` 等）未实现；设计见 `docs/hdl-typed-core-sint-design.md`。
 - kind cast、rotate、SInt Cat/resize 等仍 legacy；参数化 `∀w` 证明与时序核心未开始。
+
+---
+
+## 28. SInt P0 切片（2026-12-21）：有符号节点族与 `hdl-ops` 迁移
+
+按 [hdl-typed-core-sint-design.md](hdl-typed-core-sint-design.md) §2–§4.1 的最小清单（先不含 Div/Rem/cast）：
+
+### 28.1 新核心节点（`hdl-core.typort`）
+
+- 新增 `SBinOp { sbAdd sbSub sbMul sbAnd sbOr sbXor }`、`SCmpOp { scLt scLe scGt scGe }`、
+  内部 `Cmp { cLt cEq cGt }`；
+- `TExpr` 增加 `hSInt w` 索引的专属节点：
+  - `eSIntNot[w]`、`eSIntNeg[w]`、`eSIntBin[w](op,a,b)` → `TExpr (hSInt w)`；
+  - `eSIntCmp[w](op,a,b)` → `TExpr hBool`；
+  - `eSIntResize[w](a, w2)` → `TExpr (hSInt w2)`。
+- 结构语义（不经过 Nat 比较/减法）：
+  - `bitsCmp`（从 MSB 尾巴递归的 `Cmp`）、`bitCmp1`、`bitsMsb`、`flipMsb`、`scmpCmp`、`scmpBool`；
+    有符号序 = 翻转符号位后的无符号序；
+  - `signFill` + `resizeSBits`（按 w2 结构消费，w2>w 时补符号位，w2<=w 取低位）；
+  - `sbinBits`（add/sub 复用 `bitsAdd/bitsSub`，位运算复用 `bitsAnd/Or/Xor`，mul 暂用 `bitsToNat` 乘法）、
+    `snegBits = bitsSub zeros x`；HVal 包装 `sbinVal/scmpVal/snegVal/snotVal/sresizeVal`；
+  - `sbinOpStr`/`scmpOpStr`。
+- 所有 TExpr 消费面补 arm：`cirEval`、`cirVL`、`cirKey`（key 带 op 标签：`SB[...]`, `SC[...]`, `SR(a,w2)` 等）、
+  `cirReads`、`coreExprFacts`（递归 a/b）、`coreEvalQuery`（新节点 denotation）。
+  `cirVL` 对 `eSIntCmp` 两侧打 `$signed(...)`，`eSIntResize` 打 `$signed(...)`，避免混签比较/扩展隐患。
+
+### 28.2 hdl-ops 迁移（SInt P0；失败保留 legacy）
+
+新增 `tcoreSIntNot/Neg/Bin/Cmp/Resize`（全部走 `toCoreSIntOp[w]`、不做 width natDecEq）：
+- `+` / `-`：SInt/SInt 与 SInt/Nat（Nat 形式改为直接 `literal(that)`，避免 `.into` 宽度元变量）；
+- bitwise `not` / `&` / `|` / `^`；
+- `neg`；
+- 四个比较 `< <= > >=`（SInt/SInt 与 SInt/Nat 两种，全部走 `tcoreSIntCmp`）；
+- `SInt.resize`（改走 `tcoreSIntResize`，不再纯重标）。
+
+### 28.3 例子/测试
+
+- 新 [examples/hdl_sint_ops.typort](examples/hdl_sint_ops.typort)：module `sintOps8` 覆盖
+  `+ - & | ^ ~ neg < <= > >= a < 1 a.resize[16] a + 1`，`sintOps_lowers = rfl`；
+- 新 [tests/hdl_sint_ops_tests.rs](tests/hdl_sint_ops_tests.rs)：L13a full-prelude + Backend 无 ERROR；
+- gate 加入 → **37 个示例**；全套 L13a：**11 个 suite、18 个测试通过**。
+
+### 28.4 本轮未做（SInt 剩余）
+
+- `SInt *`（同宽 Nat 与跨宽 SInt/SInt）未迁 typed（仍 legacy）；
+- `SInt +^/-^`、`/ %`、`SInt.slice/Cat/abs/expand`等 kind cast 均仍 legacy（见 sint design §4.2）；
+- `eSIntDiv/eSIntRem/eBitsToSInt/eSIntToBits` 节点未加；`hUInt` 仍休眠 kind；
+- 本 slice 的测试验证 lowering（structural validation）与消费者可编译，未新增端到端 SInt 行为 rfl 契约；
+  语义 helper 照设计 probe 的已验证定义写入。

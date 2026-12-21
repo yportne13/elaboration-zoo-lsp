@@ -43,12 +43,12 @@ impl[width1: Nat, width2: Nat] Mul[UInt[width1], UInt[width1 + width2]] for UInt
 // SInt arithmetic
 impl[width: Nat] Add[SInt[width], SInt[width]] for SInt[width] {
     def +(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "+", that.expr))
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbAdd "+")
 }
 
 impl[width: Nat] Add[Nat, SInt[width]] for SInt[width] {
     def +(that: Nat): SInt[width] =
-        this + that.into
+        SInt.mk(None, tcoreSIntBin[width] this.expr (literal(that)) sbAdd "+")
 }
 
 impl[width: Nat] Mul[Nat, SInt[width]] for SInt[width] {
@@ -69,12 +69,12 @@ impl[width1: Nat, width2: Nat] Mul[SInt[width1], SInt[width1 + width2]] for SInt
 
 impl[width: Nat] Sub[SInt[width], SInt[width]] for SInt[width] {
     def -(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "-", that.expr))
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbSub "-")
 }
 
 impl[width: Nat] Sub[Nat, SInt[width]] for SInt[width] {
     def -(that: Nat): SInt[width] =
-        this - that.into
+        SInt.mk(None, tcoreSIntBin[width] this.expr (literal(that)) sbSub "-")
 }
 
 // ---- carry-generating operations (+^ -^) ----
@@ -177,13 +177,13 @@ impl[width: Nat] UInt[width] {
 
 impl[width: Nat] SInt[width] {
     def not: SInt[width] =
-        SInt.mk(None, unary("~", this.expr))
+        SInt.mk(None, tcoreSIntNot[width] this.expr)
     def &(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "&", that.expr))
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbAnd "&")
     def |(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "|", that.expr))
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbOr "|")
     def ^(that: SInt[width]): SInt[width] =
-        SInt.mk(None, binary(this.expr, "^", that.expr))
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbXor "^")
 }
 
 // ============================================================
@@ -305,24 +305,24 @@ impl[width: Nat] UInt[width] {
 // --- SInt comparisons ---
 impl[width: Nat] Compare[SInt[width], Bool] for SInt[width] {
     def <(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "<", that.expr))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scLt "<")
     def <=(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, "<=", that.expr))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scLe "<=")
     def >(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, ">", that.expr))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scGt ">")
     def >=(that: SInt[width]): Bool =
-        Bool.mk(None, binary(this.expr, ">=", that.expr))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scGe ">=")
 }
 
 impl[width: Nat] Compare[Nat, Bool] for SInt[width] {
     def <(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "<", literal(that)))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scLt "<")
     def <=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, "<=", literal(that)))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scLe "<=")
     def >(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, ">", literal(that)))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scGt ">")
     def >=(that: Nat): Bool =
-        Bool.mk(None, binary(this.expr, ">=", literal(that)))
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scGe ">=")
 }
 
 impl[width: Nat] Equal[SInt[width], Bool] for SInt[width] {
@@ -590,7 +590,7 @@ impl[width: Nat] UInt[width] {
 
 impl[width: Nat] SInt[width] {
     def neg: SInt[width] =
-        SInt.mk(None, unary("-", this.expr))
+        SInt.mk(None, tcoreSIntNeg[width] this.expr)
     def msb: Bool =
         Bool.mk(None, bitsel(this.expr, literal(pred(width))))
     def lsb: Bool =
@@ -618,7 +618,7 @@ impl[width: Nat] UInt[width] {
 
 impl[width: Nat] SInt[width] {
     def resize[newWidth: Nat]: SInt[newWidth] =
-        SInt.mk(None, this.expr)
+        SInt.mk(None, tcoreSIntResize[width, newWidth] this.expr)
     def asBits: Bits[width] =
         Bits.mk(None, this.expr)
     def asUInt: UInt[width] =
