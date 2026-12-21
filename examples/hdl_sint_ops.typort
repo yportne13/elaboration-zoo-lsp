@@ -16,6 +16,11 @@ module sintOps8 {
     output ltNat = Bool
     output widen = SInt[16]
     output plusNat = SInt[8]
+    output mulNat = SInt[8]
+    output prod = SInt[16]
+    output cadd = SInt[9]
+    output csub = SInt[9]
+    output ext = SInt[9]
     sum := a + b
     diff := a - b
     band := a & b
@@ -30,6 +35,11 @@ module sintOps8 {
     ltNat := a < 1
     widen := a.resize[16]
     plusNat := a + 1
+    mulNat := a * 2
+    prod := a * b
+    cadd := a +^ b
+    csub := a -^ b
+    ext := a.expand
 }
 
 def isSomeCoreS(o: Option[CombCore]): Boolean = match o {

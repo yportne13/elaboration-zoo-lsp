@@ -1410,3 +1410,17 @@ target 是否在闭包里。旧 `coreReachesC` 删除。`corePendingOf` 不变�
 - `eSIntDiv/eSIntRem/eBitsToSInt/eSIntToBits` 节点未加；`hUInt` 仍休眠 kind；
 - 本 slice 的测试验证 lowering（structural validation）与消费者可编译，未新增端到端 SInt 行为 rfl 契约；
   语义 helper 照设计 probe 的已验证定义写入。
+
+---
+
+## 29. SInt 算术补齐（2026-12-21）：`*`、`+^/-^`、`expand`
+
+- `SInt * Nat`：`tcoreSIntBin[width] this.expr (literal(that)) sbMul`；
+- 跨宽 `SInt[width1] * SInt[width2] → SInt[width1+width2]`：两侧 `tcoreSIntResize` 到 `width1+width2` 再 `tcoreSIntBin … sbMul`；
+- `SInt +^` / `-^`：两侧 `tcoreSIntResize[width, width+1]` 符号扩宽后，`tcoreSIntBin[width+1] … sbAdd/sbSub`。
+  因为 `eSIntResize` 的结果索引就是显式的 `w2`（不用 `1 + width` 的 concat 索引），参数化宽度下也没有 UInt `+^` 的 defeq 问题；
+- `SInt.expand`：改走 `tcoreSIntResize[width, width+1] this.expr`；
+- `examples/hdl_sint_ops.typort` 增补 `a * 2`、`a * b`（SInt16）、`a +^ b`、`a -^ b`、`a.expand`（SInt9）；
+  lower proof 仍通过；全部 11 suite / 18 tests / gate 37 示例通过。
+
+残余：`SInt / %`、slice/Cat/abs、kind cast 仍 legacy；SInt 行为 rfl 契约尚未新增。
