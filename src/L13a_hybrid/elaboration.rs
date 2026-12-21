@@ -3053,6 +3053,7 @@ impl Infer {
                         self.meta.truncate(meta_before);
                         self.meta_spans.truncate(meta_before);
                         self.meta_hole.truncate(meta_before);
+                        self.trait_meta.truncate(meta_before);
                         self.meta_search.retain(|i, _| (*i as usize) < meta_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);

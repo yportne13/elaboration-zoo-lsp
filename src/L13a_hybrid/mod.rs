@@ -168,7 +168,7 @@ pub mod phases {
 }
 
 pub(crate) use cxt::Cxt;
-use cxt::{DeclEntry, Decls};
+use cxt::{CxtScope, DeclEntry, Decls};
 use parser::syntax::Raw;
 use typeclass::{Assertion, Synth};
 use pretty::pretty_tm;
@@ -206,6 +206,25 @@ pub struct MetaVar(u32);
 pub enum MetaEntry {
     Solved(Val, VTy),
     Unsolved(VTy),
+}
+
+/// trait 期望类型 meta 的创建处信息（Nat 参数冻结修复，方案 A）。
+///
+/// `goal` 是创建处的原 trait Sum 目标（`solve_trait` 以 `Val::Sum` 头判形；
+/// 不能用 `MetaEntry::Unsolved` 里闭合后的 Π 型代替）。`scope` 是创建处
+/// 局部作用域（env/lvl/locals/pruning）的快照：实例必须在创建处的 env 里
+/// `eval`（否则宽度等实参仍是定义处的 Rigid），抽象也要用创建处
+/// `AppPruning` 的同一个 spine。不含 decl（见 [`CxtScope`] 注释）。
+#[derive(Debug, Clone)]
+pub(crate) struct TraitMetaInfo {
+    pub(crate) goal: VTy,
+    pub(crate) scope: CxtScope,
+    /// 闭解「模板」：Some 时该 meta 的 `Solved` 里存的是**创建处 open val**（带创建处
+    /// Bind 的 Rigid），而不是闭 λ。force / 出现点 eval 用这里的 (创建处 Lvl, spine
+    /// 下标) 映射经 `subst_lvls_once` 做一次性 level 替换（不 rename/quote 值本体——rename 的 Lam
+    /// 臂会 closure_apply 强制字典方法体，把 mkReg 里的 createSignalExpr 副作用在求解
+    /// 时提前跑掉）。None = 普通闭解（闭 λ）或未解。
+    pub(crate) template: Option<Vec<(Lvl, usize)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -922,7 +941,7 @@ pub struct Infer {
     /// `(meta_undo.len(), meta.len())` 两个水位（O(1)，不再全量深拷贝已解
     /// meta 的解值树）；恢复 = 弹栈逆放 + 截断追加槽。只服务
     /// [`Infer::meta_snapshot`] / [`Infer::meta_restore`] 的回滚语义。
-    meta_undo: Vec<(usize, MetaEntry)>,
+    meta_undo: Vec<(usize, MetaEntry, Option<Vec<(Lvl, usize)>>)>,
     /// 可变全局表（create_global / change_mutable / get_global 族读写；
     /// L06 同款：单线程 RefCell。参考版随 `Infer` 每次调用新建）。
     pub(crate) mutable_map: RefCell<FxHashMap<SmolStr, Val>>,
@@ -1002,6 +1021,11 @@ pub struct Infer {
     /// 与 `meta` 下标对齐：该 meta 是否由源码 `_`（Raw::Hole）创建。
     /// Def 体收尾的「未求解 hole」检查只认这些（见 observe.rs）。
     pub(crate) meta_hole: Vec<bool>,
+    /// 与 `meta` 下标对齐：trait 期望类型 meta 的创建处信息（`goal` + 作用域
+    /// 快照）。非 trait meta 为 None。已解后条目保留——`meta_restore` 可能把
+    /// 槽回滚回 Unsolved，仍需原 goal 才能再解。水位与 `meta_spans` 相同：
+    /// `new_meta` 追加、`meta_restore` 截断、`Clone` 复制。
+    pub(crate) trait_meta: Vec<Option<TraitMetaInfo>>,
     /// `meta_hole` 里 true 的个数（单调计数）。Def 臂用它判「本次 def 期间是否
     /// 新增过 `_` 洞的 meta」——没新增就不必走整棵 t_tm 的扫描（绝大多数 def）。
     hole_meta_count: usize,
@@ -1316,6 +1340,7 @@ impl Infer {
             meta_undo: vec![],
             meta_spans: vec![],
             meta_hole: vec![],
+            trait_meta: vec![],
             hole_meta_count: 0,
             macro_invocation_spans: vec![],
             current_span: None,
@@ -1371,6 +1396,7 @@ impl Clone for Infer {
             meta_undo: self.meta_undo.clone(),
             meta_spans: self.meta_spans.clone(),
             meta_hole: self.meta_hole.clone(),
+            trait_meta: self.trait_meta.clone(),
             hole_meta_count: self.hole_meta_count,
             macro_invocation_spans: self.macro_invocation_spans.clone(),
             current_span: None,
@@ -1421,6 +1447,7 @@ impl Infer {
         self.meta.push(MetaEntry::Unsolved(a));
         self.meta_spans.push(self.current_span);
         self.meta_hole.push(false);
+        self.trait_meta.push(None);
         MetaVar(self.meta.len() as u32 - 1)
     }
 
@@ -1429,7 +1456,14 @@ impl Infer {
     /// 追加槽由快照的 meta_len 水位覆盖，不入轨迹）。
     fn overwrite_meta(&mut self, m: MetaVar, entry: MetaEntry) {
         let old = std::mem::replace(&mut self.meta[m.0 as usize], entry);
-        self.meta_undo.push((m.0 as usize, old));
+        // trait 模板也随 meta 状态一起进 undo 轨迹（Solved 值可能是 template 形式的 open val；
+        // 回滚若只回 meta 不回 template，会把旧的 level→spine 映射配给一份别种形式的解）。
+        let old_template = self
+            .trait_meta
+            .get(m.0 as usize)
+            .and_then(|x| x.as_ref())
+            .and_then(|i| i.template.clone());
+        self.meta_undo.push((m.0 as usize, old, old_template));
     }
 
     /// 生成一个元变量：类型按当前上下文封口，项形如 `?m <pruning>`（只取可见参数）。
@@ -1438,15 +1472,23 @@ impl Infer {
     /// 时先尝试即时实例合成；无实例则挂未解 meta（**不走 pruning**），
     /// 等 def 体检查完的 `solve_multi_trait` 统一求解/报错。期望类型可能被
     /// 精化 σ 包裹，先 force 推开再判形。
+    /// 未解 trait meta 与普通 meta 完全同形：闭 Π 类型 + `AppPruning`，
+    /// 原 Sum goal 与创建处作用域在 `trait_meta` 旁表里等 `solve_multi_trait`。
+    /// 期望类型可能被精化 σ 包裹，先 force 推开再判形。
     fn fresh_meta(&mut self, decl: &Decls, cxt: &Cxt, a: VTy) -> Tm {
         let a = self.force(decl, a);
+        // Nat 参数冻结修复：即时试解失败后不再返回裸 `Tm::Meta(m)`（没有 Π 型
+        // 闭合、没有 pruning，`Solved` 里的创建处开值会被调用点原样冻结）。
+        // 与普通 meta 同一条路：close_meta_ty 闭合 + AppPruning；原 Sum goal 与
+        // 创建处作用域记入 `trait_meta` 旁表，solve_multi_trait 用侧表 goal
+        // 求解后按出现处 spine 抽象成闭 λ。
+        let mut trait_goal = None;
         if let Val::Sum(name, ..) = &a {
             if self.trait_out_param.contains_key(name.data.as_str()) {
                 if let Ok(Some((tm, _))) = self.solve_trait(decl, cxt, a.clone(), false) {
                     return tm;
                 }
-                let m = self.new_meta(a);
-                return Tm::Meta(m);
+                trait_goal = Some(a.clone());
             }
         }
         let quoted = self.quote(decl, cxt.lvl, a);
@@ -1457,6 +1499,13 @@ impl Infer {
             None => close_ty(cxt.locals.clone(), quoted),
         };
         let m = self.new_meta(self.eval(decl, &List::new(), &closed));
+        if let Some(goal) = trait_goal {
+            self.trait_meta[m.0 as usize] = Some(TraitMetaInfo {
+                goal,
+                scope: cxt.scope_snapshot(),
+                template: None,
+            });
+        }
         Tm::AppPruning(Box::new(Tm::Meta(m)), cxt.pruning.clone())
     }
 
@@ -1532,12 +1581,16 @@ impl Infer {
         // （快照后 push 又被覆写的），随后 truncate 一并丢弃——顺序不可换
         // （先截断会越界写）。
         while self.meta_undo.len() > snap.undo_len {
-            let (i, old) = self.meta_undo.pop().expect("meta_undo 水位不变式");
+            let (i, old, old_template) = self.meta_undo.pop().expect("meta_undo 水位不变式");
             self.meta[i] = old;
+            if let Some(Some(info)) = self.trait_meta.get_mut(i) {
+                info.template = old_template;
+            }
         }
         self.meta.truncate(snap.meta_len);
         self.meta_spans.truncate(snap.meta_len);
         self.meta_hole.truncate(snap.meta_len);
+        self.trait_meta.truncate(snap.meta_len);
         self.meta_search.retain(|i, _| (*i as usize) < self.meta.len());
         self.quickfix_records.truncate(snap.quickfix_len);
     }
@@ -1652,7 +1705,11 @@ impl Infer {
                             eprintln!("  force-expand meta {} (fuel {})", m.0, self.unify_fuel.get());
                         }
                         self.meta_expanding.borrow_mut().push(m);
-                        let out = self.force(decl, self.v_app_sp(decl, t_solved, sp));
+                        let applied = match self.trait_template_apply(decl, m, &t_solved, &sp) {
+                            Some(v) => v,
+                            None => self.v_app_sp(decl, t_solved, sp),
+                        };
+                        let out = self.force(decl, applied);
                         // 展开完成：弹出本次压栈的条目（rposition 容错嵌套）
                         let mut st = self.meta_expanding.borrow_mut();
                         if let Some(i) = st.iter().rposition(|x| *x == m) {
@@ -2383,6 +2440,110 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
         }
     }
 
+    /// 方案 A 的「不 force」解应用：trait meta 的 `Solved` 里存的是创建处 open val，
+    /// 用 (创建处 Lvl → spine 下标) 模板 + 出现处 spine 做**一次性** level 替换。
+    /// 返回 None = 无模板（普通 Solved 闭 λ 或未解），调用方走 `v_app_sp`。
+    ///
+    /// 这里不能用 `Subst`/`frcs`：它的 lookup 对「解值提到任一被解 level」会再包
+    /// VSub 递归替换；而 spine 值里含该 level 的刚性（Spine 常见：调用点同层）会
+    /// 无限递归。β 语义本来就是「一次同时代入」，所以手写 subst_lvls_once。
+    fn trait_template_apply(&self, decl: &Decls, m: MetaVar, t_solved: &Val, sp: &Spine) -> Option<Val> {
+        let tpl = self.trait_meta.get(m.0 as usize)?.as_ref()?.template.as_ref()?;
+        let mut vs: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
+        vs.reverse(); // spine 头=最后应用；invert 的下标 0 = tail（最外层 λ）
+        let mut map: FxHashMap<u32, Val> = FxHashMap::default();
+        for (lvl, idx) in tpl.iter() {
+            map.insert(lvl.0, vs.get(*idx)?.clone());
+        }
+        Some(self.force(decl, self.subst_lvls_once(decl, &map, t_solved.clone())))
+    }
+
+    fn subst_sp_once(&self, decl: &Decls, map: &FxHashMap<u32, Val>, sp: &Spine) -> Spine {
+        sp.map(|(u, i)| (self.subst_lvls_once(decl, map, u.clone()), *i))
+    }
+
+    fn subst_env_once(&self, decl: &Decls, map: &FxHashMap<u32, Val>, env: &Env) -> Env {
+        env.map(|u| self.subst_lvls_once(decl, map, u.clone()))
+    }
+
+    /// 一次性（simultaneous）level 替换：把 `v` 的 free `Rigid(lvl)` 换成 map[lvl]，
+    /// **不**再改写被换入的值（β 代入语义；区别于 Subst/frcs 的递归重写）。
+    /// 闭包只替 env；Match 的 scrutinee/pending 替，分支 Tm 保持。
+    fn subst_lvls_once(&self, decl: &Decls, map: &FxHashMap<u32, Val>, v: Val) -> Val {
+        match v {
+            Val::Flex(m, sp) => Val::Flex(m, self.subst_sp_once(decl, map, &sp)),
+            Val::Rigid(x, sp) => match map.get(&x.0) {
+                Some(hit) => {
+                    let mut head = hit.clone();
+                    let args: Vec<(Val, Icit)> = sp.iter().cloned().collect();
+                    for (u, i) in args.into_iter().rev() {
+                        let u = self.subst_lvls_once(decl, map, u);
+                        head = self.v_app(decl, head, u, i);
+                    }
+                    head
+                }
+                None => Val::Rigid(x, self.subst_sp_once(decl, map, &sp)),
+            },
+            Val::Decl(n, sp) => Val::Decl(n, self.subst_sp_once(decl, map, &sp)),
+            Val::Prim(n, sp) => Val::Prim(n, self.subst_sp_once(decl, map, &sp)),
+            Val::Obj(o, n, sp) => Val::Obj(
+                Rc::new(self.subst_lvls_once(decl, map, (*o).clone())),
+                n,
+                self.subst_sp_once(decl, map, &sp),
+            ),
+            Val::Lam(x, i, cl) => Val::Lam(x, i, Closure(self.subst_env_once(decl, map, &cl.0), cl.1)),
+            Val::Pi(x, i, a, cl) => Val::Pi(
+                x,
+                i,
+                Rc::new(self.subst_lvls_once(decl, map, (*a).clone())),
+                Closure(self.subst_env_once(decl, map, &cl.0), cl.1),
+            ),
+            Val::U(x) => Val::U(x),
+            Val::LiteralType => Val::LiteralType,
+            Val::LiteralIntro(x) => Val::LiteralIntro(x),
+            Val::Sum(name, params, cases) => Val::Sum(
+                name,
+                Rc::new(
+                    params
+                        .iter()
+                        .map(|(n, vv, t, i)| {
+                            (
+                                n.clone(),
+                                Rc::new(self.subst_lvls_once(decl, map, (**vv).clone())),
+                                Rc::new(self.subst_lvls_once(decl, map, (**t).clone())),
+                                *i,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                cases,
+            ),
+            Val::SumCase { typ, case_name, datas } => Val::SumCase {
+                typ: Rc::new(self.subst_lvls_once(decl, map, (*typ).clone())),
+                case_name,
+                datas: Rc::new(
+                    datas
+                        .iter()
+                        .map(|(n, vv, i)| (n.clone(), Rc::new(self.subst_lvls_once(decl, map, (**vv).clone())), *i))
+                        .collect::<Vec<_>>(),
+                ),
+            },
+            Val::Match(s, env, cases, pending) => Val::Match(
+                Rc::new(self.subst_lvls_once(decl, map, (*s).clone())),
+                self.subst_env_once(decl, map, &env),
+                cases,
+                pending
+                    .into_iter()
+                    .map(|(u, i)| (self.subst_lvls_once(decl, map, u), i))
+                    .collect(),
+            ),
+            Val::VSub(v2, sub) => Val::VSub(
+                Rc::new(self.subst_lvls_once(decl, map, (*v2).clone())),
+                sub,
+            ),
+        }
+    }
+
     fn v_meta(&self, m: MetaVar) -> Val {
         match self.lookup_meta(m) {
             MetaEntry::Solved(v, _) => v.clone(),
@@ -2533,7 +2694,26 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             }
             Tm::U(x) => Val::U(*x),
             Tm::Meta(m) => self.v_meta(*m),
-            Tm::AppPruning(t, pr) => self.v_app_pruning(decl, env, self.eval(decl, env, t), pr),
+            Tm::AppPruning(t, pr) => {
+                if let Tm::Meta(m) = &**t {
+                    let has_tpl = self.trait_meta.get(m.0 as usize)
+                        .and_then(|x| x.as_ref()).and_then(|i| i.template.as_ref()).is_some();
+                    if has_tpl {
+                        // 出现点的 spine：用 v_app_pruning 在空 spine 的 Flex 上收集，
+                        // 与 v_app_pruning 的 Some 槽选取、顺序同口径。
+                        if let Val::Flex(m2, sp) =
+                            self.v_app_pruning(decl, env, Val::Flex(*m, List::new()), pr)
+                        {
+                            if m2 == *m {
+                                if let Some(v) = self.trait_template_apply(decl, *m, &self.v_meta(*m), &sp) {
+                                    return v;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.v_app_pruning(decl, env, self.eval(decl, env, t), pr)
+            }
             Tm::LiteralIntro(x) => Val::LiteralIntro(x.clone()),
             Tm::LiteralType => Val::LiteralType,
             Tm::Prim(name) => {

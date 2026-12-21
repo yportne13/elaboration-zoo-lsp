@@ -156,6 +156,19 @@ pub struct Cxt {
     pub decl: Rc<Decls>,
 }
 
+/// 上下文局部作用域的快照（env/lvl/locals/pruning）：trait meta 创建处记忆
+/// （`TraitMetaInfo`）只存这四件。**不含 decl**——`Cxt.decl` 是共享的 `Rc<Decls>`，
+/// 若把它一直留在 meta 表里，`decl_insert_mut` 的 `Rc::make_mut` 会因强计数 > 1
+/// 退化成每个 def 深拷整张 decl 表（性能评审 P0 优化被反转）。求解时用当时的
+/// 上下文提供 decl/名字表，经 [`Cxt::with_saved_scope`] 重挂本快照。
+#[derive(Debug, Clone)]
+pub(crate) struct CxtScope {
+    pub(crate) env: Env,
+    pub(crate) lvl: Lvl,
+    pub(crate) locals: Locals,
+    pub(crate) pruning: Pruning,
+}
+
 /// `(name : dom) -> cod` 的 Tm 层 Π 链（builtin 注册期类型描述用）。
 fn tm_pi(name: &str, dom: Tm, cod: Tm) -> Tm {
     Tm::Pi(
@@ -421,6 +434,31 @@ impl Cxt {
         let mut c = self.clone();
         c.decl = other.decl.clone();
         c
+    }
+
+    /// 抓一份当前局部作用域的快照（不含 decl/名字表）。
+    pub(crate) fn scope_snapshot(&self) -> CxtScope {
+        CxtScope {
+            env: self.env.clone(),
+            lvl: self.lvl,
+            locals: self.locals.clone(),
+            pruning: self.pruning.clone(),
+        }
+    }
+
+    /// 用 `self` 的 decl 与名字表（诊断用）重挂 `scope` 里保存的局部作用域。
+    /// 供 trait meta 在创建上下文之外（如 def 体检查完后的 `solve_multi_trait`）
+    /// 以创建处 lvl/env 求解/求值实例项。
+    pub(crate) fn with_saved_scope(&self, scope: &CxtScope) -> Cxt {
+        Cxt {
+            env: scope.env.clone(),
+            lvl: scope.lvl,
+            locals: scope.locals.clone(),
+            pruning: scope.pruning.clone(),
+            names: Rc::clone(&self.names),
+            name_mark: self.name_mark,
+            decl: self.decl.clone(),
+        }
     }
 
     pub fn decl(&self) -> &Decls {

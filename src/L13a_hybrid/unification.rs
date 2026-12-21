@@ -27,7 +27,7 @@ use super::{
     pretty::pretty_tm,
     v_applicable, wrap_sub, val_mentions_lvl, Infer, Lvl, MetaEntry, MetaVar, OccursOutcome,
     PatternDetail, Spine, Subst, Tm, UnifyError, Val, VTy,
-    cxt::{Cxt, Decls},
+    cxt::{Cxt, CxtScope, Decls},
     lvl2ix,
     parser::syntax::{Icit, Raw},
     syntax::Pruning,
@@ -743,6 +743,26 @@ impl Infer {
             }
         };
 
+        self.solve_abs(decl, m, pren, prune_non_linear, mty, rhs)
+    }
+
+    /// Nat 参数冻结修复（方案 A）的共用后半：把解 `rhs` 按 `mty` 的闭 Π
+    /// 望远镜抽象成闭 λ 链，再写入 `Solved(solution, mty)`。
+    ///
+    /// 普通合一（`solve_with_pren`）走这里；trait 实例合成只有 prune_non_linear
+    /// 的回退分支走这里（正常 trait 路径用 open val + template，见 solve_trait_meta）。
+    /// 局部 Rigid 只经 `invert` → `rename`（de Bruijn）→ `lams` 进入解，这条路径写入的
+    /// `Solved` 是闭 λ。`pren` 是出现处 spine 的逆映射；spine 非线性时
+    /// 先把 `mty` 对应槽剪掉（`prune_ty`，保证解良型）。
+    fn solve_abs(
+        &mut self,
+        decl: &Decls,
+        m: MetaVar,
+        pren: PartialRenaming,
+        prune_non_linear: Option<Pruning>,
+        mty: VTy,
+        rhs: Val,
+    ) -> Result<(), UnifyError> {
         // spine 非线性时，检查这些参数能从 meta 类型里剪掉（保证解是良型的）
         if let Some(pr) = prune_non_linear {
             self.prune_ty(decl, &pr, mty.clone())?;
@@ -764,6 +784,13 @@ impl Infer {
     /// L10：对「下标 ≥ start」的所有未解 meta 逐个尝试 trait 实例合成
     /// （参考版旧实现逐个扫 metas；新基线里 meta 类型可能是期望类型 trait Sum，
     /// 由 fresh_meta 挂成未解 meta 等这里求解）。
+    ///
+    /// Nat 参数冻结修复（方案 A）：trait meta 的 `MetaEntry::Unsolved` 类型
+    /// 是创建处局部望远镜的闭 Π（不再是裸 Sum）；原 Sum goal 与创建处作用域
+    /// 在 `trait_meta` 旁表里。求解用侧表 goal、在创建处 env 里求值实例，再
+    /// 按该 meta 出现处 `AppPruning` 产生的 spine 做 invert，把解记成
+    /// 「创建处 open val + (Lvl→spine 下标) 模板」（不 rename 值本体，避免提前
+    /// force 字典方法体）；只有 nonlinear spine 才回退 rename→lams 的闭 λ。
     pub(crate) fn solve_multi_trait(
         &mut self,
         decl: &Decls,
@@ -771,31 +798,116 @@ impl Infer {
         start: MetaVar,
         allow_flex_defaulting: bool,
     ) -> Result<(), UnifyError> {
-        let pending: Vec<(usize, VTy)> = self
-            .meta
-            .iter()
-            .enumerate()
-            .skip(start.0 as usize)
-            .flat_map(|(i, e)| match e {
-                MetaEntry::Unsolved(t) => Some((i, t.clone())),
-                MetaEntry::Solved(..) => None,
-            })
+        let pending: Vec<usize> = (start.0 as usize..self.meta.len())
+            .filter(|i| matches!(self.meta[*i], MetaEntry::Unsolved(_)))
             .collect();
-        for (idx, ty) in pending {
-            match self.solve_trait(decl, cxt, ty.clone(), allow_flex_defaulting) {
-                Ok(Some((_, val))) => {
-                    self.overwrite_meta(MetaVar(idx as u32), MetaEntry::Solved(val, ty));
+        for idx in pending {
+            let m = MetaVar(idx as u32);
+            // 前序求解可能经由 unify 把后面的 pending meta 也解了：已解就跳过，
+            // 不得拿旧 pending 再覆盖一次已生效的解。
+            let ty = match self.meta[idx] {
+                MetaEntry::Unsolved(ref t) => t.clone(),
+                MetaEntry::Solved(..) => continue,
+            };
+            let trait_info = self.trait_meta[idx].clone();
+            let outcome = if let Some(info) = trait_info {
+                // trait meta：用创建处的原 Sum goal 与作用域快照求解（不是当前 cxt）。
+                let solve_cxt = cxt.with_saved_scope(&info.scope);
+                match self.solve_trait(decl, &solve_cxt, info.goal, allow_flex_defaulting) {
+                    Ok(Some((_, val))) => {
+                        // solve_trait 内部的 unify 可能已经（经递归 solve_multi_trait）
+                        // 把本 meta 解出；已解就不再覆盖，避免二次求解。
+                        if matches!(self.meta[idx], MetaEntry::Unsolved(_)) {
+                            self.solve_trait_meta(decl, m, &info.scope, ty, val)
+                                .map(|()| true)
+                        } else {
+                            Ok(false)
+                        }
+                    }
+                    Ok(None) => Ok(false),
+                    Err(e) => Err(e),
                 }
-                Ok(None) => {}
-                Err(e) => {
-                    // 失败定位到「创建这个 trait 约束的那段源码」（例如宽
-                    // 度不匹配的 `sum := adder_tree(...)` 赋值表达式），
-                    // 而不是让 LSP 退回到整个模块声明开头。
-                    *self.trait_error_span.borrow_mut() =
-                        self.meta_spans.get(idx).copied().flatten();
-                    return Err(e);
+            } else {
+                // 非 trait meta 的历史路径：类型 force 后若仍是 trait Sum 就照旧
+                // 直接写 Solved。方案 A 之后 fresh_meta 不再造裸 Sum 的 Unsolved
+                // 类型，所以这里通常 solve_trait 立刻返回 Ok(None)。
+                match self.solve_trait(decl, cxt, ty.clone(), allow_flex_defaulting) {
+                    Ok(Some((_, val))) => {
+                        self.overwrite_meta(m, MetaEntry::Solved(val, ty));
+                        Ok(true)
+                    }
+                    Ok(None) => Ok(false),
+                    Err(e) => Err(e),
                 }
+            };
+            if let Err(e) = outcome {
+                // 失败定位到「创建这个 trait 约束的那段源码」（例如宽
+                // 度不匹配的 `sum := adder_tree(...)` 赋值表达式），
+                // 而不是让 LSP 退回到整个模块声明开头。
+                *self.trait_error_span.borrow_mut() =
+                    self.meta_spans.get(idx).copied().flatten();
+                return Err(e);
             }
+        }
+        Ok(())
+    }
+
+    /// `solve_multi_trait` 的成功臂：在创建处 env 里 `eval` 出 trait 字典 `val`，
+    /// 用出现处 spine 的 `invert` 信息把它存成 `Solved(open val, mty)` + 模板
+    /// （见 `TraitMetaInfo::template` / `Infer::trait_template_apply`）；
+    /// spine 非线性时回退 `solve_abs`（rename→lams→eval 的闭 λ）。
+    ///
+    /// spine 不另构造：该 meta 的出现处就是 fresh_meta 返回的
+    /// `AppPruning(Meta(m), scope.pruning)`，在创建处 env 下 eval 得到
+    /// `Val::Flex(m, sp)`，`sp` 即出现点 eval 的同一个 spine（`v_app_pruning`
+    /// 的唯一口径）。
+    ///
+    /// **不能 rename/quote val**：`rename` 的 `Val::Lam` 臂会 `closure_apply`
+    /// 强制字典方法体（mkReg 的 createSignalExpr 等副作用会在求解时提前跑掉，
+    /// 之后实际调用就因 δ 内联不再发生）。
+    fn solve_trait_meta(
+        &mut self,
+        decl: &Decls,
+        m: MetaVar,
+        scope: &CxtScope,
+        mty: VTy,
+        val: Val,
+    ) -> Result<(), UnifyError> {
+        let probe = self.eval(
+            decl,
+            &scope.env,
+            &Tm::AppPruning(Box::new(Tm::Meta(m)), scope.pruning.clone()),
+        );
+        let spine = match probe {
+            Val::Flex(m2, sp) if m2 == m => sp,
+            other => {
+                // 调用方刚确认该槽是 Unsolved；到这里只能是内部不变式被破。
+                debug_assert!(false, "trait meta probe was not an unsolved Flex: {other:?}");
+                return Err(UnifyError);
+            }
+        };
+        let (pren, prune_non_linear) = self.invert(decl, scope.lvl, spine)?;
+        if prune_non_linear.is_some() {
+            // spine 非线性 / 含非 rigid 槽（invert 的 sentinel）：模板映射不完整，
+            // 回退旧的 rename→lams 抽象（它会 force 字典方法体——此路极少见，记风险）。
+            return self.solve_abs(decl, m, pren, prune_non_linear, mty, val);
+        }
+        // 方案 A-模板：**不 rename / quote 字典值本体**。rename 的 Lam 臂会
+        // closure_apply 强制 mkReg 等方法体 → createSignalExpr 的副作用在求解时
+        // 提前跑掉、之后实际调用又因 δ 内联而不再发生（2026-12-21 定位）。
+        // 改存：创建处 open val + (创建处 Lvl → spine 下标) 模板；force 的 Flex
+        // 已解支路 / 出现点 eval 用 `subst_lvls_once` 做一次性 level 替换
+        // （见 trait_template_apply；不能用 Subst/frcs —— 递归重写给环）。
+        let mut tpl: Vec<(Lvl, usize)> = pren
+            .ren
+            .iter()
+            .map(|(lv, idx)| (Lvl(*lv), idx.0 as usize))
+            .collect();
+        tpl.sort_by_key(|(l, _)| l.0);
+        // 先 overwrite（undo 轨迹记录的是改前的 template），再装新的 template。
+        self.overwrite_meta(m, MetaEntry::Solved(val, mty));
+        if let Some(info) = self.trait_meta[m.0 as usize].as_mut() {
+            info.template = Some(tpl);
         }
         Ok(())
     }

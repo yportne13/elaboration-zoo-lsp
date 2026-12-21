@@ -19,7 +19,7 @@
 use std::sync::Mutex;
 
 use elaboration_zoo_lsp::client::ClientLike;
-use elaboration_zoo_lsp::Backend;
+use elaboration_zoo_lsp::{Backend, Engine};
 use lsp_types::{Diagnostic, DiagnosticSeverity, MessageType, Url};
 
 #[derive(Default)]
@@ -45,6 +45,33 @@ fn analyze(src: &str, tag: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     b.process_file(&uri, src, Some(1));
     let (mut infos, mut warns, mut errs) = (Vec::new(), Vec::new(), Vec::new());
     for (_, ds, _) in b.client.diagnostics.lock().unwrap().iter() {
+        for d in ds {
+            match d.severity {
+                Some(DiagnosticSeverity::INFORMATION) => infos.push(d.message.clone()),
+                Some(DiagnosticSeverity::WARNING) => warns.push(d.message.clone()),
+                Some(DiagnosticSeverity::ERROR) | None => errs.push(d.message.clone()),
+                _ => warns.push(format!("sev{:?}: {}", d.severity, d.message)),
+            }
+        }
+    }
+    (infos, warns, errs)
+}
+
+/// 走 Engine::L13a 的真实 LSP 路径（HDL004 pin 翻转用）：`Backend::new` 的
+/// Reference 引擎在本环境会 stack overflow（0xc00000fd），跑不了；且这
+/// 次 Nat 参数冻结修复只在 L13a 引擎里，Reference 仍是旧行为。返回
+/// (println INFORMATION 文本, WARNING 文本, ERROR 文本)。
+fn analyze_l13a(src: &str, tag: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let client = CapturingClient::default();
+    let b = Backend::new_with_engine(client, Engine::L13a);
+    b.load_prelude();
+    let uri = Url::parse(&format!("file:///{}_l13a.typort", tag)).unwrap();
+    b.process_file(&uri, src, Some(1));
+    let (mut infos, mut warns, mut errs) = (Vec::new(), Vec::new(), Vec::new());
+    for (u, ds, _) in b.client.diagnostics.lock().unwrap().iter() {
+        if u != &uri {
+            continue;
+        }
         for d in ds {
             match d.severity {
                 Some(DiagnosticSeverity::INFORMATION) => infos.push(d.message.clone()),
@@ -252,14 +279,14 @@ println("never")
 }
 
 // ============================================================
-// 钉 3 —— typeclass 实例 Nat 参数位宽冻结的 HDL004 兜底警告
+// 钉 3 —— typeclass 实例 Nat 参数位宽冻结：已翻转（L13a 修复）
 //          （docs/l13-typeclass-instance-nat-param-bug.md 复现 B / test-catalog G15-2）
 // ============================================================
 //
 // 文档 bug：`impl[w: Nat] Foo[UInt[w]] for UInt[w]` 形状的实例（prelude 里
 // 即 `impl[w: Nat] RegNext[UInt[w]] for UInt[w]`）在参数化 module 里被使用
 // 时，实例的 Nat 参数 w 到达消费点仍是冻结的 elaboration 变量，width_range
-// 数出 0/1 → **静默**生成无位宽（1 位）硬件。现有兜底 = HDL004 显式警告
+// 数出 0/1 → **静默**生成无位宽（1 位）硬件。原有兜底 = HDL004 显式警告
 // （hdl-check.typort ruleWidthGround + Rust native nat_is_ground）。
 //
 // 实测（2026-09-30，09c78e9 基线，LSP Backend 路径）：
@@ -275,10 +302,28 @@ println("never")
 // 翻转条件：复现 B 根治（meta 解支持消费点参数化）后，此钉按任务口径
 // 翻转为 "无 HDL004 且 reg 位宽正确"；端口类非 ground 宽度若届时仍按
 // 门控规则报告，以实测为准缩小断言范围。
+//
+// 翻转记录（2026-12-21，docs/l13a-nat-param-freeze-verify.md）：
+//  - L13a 的 Nat 参数冻结修复落地（trait meta 的 Solved 存创建处 open val +
+//    (Lvl→spine 下标) 模板，出现点 AppPruning 的 spine 一次性 level 替换）。
+//    原 source 追加 `println(moduleTreeVL(p4.create[8].tree))` 后，Engine::L13a
+//    Backend 实测：errs 空；Verilog 为 `input wire [7:0] a,` /
+//    `output wire [7:0] y` / `reg [7:0] d;` / `assign y = d;`（位宽不再退化）。
+//  - HDL004 仍在：同一 source 的 `let fix = UInt[8]`（原为开旧 gate 而加）在
+//    符号宽度树（Phase A）里也算 ground → gate 打开，对 a/y/d 三条都报 HDL004。
+//    这是 gate 启发式对符号宽度树的残留误报：create[8] 出来的位宽已正确，
+//    不再是「位宽真的冻结」。修 HDL004 判定另案，不在本 fix 声称范围。
+//    按原注释「以实测为准缩小断言范围」：本钉不再断言 "无 HDL004"，改钉
+//    reg/端口位宽正确 + errs 空。
+//  - `Backend::new` 的默认 Reference 引擎在本环境对原 source stack overflow
+//    （exit 0xc00000fd），且不含本修复；故翻转后的钉改走 Engine::L13a
+//    （analyze_l13a 本地 helper，未改其它钉的 analyze）。
+//  - 基线 L13a（d97c0df6）上原 source：`panic: lvl2ix: Lvl(0) out of range at Lvl(0)`。
+//    函数名 `..._warns` 保留旧 pin 名以便追溯（断言已翻转）。
 
 #[test]
 fn hdl004_pin_frozen_width_in_param_module_warns() {
-    let (infos, warns, errs) = analyze(
+    let (infos, _warns, errs) = analyze_l13a(
         r#"
 module p4[w: Nat]
     input a = UInt[w]
@@ -288,6 +333,7 @@ module p4[w: Nat]
     let d = regNext(a)
     y := d
 }
+println(moduleTreeVL(p4.create[8].tree))
 "#,
         "hdl004_pin",
     );
@@ -296,10 +342,22 @@ module p4[w: Nat]
         "参数化 module + regNext 应能通过 elaboration（报错即另一形态的回归），errs: {:?}",
         errs
     );
+    let tree = infos.join("\n");
     assert!(
-        warns.iter().any(|w| w.contains("HDL004") && w.contains("[p4] d")),
-        "HDL004 兜底消失？regNext 产物 d 的位宽冻结警告未出现（根治后按注释翻转此钉），warns: {:?}",
-        warns
+        tree.contains("input wire [7:0] a,"),
+        "p4.create[8] input port width must be 8: {tree}"
+    );
+    assert!(
+        tree.contains("output wire [7:0] y"),
+        "p4.create[8] output port width must be 8: {tree}"
+    );
+    assert!(
+        tree.contains("reg [7:0] d;"),
+        "p4.create[8] regNext register width must be 8 (not the frozen 1 bit): {tree}"
+    );
+    assert!(
+        !tree.contains("  reg d;"),
+        "regNext width was frozen to 1 bit again: {tree}"
     );
 }
 
