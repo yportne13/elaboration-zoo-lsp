@@ -1,0 +1,546 @@
+// ============================================================
+// S5: bit-level ripple-carry adder over a pure CombCore generator
+//     with a ∀w correctness proof (L13a engine).
+// ============================================================
+//
+// `rippleExpr[w] a b cin` builds the typed gate network by structural
+// recursion on the width w: one full-adder column per bit (eXor for the
+// sum, eAnd/eOr for the majority carry), the carry expression threaded
+// into the next column, the column sums joined with eWord1/eConcat.
+// `rippleCore[w] a b cin` packages the resulting two expressions as a
+// small CombCore: outputs `sum : hBits w` and `cout : hBool`.  It is a
+// plain value: no module macro, no builder-global state.  The operand
+// bits are literal-baked (eBool), so the generated core has no inputs
+// and its denotation is closed under `envEmpty`.
+//
+// Semantic model (textbook Boolean ripple): `rippleGo[w] cin a b` has
+// the same column recurrence and returns (sum bits, carry out).
+// Proved for every width w:
+//   rippleSum_correct          : coreOutBits[w] ... "sum"  = (rippleGo ...)._1
+//   rippleCarry_correct        : coreOutBool  ... "cout" = (rippleGo ...)._2
+//   rippleGo_bitsAddWithCarry  : (rippleGo ...)._1 = bitsAddWithCarry a b cin
+//   rippleSum_eq_bitsAdd       : (cin = false) sum output = bitsAdd a b
+//   rippleGo_arith / rippleArith :
+//     bitsToNat sum + pow2 w * bool_to_nat cout = bitsToNat a + bitsToNat b + cin
+//   rippleArith_noCin : (cin = false) bitsToNat (bitsAdd a b) + 2^w * cout = a + b
+//
+// Proof outline:
+//   * listToBits_bitsToList / concatBits_word1 relate the evaluator's
+//     list-representation concat to Vec cons (roundtrip);
+//   * evalBoolXor/And/Or, evalWord1, evalBitsConcat commute the
+//     evaluator over a gate node (proved by a value-level case split on
+//     the HVal arguments, so the neutral match normal form is preserved);
+//   * rippleExprEval (and rippleExprEvalCout) is a structural induction
+//     on w: the column sum is concatBits of the tail's sum and the new
+//     sum bit; the carry is the head full-adder majority; rippleGo has
+//     the same shape;
+//   * coreOutBits uses hTypeDecEq (hBits w) (hBits w) = natDecEq w w,
+//     which is stuck for a neutral w.  As in hdl_param_adder.typort we
+//     wake that Dec: natDecEq_same + hBitsDecStep + a shape-matching
+//     coreWakeBits wrappers rewrite it to `yes rfl`, after which the
+//     evaluator computes.  rippleSumWakeEq/WakeStep/WakeYes carry this
+//     out; coreOutBool needs no wake (hTypeDecEq hBool hBool is yes rfl).
+//   * rippleGo_bitsAddWithCarry is a second structural induction showing
+//     the Boolean model coincides with the prelude's List-based adder;
+//   * §10 re-uses the hand-written Peano arithmetic lemmas of
+//     adder_proof.typort (via the local to_nat = bitsToNat view) to add
+//     the positional-value contract for the generated core.
+//
+// No trusted/axiom, no prelude change, no special-casing.
+// ============================================================
+
+// ---------- 1. bit-level TExpr generator (recursion on the width) ----------
+struct RipplePair[w: Nat] {
+    sum: TExpr (hBits w)
+    cout: TExpr hBool
+}
+
+def rippleExpr[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: TExpr hBool): RipplePair[w] =
+    match w {
+        case zero => RipplePair.mk(eBitsLit(0, nil), cin)
+        case succ(k) => match (a, b) {
+            case (cons(ah, at), cons(bh, bt)) =>
+                let p: TExpr hBool = eXor(eBool(ah), eBool(bh));
+                let s: TExpr hBool = eXor(p, cin);
+                let c: TExpr hBool = eOr(eAnd(eBool(ah), eBool(bh)), eAnd(cin, p));
+                let inner: RipplePair[k] = rippleExpr[k](at, bt, c);
+                RipplePair.mk(eConcat(inner.sum, eWord1(s)), inner.cout)
+        }
+    }
+
+def rippleCore[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean): CombCore =
+    let re: RipplePair[w] = rippleExpr[w] a b (eBool(cin));
+    CombCore.mk("ripple",
+        lcons(CoreSig.mk("sum", hBits w, dOut),
+        lcons(CoreSig.mk("cout", hBool, dOut), lnil)),
+        lcons(CoreDef.mk("sum", hBits w, re.sum),
+        lcons(CoreDef.mk("cout", hBool, re.cout), lnil)),
+        lnil)
+
+// ---------- 2. Boolean ripple semantic model ----------
+
+def rippleGo[w: Nat](cin: Boolean, a: Vec[Boolean] w, b: Vec[Boolean] w): Tuple2[Vec[Boolean] w, Boolean] =
+    match w {
+        case zero => (nil, cin)
+        case succ(k) => match (a, b) {
+            case (cons(ah, at), cons(bh, bt)) =>
+                let p = ah ^ bh;
+                let s = p ^ cin;
+                let c = (ah && bh) || (cin && p);
+                let inner = rippleGo[k](c, at, bt);
+                (cons(s, inner._1), inner._2)
+        }
+    }
+
+// The empty environment is all the closed (literal-baked) cores need.
+def envEmpty: CoreEnv = t => name => zeroVal t
+def hvalBits[w: Nat](v: HVal (hBits w)): Vec[Boolean] w = match v {
+    case vBits(_, bits) => bits
+}
+
+// ---------- 3. list/Vec roundtrip and the concat-with-one-bit lemma ----------
+
+def listToBits_bitsToList[w: Nat](v: Vec[Boolean] w): Eq (listToBits[w] (bitsToList v)) v =
+    match w {
+        case zero => match v { case nil => rfl }
+        case succ(k) => match v {
+            case cons(b, xs) => cong (x => cons(b, x)) (listToBits_bitsToList[k] xs)
+        }
+    }
+
+def concatBits_word1[k: Nat](xs: Vec[Boolean] k, b: Boolean): Eq (concatBits xs (word1Bits b)) (cons(b, xs)) =
+    trans rfl (cong (x => cons(b, x)) (listToBits_bitsToList[k] xs))
+
+// ---------- 4. evaluator commutation lemmas ----------
+//
+// The evaluator returns a neutral match when an operand is a stuck HVal.
+// These value-level lemmas mirror that exact normal form: they case-split
+// on the HVal arguments while the arguments are variables, then are
+// instantiated at the evaluator's results.
+
+def evalBoolExpr(core: CombCore, env: CoreEnv, e: TExpr hBool): Boolean =
+    match coreEvalQuery core env (qExpr e) {
+        case vBool(b) => b
+    }
+
+def unvalH(v: HVal hBool): Boolean = match v {
+    case vBool(b) => b
+}
+
+def xorMatchVal(t: HVal hBool, u: HVal hBool): HVal hBool = match t {
+    case vBool(x) => match u { case vBool(y) => vBool(x ^ y) }
+}
+def andMatchVal(t: HVal hBool, u: HVal hBool): HVal hBool = match t {
+    case vBool(x) => match u { case vBool(y) => vBool(x && y) }
+}
+def orMatchVal(t: HVal hBool, u: HVal hBool): HVal hBool = match t {
+    case vBool(x) => match u { case vBool(y) => vBool(x || y) }
+}
+def word1MatchVal(t: HVal hBool): HVal (hBits 1) = match t {
+    case vBool(b) => vBits(1, word1Bits b)
+}
+def concatMatchVal[l: Nat, r: Nat](t: HVal (hBits l), u: HVal (hBits r)): HVal (hBits (l + r)) = match t {
+    case vBits(_, xa) => match u { case vBits(_, xb) => vBits((l + r), concatBits xa xb) }
+}
+
+def xorEvalGen(t: HVal hBool, u: HVal hBool): Eq (unvalH (xorMatchVal t u)) ((unvalH t) ^ (unvalH u)) =
+    match t { case vBool(x) => match u { case vBool(y) => rfl } }
+def andEvalGen(t: HVal hBool, u: HVal hBool): Eq (unvalH (andMatchVal t u)) ((unvalH t) && (unvalH u)) =
+    match t { case vBool(x) => match u { case vBool(y) => rfl } }
+def orEvalGen(t: HVal hBool, u: HVal hBool): Eq (unvalH (orMatchVal t u)) ((unvalH t) || (unvalH u)) =
+    match t { case vBool(x) => match u { case vBool(y) => rfl } }
+def word1EvalGen(t: HVal hBool): Eq (hvalBits (word1MatchVal t)) (word1Bits (unvalH t)) =
+    match t { case vBool(b) => rfl }
+def concatEvalGen[l: Nat, r: Nat](t: HVal (hBits l), u: HVal (hBits r)): Eq (hvalBits (concatMatchVal[l, r] t u)) (concatBits (hvalBits t) (hvalBits u)) =
+    match t { case vBits(_, xa) => match u { case vBits(_, xb) => rfl } }
+
+def evalBoolXor(core: CombCore, env: CoreEnv, a: TExpr hBool, b: TExpr hBool): Eq (evalBoolExpr core env (eXor(a, b))) ((evalBoolExpr core env a) ^ (evalBoolExpr core env b)) =
+    xorEvalGen (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+def evalBoolAnd(core: CombCore, env: CoreEnv, a: TExpr hBool, b: TExpr hBool): Eq (evalBoolExpr core env (eAnd(a, b))) ((evalBoolExpr core env a) && (evalBoolExpr core env b)) =
+    andEvalGen (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+def evalBoolOr(core: CombCore, env: CoreEnv, a: TExpr hBool, b: TExpr hBool): Eq (evalBoolExpr core env (eOr(a, b))) ((evalBoolExpr core env a) || (evalBoolExpr core env b)) =
+    orEvalGen (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+def evalWord1(core: CombCore, env: CoreEnv, e: TExpr hBool): Eq (hvalBits (coreEvalQuery core env (qExpr (eWord1(e))))) (word1Bits (evalBoolExpr core env e)) =
+    word1EvalGen (coreEvalQuery core env (qExpr e))
+def evalBitsConcat[l: Nat, r: Nat](core: CombCore, env: CoreEnv, a: TExpr (hBits l), b: TExpr (hBits r)): Eq (hvalBits (coreEvalQuery core env (qExpr (eConcat(a, b))))) (concatBits (hvalBits (coreEvalQuery core env (qExpr a))) (hvalBits (coreEvalQuery core env (qExpr b)))) =
+    concatEvalGen[l, r] (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+
+// The carry expression's evaluation is the majority function.
+def evalCarryEq(core: CombCore, env: CoreEnv, ah: Boolean, bh: Boolean, cin: TExpr hBool):
+    Eq (evalBoolExpr core env (eOr(eAnd(eBool(ah), eBool(bh)), eAnd(cin, eXor(eBool(ah), eBool(bh)))))) ((ah && bh) || ((evalBoolExpr core env cin) && (ah ^ bh))) =
+    let e1: Eq (evalBoolExpr core env (eOr(eAnd(eBool(ah), eBool(bh)), eAnd(cin, eXor(eBool(ah), eBool(bh)))))) ((evalBoolExpr core env (eAnd(eBool(ah), eBool(bh)))) || (evalBoolExpr core env (eAnd(cin, eXor(eBool(ah), eBool(bh)))))) = evalBoolOr core env (eAnd(eBool(ah), eBool(bh))) (eAnd(cin, eXor(eBool(ah), eBool(bh))));
+    let e2: Eq (evalBoolExpr core env (eAnd(eBool(ah), eBool(bh)))) (ah && bh) = evalBoolAnd core env (eBool(ah)) (eBool(bh));
+    let e3: Eq (evalBoolExpr core env (eAnd(cin, eXor(eBool(ah), eBool(bh))))) ((evalBoolExpr core env cin) && (evalBoolExpr core env (eXor(eBool(ah), eBool(bh))))) = evalBoolAnd core env cin (eXor(eBool(ah), eBool(bh)));
+    let e4: Eq (evalBoolExpr core env (eXor(eBool(ah), eBool(bh)))) (ah ^ bh) = evalBoolXor core env (eBool(ah)) (eBool(bh));
+    let e5: Eq (evalBoolExpr core env (eAnd(cin, eXor(eBool(ah), eBool(bh))))) ((evalBoolExpr core env cin) && (ah ^ bh)) = trans e3 (cong (x => (evalBoolExpr core env cin) && x) e4);
+    trans e1 (trans (cong (x => x || (evalBoolExpr core env (eAnd(cin, eXor(eBool(ah), eBool(bh)))))) e2) (cong (y => (ah && bh) || y) e5))
+// ---------- 5. induction on w: expression evaluation = rippleGo ----------
+
+def rippleExprEval[w: Nat](core: CombCore, env: CoreEnv, a: Vec[Boolean] w, b: Vec[Boolean] w, cin: TExpr hBool):
+    Eq (hvalBits (coreEvalQuery core env (qExpr ((rippleExpr[w] a b cin).sum)))) ((rippleGo[w] (evalBoolExpr core env cin) a b)._1) =
+    match w {
+        case zero => rfl
+        case succ(k) => match (a, b) {
+            case (cons(ah, at), cons(bh, bt)) =>
+                let pv: Boolean = ah ^ bh;
+                let cinval: Boolean = evalBoolExpr core env cin;
+                let sval: Boolean = pv ^ cinval;
+                let cval: Boolean = (ah && bh) || (cinval && pv);
+                let sExpr: TExpr hBool = eXor(eXor(eBool(ah), eBool(bh)), cin);
+                let ce: TExpr hBool = eOr(eAnd(eBool(ah), eBool(bh)), eAnd(cin, eXor(eBool(ah), eBool(bh))));
+                let xa: Vec[Boolean] k = hvalBits (coreEvalQuery core env (qExpr ((rippleExpr[k] at bt ce).sum)));
+                let ih: Eq xa ((rippleGo[k] (evalBoolExpr core env ce) at bt)._1) = rippleExprEval[k](core, env, at, bt, ce);
+                let sx1: Eq (evalBoolExpr core env sExpr) ((evalBoolExpr core env (eXor(eBool(ah), eBool(bh)))) ^ cinval) = evalBoolXor core env (eXor(eBool(ah), eBool(bh))) cin;
+                let sx2: Eq (evalBoolExpr core env (eXor(eBool(ah), eBool(bh)))) pv = evalBoolXor core env (eBool(ah)) (eBool(bh));
+                let eS: Eq (evalBoolExpr core env sExpr) sval = trans sx1 (cong (x => x ^ cinval) sx2);
+                let eC4: Eq (evalBoolExpr core env ce) ((ah && bh) || (cinval && pv)) = evalCarryEq core env ah bh cin;
+                let ih2: Eq xa ((rippleGo[k] cval at bt)._1) = trans ih (cong (v => (rippleGo[k] v at bt)._1) eC4);
+                let e1: Eq (hvalBits (coreEvalQuery core env (qExpr ((rippleExpr[w] a b cin).sum)))) (concatBits xa (hvalBits (coreEvalQuery core env (qExpr (eWord1(sExpr)))))) = evalBitsConcat core env ((rippleExpr[k] at bt ce).sum) (eWord1(sExpr));
+                let e2: Eq (concatBits xa (hvalBits (coreEvalQuery core env (qExpr (eWord1(sExpr)))))) (concatBits xa (word1Bits (evalBoolExpr core env sExpr))) = cong (v => concatBits xa v) (evalWord1 core env sExpr);
+                let e3: Eq (concatBits xa (word1Bits (evalBoolExpr core env sExpr))) (concatBits xa (word1Bits sval)) = cong (v => concatBits xa (word1Bits v)) eS;
+                let e4: Eq (concatBits xa (word1Bits sval)) (cons(sval, xa)) = concatBits_word1[k] xa sval;
+                let e5: Eq (cons(sval, xa)) (cons(sval, (rippleGo[k] cval at bt)._1)) = cong (x => cons(sval, x)) ih2;
+                trans e1 (trans e2 (trans e3 (trans e4 (trans e5 rfl))))
+        }
+    }
+
+// ---------- 6. the Boolean model is the prelude structural adder ----------
+
+def rippleGo_bitsAddWithCarry[w: Nat](cin: Boolean, a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq ((rippleGo[w] cin a b)._1) (bitsAddWithCarry a b cin) =
+    match w {
+        case zero => rfl
+        case succ(k) => match (a, b) {
+            case (cons(ah, at), cons(bh, bt)) =>
+                let p: Boolean = ah ^ bh;
+                let s: Boolean = p ^ cin;
+                let c: Boolean = (ah && bh) || (cin && p);
+                let ih: Eq ((rippleGo[k] c at bt)._1) (bitsAddWithCarry at bt c) = rippleGo_bitsAddWithCarry[k] c at bt;
+                cong (x => cons(s, x)) ih
+        }
+    }
+
+// The carry-out induction: every column's carry is the majority of its
+// three inputs, and the tail's carry is the induction hypothesis.
+def rippleExprEvalCout[w: Nat](core: CombCore, env: CoreEnv, a: Vec[Boolean] w, b: Vec[Boolean] w, cin: TExpr hBool):
+    Eq (unvalH (coreEvalQuery core env (qExpr ((rippleExpr[w] a b cin).cout)))) ((rippleGo[w] (evalBoolExpr core env cin) a b)._2) =
+    match w {
+        case zero => rfl
+        case succ(k) => match (a, b) {
+            case (cons(ah, at), cons(bh, bt)) =>
+                let ce: TExpr hBool = eOr(eAnd(eBool(ah), eBool(bh)), eAnd(cin, eXor(eBool(ah), eBool(bh))));
+                let pv: Boolean = ah ^ bh;
+                let cinval: Boolean = evalBoolExpr core env cin;
+                let cval: Boolean = (ah && bh) || (cinval && pv);
+                let ih: Eq (unvalH (coreEvalQuery core env (qExpr ((rippleExpr[k] at bt ce).cout)))) ((rippleGo[k] (evalBoolExpr core env ce) at bt)._2) = rippleExprEvalCout[k](core, env, at, bt, ce);
+                let eC4: Eq (evalBoolExpr core env ce) cval = evalCarryEq core env ah bh cin;
+                trans ih (cong (v => (rippleGo[k] v at bt)._2) eC4)
+        }
+    }
+
+// ---------- 7. width-neutral coreOutBits wake ----------
+
+def natDecEq_same(n: Nat): Eq (natDecEq n n) (yes rfl) =
+    match n {
+        case zero => rfl
+        case succ(k) => trans (cong natDecSucc (natDecEq_same k)) rfl
+    }
+
+def hBitsDecStep[w: Nat](d: Dec[Eq w w]): Dec[Eq (hBits w) (hBits w)] =
+    match d {
+        case yes(e) => yes (cong (x => hBits x) e)
+        case no(neg) => no (htypeRefuteBitsWidth[w, w] neg)
+    }
+
+def hTypeDecEqBitsSame(w: Nat): Eq (hTypeDecEq (hBits w) (hBits w)) (yes rfl) =
+    trans (cong (d => hBitsDecStep[w] d) (natDecEq_same w)) rfl
+
+def yesBits[w: Nat]: Dec[Eq (hBits w) (hBits w)] = yes rfl
+
+def coreWakeOpt[w: Nat](core: CombCore, env: CoreEnv, e: TExpr (hBits w), d: Dec[Eq (hBits w) (hBits w)]): Option[HVal (hBits w)] =
+    match d {
+        case yes(h) => Some (castHVal[hBits w, hBits w] h (coreEvalQuery core env (qExpr e)))
+        case no(_) => None
+    }
+
+def coreWakeBits[w: Nat](core: CombCore, env: CoreEnv, e: TExpr (hBits w), d: Dec[Eq (hBits w) (hBits w)]): Vec[Boolean] w =
+    match coreWakeOpt[w] core env e d {
+        case None => zeros[w]
+        case Some(v) => hvalBits[w] v
+    }
+
+def rippleSumWakeEq[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean):
+    Eq (coreOutBits[w] (rippleCore[w] a b cin) envEmpty "sum") (coreWakeBits[w] (rippleCore[w] a b cin) envEmpty ((rippleExpr[w] a b (eBool cin)).sum) (hTypeDecEq (hBits w) (hBits w))) = rfl
+
+def rippleSumWakeStep[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean):
+    Eq (coreWakeBits[w] (rippleCore[w] a b cin) envEmpty ((rippleExpr[w] a b (eBool cin)).sum) (hTypeDecEq (hBits w) (hBits w))) (coreWakeBits[w] (rippleCore[w] a b cin) envEmpty ((rippleExpr[w] a b (eBool cin)).sum) (yesBits[w])) =
+    cong (d => coreWakeBits[w] (rippleCore[w] a b cin) envEmpty ((rippleExpr[w] a b (eBool cin)).sum) d) (hTypeDecEqBitsSame w)
+
+def rippleSumWakeYes[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean):
+    Eq (coreWakeBits[w] (rippleCore[w] a b cin) envEmpty ((rippleExpr[w] a b (eBool cin)).sum) (yesBits[w])) ((rippleGo[w] cin a b)._1) =
+    rippleExprEval (rippleCore[w] a b cin) envEmpty a b (eBool cin)
+
+// ---------- 8. ∀w correctness of the generated core ----------
+
+def rippleSum_correct[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean):
+    Eq (coreOutBits[w] (rippleCore[w] a b cin) envEmpty "sum") ((rippleGo[w] cin a b)._1) =
+    trans (rippleSumWakeEq[w] a b cin) (trans (rippleSumWakeStep[w] a b cin) (rippleSumWakeYes[w] a b cin))
+
+def rippleCarry_correct[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean):
+    Eq (coreOutBool (rippleCore[w] a b cin) envEmpty "cout") ((rippleGo[w] cin a b)._2) =
+    rippleExprEvalCout (rippleCore[w] a b cin) envEmpty a b (eBool cin)
+
+def rippleSum_eq_bitsAdd[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (coreOutBits[w] (rippleCore[w] a b false) envEmpty "sum") (bitsAdd a b) =
+    trans (rippleSum_correct[w] a b false) (rippleGo_bitsAddWithCarry[w] false a b)
+
+// ---------- 9. concrete validation and numeric sanity ----------
+
+def isSomeCore(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+def a4: Vec[Boolean] 4 = cons(true, cons(false, cons(true, cons(true, nil))))
+def b4: Vec[Boolean] 4 = cons(true, cons(true, cons(false, cons(true, nil))))
+def ripple4Core: CombCore = rippleCore[4] a4 b4 false
+def ripple4_valid: Eq (isSomeCore (lowerValidatedCore "ripple" ripple4Core.sigs ripple4Core.defs lnil)) true = rfl
+def ripple4_sum_ok: Eq (coreOutBits[4] ripple4Core envEmpty "sum") (bitsAdd a4 b4) = rippleSum_eq_bitsAdd[4] a4 b4
+def ripple4_carry_ok: Eq (coreOutBool ripple4Core envEmpty "cout") ((rippleGo[4] false a4 b4)._2) = rippleCarry_correct[4] a4 b4 false
+
+def a15: Vec[Boolean] 4 = natToBits[4] 15
+def b1: Vec[Boolean] 4 = natToBits[4] 1
+def ripple15Core: CombCore = rippleCore[4] a15 b1 false
+def ripple15_sum_ok: Eq (coreOutBits[4] ripple15Core envEmpty "sum") (bitsAdd a15 b1) = rippleSum_eq_bitsAdd[4] a15 b1
+
+def a8: Vec[Boolean] 8 = natToBits[8] 200
+def b8: Vec[Boolean] 8 = natToBits[8] 100
+def ripple8Core: CombCore = rippleCore[8] a8 b8 false
+def ripple8_valid: Eq (isSomeCore (lowerValidatedCore "ripple" ripple8Core.sigs ripple8Core.defs lnil)) true = rfl
+
+println("ripple adder ok")
+println(rippleSum_eq_bitsAdd[4] a4 b4)
+println(rippleSum_correct[4] a4 b4 false)
+println(rippleCarry_correct[4] a4 b4 false)
+println(ripple4_valid)
+println(ripple8_valid)
+println(bitsToNat (coreOutBits[4] ripple4Core envEmpty "sum"))
+println(coreOutBool ripple4Core envEmpty "cout")
+println(bitsToNat (coreOutBits[4] ripple15Core envEmpty "sum"))
+println(coreOutBool ripple15Core envEmpty "cout")
+println(bitsToNat (coreOutBits[8] ripple8Core envEmpty "sum"))
+println(coreOutBool ripple8Core envEmpty "cout")
+println(rippleSum_eq_bitsAdd[0] nil nil)
+// ---------- 10. numeric contract: bitsToNat sum + 2^w * carry = bitsToNat a + bitsToNat b + cin ----------
+//
+// rippleGo_arith (and its core-level wrapper rippleArith / rippleArith_noCin)
+// is the positional-value contract for the generated ripple adder.  The
+// arithmetic lemmas (add_swap, double_distrib, vec_step, ...) are the same
+// hand-written Peano identities as examples/adder_proof.typort.  `to_nat` is
+// that example's name for the prelude's bitsToNat.
+
+def pow2(n: Nat): Nat =
+    match n {
+        case zero => 1
+        case succ(m) => double(pow2(m))
+    }
+
+def to_nat[len: Nat](v: Vec[Boolean] len): Nat =
+    match v {
+        case nil => 0
+        case cons(b, rest) => double(to_nat(rest)) + bool_to_nat(b)
+    }
+
+def full_adder(ci: Boolean, a: Boolean, b: Boolean): Tuple2[Boolean, Boolean] =
+    ((a ^ b) ^ ci, (a & b) | (a & ci) | (b & ci))
+
+def add_right_eq[a: Nat, b: Nat, c: Nat](h: Eq a b): Eq (a + c) (b + c) =
+    cong2 nat_add h rfl
+
+def add_left_eq[a: Nat, b: Nat, c: Nat](h: Eq a b): Eq (c + a) (c + b) =
+    cong2 nat_add rfl h
+
+// add_swap: (x+y)+z = (x+z)+y — swap the last two addends.
+def add_swap(x: Nat, y: Nat, z: Nat): Eq ((x + y) + z) ((x + z) + y) =
+    calc {
+        (x + y) + z = x + (y + z) by add_assoc(x, y, z)
+        x + (y + z) = x + (z + y) by add_left_eq(add_comm(y, z))
+        x + (z + y) = (x + z) + y by symm(add_assoc(x, z, y))
+    }
+
+// add_medial: (x+y)+(z+w) = (x+z)+(y+w) — swap the two middle addends.
+def add_medial(x: Nat, y: Nat, z: Nat, w: Nat):
+    Eq ((x + y) + (z + w)) ((x + z) + (y + w)) =
+    calc {
+        (x + y) + (z + w) = ((x + y) + z) + w by symm(add_assoc(x + y, z, w))
+        ((x + y) + z) + w = ((x + z) + y) + w by add_right_eq(add_swap(x, y, z))
+        ((x + z) + y) + w = (x + z) + (y + w) by add_assoc(x + z, y, w)
+    }
+
+// double_distrib: double(x + y) = double(x) + double(y).
+// double(n) is n + n, so this is the medial law at (x, y, x, y).
+def double_distrib(x: Nat, y: Nat): Eq (double(x + y)) (double(x) + double(y)) =
+    add_medial(x, y, x, y)
+
+// double_mul: double(x) * z = double(x * z) — push the doubling through *.
+def double_mul(x: Nat, z: Nat): Eq(double(x)*z, double(x*z)) =
+    calc {
+        double(x) * z = z * (x + x) by mul_comm(double(x), z)
+        z * (x + x) = z * x + z * x by mul_distrib_left(z, x, x)
+        z * x + z * x = x * z + x * z by cong2 nat_add (mul_comm(z, x)) (mul_comm(z, x))
+    }
+
+// The one-bit full adder: sum + 2*carry = a + b + ci, checked for all 8 inputs.
+def full_adder_ok(ci: Boolean, a: Boolean, b: Boolean):
+    Eq(bool_to_nat(full_adder(ci, a, b)._1) + double(bool_to_nat(full_adder(ci, a, b)._2)),
+       bool_to_nat(a) + bool_to_nat(b) + bool_to_nat(ci)) =
+    match (ci, a, b) {
+        case (false, false, false) => rfl
+        case (false, false, true) => rfl
+        case (false, true, false) => rfl
+        case (false, true, true) => rfl
+        case (true, false, false) => rfl
+        case (true, false, true) => rfl
+        case (true, true, false) => rfl
+        case (true, true, true) => rfl
+    }
+
+// double_step: double the induction hypothesis without changing its meaning.
+def double_step(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat,
+                h: Eq (sum_x + pow2(m) * carry_s) result_r):
+    Eq (double(sum_x) + double(pow2(m)) * carry_s) (double(result_r)) =
+    calc {
+        double(sum_x) + double(pow2(m)) * carry_s = double(sum_x) + double(pow2(m) * carry_s) by add_left_eq(double_mul(pow2(m), carry_s))
+        double(sum_x) + double(pow2(m) * carry_s) = double(sum_x + pow2(m) * carry_s) by symm(double_distrib(sum_x, pow2(m) * carry_s))
+        double(sum_x + pow2(m) * carry_s) = double(result_r) by cong(double, h)
+    }
+
+// double_step_s: the same, with an arbitrary sum bit added to the left side.
+def double_step_s(m: Nat, sum_x: Nat, carry_s: Nat, result_r: Nat, s: Nat,
+                  h: Eq (sum_x + pow2(m) * carry_s) result_r):
+    Eq ((double(sum_x) + s) + double(pow2(m)) * carry_s) (double(result_r) + s) =
+    calc {
+        (double(sum_x) + s) + double(pow2(m)) * carry_s = (double(sum_x) + double(pow2(m)) * carry_s) + s by add_swap(double(sum_x), s, double(pow2(m)) * carry_s)
+        (double(sum_x) + double(pow2(m)) * carry_s) + s = double(result_r) + s by add_right_eq(double_step(m, sum_x, carry_s, result_r, h))
+    }
+
+// column_plug: use the one-bit identity on the head column.
+def column_plug(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat, carry_o: Nat, sum_bit: Nat,
+                bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq(double(nat_a + nat_b + carry_o) + sum_bit,
+       (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c)) =
+    calc {
+        double(nat_a + nat_b + carry_o) + sum_bit = (double(nat_a + nat_b) + double(carry_o)) + sum_bit by add_right_eq(double_distrib(nat_a + nat_b, carry_o))
+        (double(nat_a + nat_b) + double(carry_o)) + sum_bit = double(nat_a + nat_b) + (double(carry_o) + sum_bit) by add_assoc(double(nat_a + nat_b), double(carry_o), sum_bit)
+        double(nat_a + nat_b) + (double(carry_o) + sum_bit) = double(nat_a + nat_b) + (sum_bit + double(carry_o)) by add_left_eq(add_comm(double(carry_o), sum_bit))
+        double(nat_a + nat_b) + (sum_bit + double(carry_o)) = double(nat_a + nat_b) + (bit_a + bit_b + bit_c) by add_left_eq(bit)
+        double(nat_a + nat_b) + (bit_a + bit_b + bit_c) = (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c) by add_right_eq(double_distrib(nat_a, nat_b))
+    }
+
+// column_regroup: reassociate the right-hand side into the goal's shape:
+//   (double(a) + double(b)) + (x + y + z) = (double(a) + x) + (double(b) + y) + z.
+def column_regroup(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat):
+    Eq((double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c),
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    calc {
+        (double(nat_a) + double(nat_b)) + (bit_a + bit_b + bit_c) = ((double(nat_a) + double(nat_b)) + (bit_a + bit_b)) + bit_c by symm(add_assoc(double(nat_a) + double(nat_b), bit_a + bit_b, bit_c))
+        ((double(nat_a) + double(nat_b)) + (bit_a + bit_b)) + bit_c = (((double(nat_a) + double(nat_b)) + bit_a) + bit_b) + bit_c by add_right_eq(symm(add_assoc(double(nat_a) + double(nat_b), bit_a, bit_b)))
+        (((double(nat_a) + double(nat_b)) + bit_a) + bit_b) + bit_c = (((double(nat_a) + bit_a) + double(nat_b)) + bit_b) + bit_c by add_right_eq(add_right_eq(add_swap(double(nat_a), double(nat_b), bit_a)))
+        (((double(nat_a) + bit_a) + double(nat_b)) + bit_b) + bit_c = ((double(nat_a) + bit_a) + (double(nat_b) + bit_b)) + bit_c by cong2 nat_add (add_assoc(double(nat_a) + bit_a, double(nat_b), bit_b)) (refl(bit_c))
+    }
+
+// column_step: column_plug followed by column_regroup.
+def column_step(nat_a: Nat, nat_b: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat, carry_o: Nat, sum_bit: Nat,
+                bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq(double(nat_a + nat_b + carry_o) + sum_bit,
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    trans(column_plug(nat_a, nat_b, bit_a, bit_b, bit_c, carry_o, sum_bit, bit), column_regroup(nat_a, nat_b, bit_a, bit_b, bit_c))
+
+// vec_step: one induction step of vec_adder_correct — combine the tail's
+// induction hypothesis ih with the one-bit identity bit for the new head.
+def vec_step(m: Nat, sum_x: Nat, carry_s: Nat, nat_a: Nat, nat_b: Nat, carry_o: Nat,
+             sum_bit: Nat, bit_a: Nat, bit_b: Nat, bit_c: Nat,
+             ih: Eq (sum_x + pow2(m) * carry_s) (nat_a + nat_b + carry_o),
+             bit: Eq (sum_bit + double(carry_o)) (bit_a + bit_b + bit_c)):
+    Eq((double(sum_x) + sum_bit) + double(pow2(m)) * carry_s,
+       (double(nat_a) + bit_a) + (double(nat_b) + bit_b) + bit_c) =
+    trans(double_step_s(m, sum_x, carry_s, nat_a + nat_b + carry_o, sum_bit, ih),
+          column_step(nat_a, nat_b, bit_a, bit_b, bit_c, carry_o, sum_bit, bit))
+
+
+def ripple_full_adder_ok(ci: Boolean, a: Boolean, b: Boolean):
+    Eq (bool_to_nat ((a ^ b) ^ ci) + double(bool_to_nat ((a && b) || (ci && (a ^ b))))) (bool_to_nat a + bool_to_nat b + bool_to_nat ci) =
+    match (ci, a, b) {
+        case (false, false, false) => rfl
+        case (false, false, true) => rfl
+        case (false, true, false) => rfl
+        case (false, true, true) => rfl
+        case (true, false, false) => rfl
+        case (true, false, true) => rfl
+        case (true, true, false) => rfl
+        case (true, true, true) => rfl
+    }
+
+def rippleGo_arith[w: Nat](ci: Boolean, a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (to_nat ((rippleGo[w] ci a b)._1) + pow2(w) * bool_to_nat ((rippleGo[w] ci a b)._2)) (to_nat a + to_nat b + bool_to_nat ci) =
+    match w {
+        case zero => match (a, b) {
+            case (nil, nil) => match ci {
+                case false => rfl
+                case true => rfl
+            }
+        }
+        case succ(m) => match (a, b) {
+            case (cons(abit, arest), cons(bbit, brest)) =>
+                let p = abit ^ bbit;
+                let sum_bit = p ^ ci;
+                let co = (abit && bbit) || (ci && p);
+                let nat_a = to_nat arest;
+                let nat_b = to_nat brest;
+                let sum_x = to_nat ((rippleGo[m] co arest brest)._1);
+                let carry_s = bool_to_nat ((rippleGo[m] co arest brest)._2);
+                let ih = rippleGo_arith(co, arest, brest);
+                match (ci, abit, bbit) {
+                    case (false, false, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (false, false, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (false, true, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (false, true, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (true, false, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (true, false, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (true, true, false) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                    case (true, true, true) => vec_step(m, sum_x, carry_s, nat_a, nat_b, bool_to_nat co, bool_to_nat sum_bit, bool_to_nat abit, bool_to_nat bbit, bool_to_nat ci, ih, ripple_full_adder_ok(ci, abit, bbit))
+                }
+        }
+    }
+
+println("ripple arithmetic ok")
+def to_nat_eq_bitsToNat[w: Nat](v: Vec[Boolean] w): Eq (to_nat v) (bitsToNat v) =
+    match v {
+        case nil => rfl
+        case cons(b, rest) => cong (x => double(x) + bool_to_nat(b)) (to_nat_eq_bitsToNat rest)
+    }
+
+def rippleArithNat[w: Nat](ci: Boolean, a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (to_nat (coreOutBits[w] (rippleCore[w] a b ci) envEmpty "sum") + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b ci) envEmpty "cout")) (to_nat a + to_nat b + bool_to_nat ci) =
+    trans (cong (x => to_nat x + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b ci) envEmpty "cout")) (rippleSum_correct[w] a b ci)) (trans (cong (y => to_nat ((rippleGo[w] ci a b)._1) + pow2(w) * bool_to_nat y) (rippleCarry_correct[w] a b ci)) (rippleGo_arith[w] ci a b))
+
+println(rippleArithNat[4] false a4 b4)
+println("ripple arith nat ok")
+def rippleArith[w: Nat](ci: Boolean, a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (bitsToNat (coreOutBits[w] (rippleCore[w] a b ci) envEmpty "sum") + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b ci) envEmpty "cout")) (bitsToNat a + bitsToNat b + bool_to_nat ci) =
+    let hSum = to_nat_eq_bitsToNat (coreOutBits[w] (rippleCore[w] a b ci) envEmpty "sum");
+    let hA = to_nat_eq_bitsToNat a;
+    let hB = to_nat_eq_bitsToNat b;
+    let e1 = cong (x => x + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b ci) envEmpty "cout")) (symm hSum);
+    let e2 = rippleArithNat[w] ci a b;
+    let e3 = trans (cong (x => x + to_nat b + bool_to_nat ci) hA) (cong (y => bitsToNat a + y + bool_to_nat ci) hB);
+    trans e1 (trans e2 e3)
+
+def rippleArith_noCin[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (bitsToNat (bitsAdd a b) + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b false) envEmpty "cout")) (bitsToNat a + bitsToNat b) =
+    trans (cong (x => bitsToNat x + pow2(w) * bool_to_nat (coreOutBool (rippleCore[w] a b false) envEmpty "cout")) (symm (rippleSum_eq_bitsAdd[w] a b))) (rippleArith[w] false a b)
+
+println(rippleArith[4] false a4 b4)
+println(rippleArith_noCin[4] a4 b4)
+println(rippleArith_noCin[4] a15 b1)
+println("ripple arith bitsToNat ok")
