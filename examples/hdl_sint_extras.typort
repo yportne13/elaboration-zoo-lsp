@@ -1,0 +1,309 @@
+// ============================================================
+// S4 explicit kind casts + SInt extras:
+//   asSInt/asBits/asUInt (incl. Bool), SInt msb/lsb/apply/slice,
+//   SInt Cat, SInt.abs, Bits rotateLeft/rotateRight.
+// Behavior-level rfl contracts over builder-lowered modules (L13a).
+// ============================================================
+
+def isSomeCoreX(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+// ---- kind casts ----
+module sintCast8 {
+    input u = UInt[8]
+    input b = Bits[8]
+    input s = SInt[8]
+    input bit = Bool
+    output su = SInt[8]
+    output sb = SInt[8]
+    output bs = Bits[8]
+    output us = UInt[8]
+    output bb = Bits[1]
+    output bu = UInt[1]
+    output bsi = SInt[1]
+    su := u.asSInt
+    sb := b.asSInt
+    bs := s.asBits
+    us := s.asUInt
+    bb := bit.asBits
+    bu := bit.asUInt
+    bsi := bit.asSInt
+}
+
+// ---- SInt bit views / slice ----
+module sintView8 {
+    input a = SInt[8]
+    output m = Bool
+    output l = Bool
+    output b0 = Bool
+    output b5 = Bool
+    output lo = SInt[4]
+    output hi = SInt[4]
+    m := a.msb
+    l := a.lsb
+    b0 := a.apply[0]
+    b5 := a.apply[5]
+    lo := a.slice[3, 0]
+    hi := a.slice[7, 4]
+}
+
+// ---- SInt concatenation (all four Cat cases) ----
+module sintCat8 {
+    input a = SInt[8]
+    input c = Bits[4]
+    input s = Bool
+    output ss = SInt[16]
+    output sb = SInt[12]
+    output sbool = SInt[9]
+    output bools = SInt[9]
+    ss := a ## a
+    sb := a ## c
+    sbool := a ## s
+    bools := s ## a
+}
+
+// ---- SInt.abs -> UInt ----
+module sintAbs8 {
+    input a = SInt[8]
+    output y = UInt[8]
+    y := a.abs
+}
+
+// ---- Bits rotate ----
+module rotate8 {
+    input a = Bits[8]
+    input sh = UInt[3]
+    output rl = Bits[8]
+    output rr = Bits[8]
+    rl := a.rotateLeft(sh)
+    rr := a.rotateRight(sh)
+}
+
+def sintCast8Built: Option[CombCore] = lowerTopTree(sintCast8.create.tree)
+def sintView8Built: Option[CombCore] = lowerTopTree(sintView8.create.tree)
+def sintCat8Built: Option[CombCore] = lowerTopTree(sintCat8.create.tree)
+def sintAbs8Built: Option[CombCore] = lowerTopTree(sintAbs8.create.tree)
+def rotate8Built: Option[CombCore] = lowerTopTree(rotate8.create.tree)
+def sintCast8_lowers: Eq (isSomeCoreX sintCast8Built) true = rfl
+def sintView8_lowers: Eq (isSomeCoreX sintView8Built) true = rfl
+def sintCat8_lowers: Eq (isSomeCoreX sintCat8Built) true = rfl
+def sintAbs8_lowers: Eq (isSomeCoreX sintAbs8Built) true = rfl
+def rotate8_lowers: Eq (isSomeCoreX rotate8Built) true = rfl
+
+// ---- value injection helpers ----
+def coreBits8ValX[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hBits w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hBits 8, hBits w] (cong (x => hBits x) (symm h)) (vBits(8, bits)))
+        case no(_) => None
+    }
+
+def coreBits4ValX[w: Nat](bits: Vec[Boolean] 4): Option[HVal (hBits w)] =
+    match natDecEq w 4 {
+        case yes(h) => Some (castHVal[hBits 4, hBits w] (cong (x => hBits x) (symm h)) (vBits(4, bits)))
+        case no(_) => None
+    }
+
+def coreBits3ValX[w: Nat](bits: Vec[Boolean] 3): Option[HVal (hBits w)] =
+    match natDecEq w 3 {
+        case yes(h) => Some (castHVal[hBits 3, hBits w] (cong (x => hBits x) (symm h)) (vBits(3, bits)))
+        case no(_) => None
+    }
+
+def coreSInt8ValX[w: Nat](bits: Vec[Boolean] 8): Option[HVal (hSInt w)] =
+    match natDecEq w 8 {
+        case yes(h) => Some (castHVal[hSInt 8, hSInt w] (cong (x => hSInt x) (symm h)) (vSInt(8, bits)))
+        case no(_) => None
+    }
+
+// ---- output projection helpers ----
+def coreOutSIntN[w: Nat](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match coreOut[hSInt w] core env name {
+        case None => zeros[w]
+        case Some(v) => match v {
+            case vSInt(_, bits) => bits
+        }
+    }
+def builtOutBitsX[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutBits[w] c env name
+        case None => zeros[w]
+    }
+
+def builtOutSIntX[w: Nat](o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match o {
+        case Some(c) => coreOutSIntN[w] c env name
+        case None => zeros[w]
+    }
+
+def builtOutBoolX(o: Option[CombCore], env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match o {
+        case Some(c) => coreOutBool c env name
+        case None => false
+    }
+
+
+def envCast8(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "bit") {
+            case true => vBool bit
+            case false => zeroVal hBool
+        }
+        case hBits(w) => match str_eq(name, "u") {
+            case true => match coreBits8ValX[w] u {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "b") {
+                case true => match coreBits8ValX[w] b {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "s") {
+            case true => match coreSInt8ValX[w] s {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def envView8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8ValX[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def envCat8(a: Vec[Boolean] 8, c: Vec[Boolean] 4, s: Boolean): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => match str_eq(name, "s") {
+            case true => vBool s
+            case false => zeroVal hBool
+        }
+        case hBits(w) => match str_eq(name, "c") {
+            case true => match coreBits4ValX[w] c {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => zeroVal (hBits w)
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8ValX[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def envAbs8(a: Vec[Boolean] 8): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => zeroVal (hBits w)
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => match str_eq(name, "a") {
+            case true => match coreSInt8ValX[w] a {
+                case Some(v) => v
+                case None => zeroVal (hSInt w)
+            }
+            case false => zeroVal (hSInt w)
+        }
+    }
+
+def envRotate8(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): (t: HType) -> String -> HVal t =
+    t => name => match t {
+        case hBool => zeroVal hBool
+        case hBits(w) => match str_eq(name, "a") {
+            case true => match coreBits8ValX[w] a {
+                case Some(v) => v
+                case None => zeroVal (hBits w)
+            }
+            case false => match str_eq(name, "sh") {
+                case true => match coreBits3ValX[w] sh {
+                    case Some(v) => v
+                    case None => zeroVal (hBits w)
+                }
+                case false => zeroVal (hBits w)
+            }
+        }
+        case hUInt(w) => zeroVal (hUInt w)
+        case hSInt(w) => zeroVal (hSInt w)
+    }
+
+// ---- kind cast contracts (bit-identical) ----
+def sintCast8_su_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutSIntX[8] sintCast8Built (envCast8 u b s bit) "su") u = rfl
+def sintCast8_sb_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutSIntX[8] sintCast8Built (envCast8 u b s bit) "sb") b = rfl
+def sintCast8_bs_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutBitsX[8] sintCast8Built (envCast8 u b s bit) "bs") s = rfl
+def sintCast8_us_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutBitsX[8] sintCast8Built (envCast8 u b s bit) "us") s = rfl
+def sintCast8_bb_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutBitsX[1] sintCast8Built (envCast8 u b s bit) "bb") (word1Bits bit) = rfl
+def sintCast8_bu_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutBitsX[1] sintCast8Built (envCast8 u b s bit) "bu") (word1Bits bit) = rfl
+def sintCast8_bsi_ok(u: Vec[Boolean] 8, b: Vec[Boolean] 8, s: Vec[Boolean] 8, bit: Boolean): Eq (builtOutSIntX[1] sintCast8Built (envCast8 u b s bit) "bsi") (word1Bits bit) = rfl
+
+// ---- SInt views ----
+def sintView8_m_ok(a: Vec[Boolean] 8): Eq (builtOutBoolX sintView8Built (envView8 a) "m") (bitsBitAt a 7) = rfl
+def sintView8_l_ok(a: Vec[Boolean] 8): Eq (builtOutBoolX sintView8Built (envView8 a) "l") (bitsBitAt a 0) = rfl
+def sintView8_b0_ok(a: Vec[Boolean] 8): Eq (builtOutBoolX sintView8Built (envView8 a) "b0") (bitsBitAt a 0) = rfl
+def sintView8_b5_ok(a: Vec[Boolean] 8): Eq (builtOutBoolX sintView8Built (envView8 a) "b5") (bitsBitAt a 5) = rfl
+def sintView8_lo_ok(a: Vec[Boolean] 8): Eq (builtOutSIntX[4] sintView8Built (envView8 a) "lo") (bitsSlice a 3 0) = rfl
+def sintView8_hi_ok(a: Vec[Boolean] 8): Eq (builtOutSIntX[4] sintView8Built (envView8 a) "hi") (bitsSlice a 7 4) = rfl
+
+// ---- SInt Cat ----
+def sintCat8_ss_ok(a: Vec[Boolean] 8, c: Vec[Boolean] 4, s: Boolean): Eq (builtOutSIntX[16] sintCat8Built (envCat8 a c s) "ss") (concatBits a a) = rfl
+def sintCat8_sb_ok(a: Vec[Boolean] 8, c: Vec[Boolean] 4, s: Boolean): Eq (builtOutSIntX[12] sintCat8Built (envCat8 a c s) "sb") (concatBits a c) = rfl
+def sintCat8_sbool_ok(a: Vec[Boolean] 8, c: Vec[Boolean] 4, s: Boolean): Eq (builtOutSIntX[9] sintCat8Built (envCat8 a c s) "sbool") (concatBits a (word1Bits s)) = rfl
+def sintCat8_bools_ok(a: Vec[Boolean] 8, c: Vec[Boolean] 4, s: Boolean): Eq (builtOutSIntX[9] sintCat8Built (envCat8 a c s) "bools") (resizeSBits (concatBits (word1Bits s) a) 9) = rfl
+
+// ---- SInt.abs (concrete truth-table checks; the neutral-msb form is a
+//      stuck match on HVal, not definitionally the plain Boolean match) ----
+def sintAbs8_pos_ok: Eq (builtOutBitsX[8] sintAbs8Built (envAbs8 (natToBits[8] 5)) "y") (natToBits[8] 5) = rfl
+def sintAbs8_neg_ok: Eq (builtOutBitsX[8] sintAbs8Built (envAbs8 (bitsNot (natToBits[8] 5))) "y") (snegBits (bitsNot (natToBits[8] 5))) = rfl
+def sintAbs8_minus1_ok: Eq (builtOutBitsX[8] sintAbs8Built (envAbs8 (bitsNot (natToBits[8] 0))) "y") (snegBits (bitsNot (natToBits[8] 0))) = rfl
+def sintAbs8_zero_ok: Eq (builtOutBitsX[8] sintAbs8Built (envAbs8 (natToBits[8] 0)) "y") (natToBits[8] 0) = rfl
+
+// ---- rotate ----
+def rotate8_rl_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Eq (builtOutBitsX[8] rotate8Built (envRotate8 a sh) "rl") (bitsOr (shiftLeftBitsVar a sh) (shiftRightBits a 5)) = rfl
+def rotate8_rr_ok(a: Vec[Boolean] 8, sh: Vec[Boolean] 3): Eq (builtOutBitsX[8] rotate8Built (envRotate8 a sh) "rr") (bitsOr (shiftRightBitsVar a sh) (shiftLeftBits a 5)) = rfl
+
+println(sintCast8_lowers)
+println(sintView8_lowers)
+println(sintCat8_lowers)
+println(sintAbs8_lowers)
+println(rotate8_lowers)
+println(sintCast8_su_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_sb_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_bs_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_us_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_bb_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_bu_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintCast8_bsi_ok (natToBits[8] 3) (natToBits[8] 5) (natToBits[8] 7) true)
+println(sintView8_m_ok (natToBits[8] 3))
+println(sintView8_l_ok (natToBits[8] 3))
+println(sintView8_b0_ok (natToBits[8] 3))
+println(sintView8_b5_ok (natToBits[8] 3))
+println(sintView8_lo_ok (natToBits[8] 3))
+println(sintView8_hi_ok (natToBits[8] 3))
+println(sintCat8_ss_ok (natToBits[8] 3) (natToBits[4] 2) true)
+println(sintCat8_sb_ok (natToBits[8] 3) (natToBits[4] 2) true)
+println(sintCat8_sbool_ok (natToBits[8] 3) (natToBits[4] 2) true)
+println(sintCat8_bools_ok (natToBits[8] 3) (natToBits[4] 2) true)
+println(sintAbs8_pos_ok)
+println(sintAbs8_neg_ok)
+println(sintAbs8_minus1_ok)
+println(sintAbs8_zero_ok)
+println(rotate8_rl_ok (natToBits[8] 3) (natToBits[3] 2))
+println(rotate8_rr_ok (natToBits[8] 3) (natToBits[3] 2))
+println("sint extras ok")

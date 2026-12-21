@@ -58,7 +58,7 @@ fn typed_shift_proof_normalizes_to_expected_proofs() {
     assert!(out.contains("assign yr = ($signed(sa) >>> 2);"), "SInt arith shr missing: {out}");
     assert!(out.contains("assign vl = (sa << sh);"), "SInt var shl missing: {out}");
     assert!(out.contains("assign vr = ($signed(sa) >>> sh);"), "SInt var arith shr missing: {out}");
-    assert!(out.contains("assign y = (sa << 1);"), "legacy fallback shape missing: {out}");
+    assert!(out.contains("assign y = ((sel ? a : b) << 1);"), "legacy fallback shape missing: {out}");
 }
 
 fn backend(engine: Engine) -> Arc<Backend<CapturingClient>> {

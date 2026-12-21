@@ -245,9 +245,9 @@ impl[width: Nat] Bits[width] {
 // s 可以是信号（Verilog 支持变量移位），width - s 是编译期常量。
 impl[width: Nat] Bits[width] {
     def rotateLeft[shift: Nat](that: UInt[shift]): Bits[width] =
-        Bits.mk(None, binary(binary(this.expr, "<<", that.expr), "|", binary(this.expr, ">>", literal(width - shift))))
+        Bits.mk(None, tcoreRotateLeft[width, shift] this.expr that.expr)
     def rotateRight[shift: Nat](that: UInt[shift]): Bits[width] =
-        Bits.mk(None, binary(binary(this.expr, ">>", that.expr), "|", binary(this.expr, "<<", literal(width - shift))))
+        Bits.mk(None, tcoreRotateRight[width, shift] this.expr that.expr)
 }
 
 // ============================================================
@@ -525,12 +525,12 @@ impl[left: Nat, right: Nat] Cat[Bits[right], UInt[left + right]] for UInt[left] 
 
 impl[left: Nat, right: Nat] Cat[SInt[right], SInt[left + right]] for SInt[left] {
     def ##(that: SInt[right]): SInt[left + right] =
-        SInt.mk(None, binary(this.expr, "##", that.expr))
+        SInt.mk(None, tcoreSIntCatSInt[left, right] this.expr that.expr)
 }
 
 impl[left: Nat, right: Nat] Cat[Bits[right], SInt[left + right]] for SInt[left] {
     def ##(that: Bits[right]): SInt[left + right] =
-        SInt.mk(None, binary(this.expr, "##", that.expr))
+        SInt.mk(None, tcoreSIntCatBits[left, right] this.expr that.expr)
 }
 
 // --- Bool concatenation ---
@@ -554,12 +554,12 @@ impl[left: Nat] Cat[Bool, Bits[left + 1]] for Bits[left] {
 
 impl[left: Nat] Cat[Bool, SInt[left + 1]] for SInt[left] {
     def ##(that: Bool): SInt[left + 1] =
-        SInt.mk(None, binary(this.expr, "##", that.expr))
+        SInt.mk(None, tcoreSIntCatBool[left] this.expr that.expr)
 }
 
 impl[width: Nat] Cat[SInt[width], SInt[width + 1]] for Bool {
     def ##(that: SInt[width]): SInt[width + 1] =
-        SInt.mk(None, binary(this.expr, "##", that.expr))
+        SInt.mk(None, tcoreBoolCatSInt[width] this.expr that.expr)
 }
 
 // ============================================================
@@ -592,13 +592,13 @@ impl[width: Nat] SInt[width] {
     def neg: SInt[width] =
         SInt.mk(None, tcoreSIntNeg[width] this.expr)
     def msb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(pred(width))))
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr (pred(width)))
     def lsb: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(0)))
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr zero)
     def apply[idx: Nat]: Bool =
-        Bool.mk(None, bitsel(this.expr, literal(idx)))
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr idx)
     def slice[hi: Nat, lo: Nat]: SInt[(hi - lo) + 1] =
-        SInt.mk(None, partsel(this.expr, literal(hi), literal(lo)))
+        SInt.mk(None, tcoreSIntSlice[width] this.expr hi lo)
 }
 
 // ============================================================
@@ -611,7 +611,7 @@ impl[width: Nat] UInt[width] {
     def asBits: Bits[width] =
         Bits.mk(None, this.expr)
     def asSInt: SInt[width] =
-        SInt.mk(None, this.expr)
+        SInt.mk(None, tcoreBitsToSInt[width] this.expr)
     def asBool: Bool =
         Bool.mk(None, this.expr)
 }
@@ -620,16 +620,16 @@ impl[width: Nat] SInt[width] {
     def resize[newWidth: Nat]: SInt[newWidth] =
         SInt.mk(None, tcoreSIntResize[width, newWidth] this.expr)
     def asBits: Bits[width] =
-        Bits.mk(None, this.expr)
+        Bits.mk(None, tcoreSIntToBits[width] this.expr)
     def asUInt: UInt[width] =
-        UInt.mk(None, this.expr)
+        UInt.mk(None, tcoreSIntToBits[width] this.expr)
 }
 
 impl[width: Nat] Bits[width] {
     def asUInt: UInt[width] =
         UInt.mk(None, this.expr)
     def asSInt: SInt[width] =
-        SInt.mk(None, this.expr)
+        SInt.mk(None, tcoreBitsToSInt[width] this.expr)
 }
 
 // --- Bool conversions ---
@@ -637,11 +637,11 @@ impl[width: Nat] Bits[width] {
 
 impl Bool {
     def asBits: Bits[1] =
-        Bits.mk(None, this.expr)
+        Bits.mk(None, tcoreBoolToBits this.expr)
     def asUInt: UInt[1] =
-        UInt.mk(None, this.expr)
+        UInt.mk(None, tcoreBoolToBits this.expr)
     def asSInt: SInt[1] =
-        SInt.mk(None, this.expr)
+        SInt.mk(None, tcoreBoolToSInt this.expr)
 }
 
 // ============================================================
@@ -651,7 +651,7 @@ impl Bool {
 impl[width: Nat] SInt[width] {
     // 绝对值：符号位为 1 时取负，否则原值；结果是无符号 UInt[width]。
     def abs: UInt[width] =
-        UInt.mk(None, Expr.mux(bitsel(this.expr, literal(pred(width))), unary("-", this.expr), this.expr))
+        UInt.mk(None, tcoreSIntAbs[width] this.expr)
     // 符号扩展：`{msb, x}`，结果宽 +1。
     def expand: SInt[width + 1] =
         SInt.mk(None, tcoreSIntResize[width, width + 1] this.expr)

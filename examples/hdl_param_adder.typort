@@ -1,0 +1,215 @@
+// ============================================================
+// S4: parametric (forall w) adder over a pure CombCore generator
+// ============================================================
+//
+// `adderCore[w]` is a plain CombCore value -- no module macro, no
+// builder-global state.  It is the word-level w-bit adder: one
+// eUBin(ubAdd) over the hBits w input signals "a"/"b", output "s".
+// `adderLitCore[w] a b` is the literal-baked variant: the two operands
+// are eBitsLit payloads, so the theorem can quantify over any
+// a, b : Vec[Boolean] w directly.
+//
+// The width trap: coreOutBits/coreOut compare the definition's HType
+// with the expected one through hTypeDecEq (hBits w) (hBits w), i.e.
+// natDecEq w w.  For a neutral w natDecEq recurses on w and is stuck
+// (engine issue B), so neither side of a direct rfl reduces.
+//
+// Proof route used here (no prelude change needed):
+//   1. natDecEq_same  : natDecEq n n = yes rfl, by induction on n
+//                       (succ case: cong natDecSucc of the IH, then
+//                       the second rfl is definitional because
+//                       natDecSucc (yes rfl) reduces to yes rfl);
+//   2. hTypeDecEqBitsSame : the same fact for hBits w, via a
+//                       Dec-level map and cong;
+//   3. coreWakeBits mirrors exactly the Option/Dec match shape of
+//                       coreOutBits; `adderWakeEq` proves by rfl that
+//                       coreOutBits equals coreWakeBits at the stuck
+//                       hTypeDecEq, and `adderWakeStep` rewrites that
+//                       Dec value to yes rfl with hTypeDecEqBitsSame;
+//   4. after the rewrite the yes branch (with its refl transport)
+//                       computes to the structural bitsAdd.
+//
+// Both forms are proved: the env-quantified `adderSatisfies`
+// (AdderSpec over every CoreEnv) and the explicit-vector
+// `adderLit_correct` (Eq (coreOutBits[w] ... ) (bitsAdd a b) = ...).
+// ============================================================
+
+// ---------- 1. width-neutral decidable equality reflexivity ----------
+
+// natDecEq n n is `yes rfl` for a variable n: induction on n; the
+// successor step needs no inversion of the stuck equality, only cong.
+def natDecEq_same(n: Nat): Eq (natDecEq n n) (yes rfl) =
+    match n {
+        case zero => rfl
+        case succ(k) => trans (cong natDecSucc (natDecEq_same k)) rfl
+    }
+
+// hTypeDecEq on (hBits w) (hBits w) reduces to a map over natDecEq w w.
+def hBitsDecStep[w: Nat](d: Dec[Eq w w]): Dec[Eq (hBits w) (hBits w)] =
+    match d {
+        case yes(e) => yes (cong (x => hBits x) e)
+        case no(neg) => no (htypeRefuteBitsWidth[w, w] neg)
+    }
+
+def hTypeDecEqBitsSame(w: Nat): Eq (hTypeDecEq (hBits w) (hBits w)) (yes rfl) =
+    trans (cong (d => hBitsDecStep[w] d) (natDecEq_same w)) rfl
+
+// Explicit yes value at a known width (used to state the wake rewrite).
+def yesBits[w: Nat]: Dec[Eq (hBits w) (hBits w)] = yes rfl
+
+// ---------- 2. the pure generator ----------
+
+// One eUBin(ubAdd) node over the hBits w input signals a, b.
+def adderRhs[w: Nat]: TExpr (hBits w) =
+    eUBin[w](ubAdd, eVar[hBits w] "a", eVar[hBits w] "b")
+
+def adderCore[w: Nat]: CombCore =
+    CombCore.mk("adder",
+        lcons(CoreSig.mk("a", hBits w, dIn),
+        lcons(CoreSig.mk("b", hBits w, dIn),
+        lcons(CoreSig.mk("s", hBits w, dOut), lnil))),
+        lcons(CoreDef.mk("s", hBits w, adderRhs[w]), lnil),
+        lnil)
+
+def bitsOfVal[w: Nat](v: HVal (hBits w)): Vec[Boolean] w = match v {
+    case vBits(_, bits) => bits
+}
+
+// The evaluator's eUBin arm: ubinVal ubAdd applied to the two hBits w
+// inputs read from the environment.
+def adderValue[w: Nat](env: CoreEnv): HVal (hBits w) =
+    ubinVal[w] ubAdd (env (hBits w) "a") (env (hBits w) "b")
+
+def AdderSpec[w: Nat](core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOutBits[w] core env "s") (bitsOfVal[w] (adderValue[w] env))
+
+// ---------- 3. the width-neutral wake around coreOutBits ----------
+
+// This is the Option/Dec match shape of coreOutBits (for the hBits w
+// output "s"), exposed as a function of the Dec value.  Its yes branch
+// uses the same castHVal transport and coreEvalQuery evaluation.
+def coreWakeOpt[w: Nat](core: CombCore, env: CoreEnv, e: TExpr (hBits w), d: Dec[Eq (hBits w) (hBits w)]): Option[HVal (hBits w)] =
+    match d {
+        case yes(h) => Some (castHVal[hBits w, hBits w] h (coreEvalQuery core env (qExpr e)))
+        case no(_) => None
+    }
+
+def coreWakeBits[w: Nat](core: CombCore, env: CoreEnv, e: TExpr (hBits w), d: Dec[Eq (hBits w) (hBits w)]): Vec[Boolean] w =
+    match coreWakeOpt[w] core env e d {
+        case None => zeros[w]
+        case Some(v) => bitsOfVal[w] v
+    }
+
+// By rfl: coreOutBits and coreWakeBits share the same stuck match.
+def adderWakeEq[w: Nat](env: CoreEnv):
+    Eq (coreOutBits[w] (adderCore[w]) env "s") (coreWakeBits[w] (adderCore[w]) env (adderRhs[w]) (hTypeDecEq (hBits w) (hBits w))) = rfl
+
+def adderWakeStep[w: Nat](env: CoreEnv):
+    Eq (coreWakeBits[w] (adderCore[w]) env (adderRhs[w]) (hTypeDecEq (hBits w) (hBits w))) (coreWakeBits[w] (adderCore[w]) env (adderRhs[w]) (yesBits[w])) =
+    cong (d => coreWakeBits[w] (adderCore[w]) env (adderRhs[w]) d) (hTypeDecEqBitsSame w)
+
+// After substituting yes rfl the transport reduces and evaluation gives
+// ubinVal ubAdd of the env inputs -- exactly the AdderSpec right side.
+def adderWakeYes[w: Nat](env: CoreEnv):
+    Eq (coreWakeBits[w] (adderCore[w]) env (adderRhs[w]) (yesBits[w])) (bitsOfVal[w] (adderValue[w] env)) = rfl
+
+def adderSatisfies[w: Nat](env: CoreEnv): AdderSpec[w] (adderCore[w]) env =
+    trans (adderWakeEq[w] env) (trans (adderWakeStep[w] env) (adderWakeYes[w] env))
+
+// ---------- 4. literal-baked variant: explicit a, b vectors ----------
+
+def adderLitRhs[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): TExpr (hBits w) =
+    eUBin[w](ubAdd, eBitsLit(w, a), eBitsLit(w, b))
+
+def adderLitCore[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): CombCore =
+    CombCore.mk("adderLit",
+        lcons(CoreSig.mk("s", hBits w, dOut), lnil),
+        lcons(CoreDef.mk("s", hBits w, adderLitRhs[w] a b), lnil),
+        lnil)
+
+def envEmpty: CoreEnv = t => name => zeroVal t
+
+def adderLitWakeEq[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (coreOutBits[w] (adderLitCore[w] a b) envEmpty "s") (coreWakeBits[w] (adderLitCore[w] a b) envEmpty (adderLitRhs[w] a b) (hTypeDecEq (hBits w) (hBits w))) = rfl
+
+def adderLitWakeStep[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (coreWakeBits[w] (adderLitCore[w] a b) envEmpty (adderLitRhs[w] a b) (hTypeDecEq (hBits w) (hBits w))) (coreWakeBits[w] (adderLitCore[w] a b) envEmpty (adderLitRhs[w] a b) (yesBits[w])) =
+    cong (d => coreWakeBits[w] (adderLitCore[w] a b) envEmpty (adderLitRhs[w] a b) d) (hTypeDecEqBitsSame w)
+
+def adderLitWakeYes[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (coreWakeBits[w] (adderLitCore[w] a b) envEmpty (adderLitRhs[w] a b) (yesBits[w])) (bitsAdd a b) = rfl
+
+def adderLit_correct[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w):
+    Eq (coreOutBits[w] (adderLitCore[w] a b) envEmpty "s") (bitsAdd a b) =
+    trans (adderLitWakeEq[w] a b) (trans (adderLitWakeStep[w] a b) (adderLitWakeYes[w] a b))
+
+// ---------- 5. validation of the generator's core at a concrete width ----------
+
+def isSomeCore(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+def adderCore8: CombCore = adderCore[8]
+def adderCore8_valid: Eq (isSomeCore (lowerValidatedCore "adder" adderCore8.sigs adderCore8.defs lnil)) true = rfl
+
+// literal-baked 8-bit core over concrete data also validates (and adds).
+def adderLit8: CombCore = adderLitCore[8] (natToBits[8] 200) (natToBits[8] 100)
+def adderLit8_valid: Eq (isSomeCore (lowerValidatedCore "adderLit" adderLit8.sigs adderLit8.defs lnil)) true = rfl
+
+// ---------- 6. bonus: parametric mux2Core(w) ----------
+
+// The same wake argument also gives a parametric mux2 (hBits w data).
+def mux2Rhs[w: Nat]: TExpr (hBits w) =
+    eMux(eVar[hBool] "sel", eVar[hBits w] "a", eVar[hBits w] "b")
+
+def mux2Core[w: Nat]: CombCore =
+    CombCore.mk("mux2",
+        lcons(CoreSig.mk("sel", hBool, dIn),
+        lcons(CoreSig.mk("a", hBits w, dIn),
+        lcons(CoreSig.mk("b", hBits w, dIn),
+        lcons(CoreSig.mk("y", hBits w, dOut), lnil)))),
+        lcons(CoreDef.mk("y", hBits w, mux2Rhs[w]), lnil),
+        lnil)
+
+// Mirror the evaluator's stuck match on the env sel value (then bitsOfVal).
+def mux2Pick[w: Nat](env: CoreEnv): HVal (hBits w) =
+    match env hBool "sel" {
+        case vBool(c) => match c {
+            case true => env (hBits w) "a"
+            case false => env (hBits w) "b"
+        }
+    }
+
+def mux2Val[w: Nat](env: CoreEnv): Vec[Boolean] w = bitsOfVal[w] (mux2Pick[w] env)
+
+def Mux2Spec[w: Nat](core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOutBits[w] core env "y") (mux2Val[w] env)
+
+def mux2WakeEq[w: Nat](env: CoreEnv):
+    Eq (coreOutBits[w] (mux2Core[w]) env "y") (coreWakeBits[w] (mux2Core[w]) env (mux2Rhs[w]) (hTypeDecEq (hBits w) (hBits w))) = rfl
+
+def mux2WakeStep[w: Nat](env: CoreEnv):
+    Eq (coreWakeBits[w] (mux2Core[w]) env (mux2Rhs[w]) (hTypeDecEq (hBits w) (hBits w))) (coreWakeBits[w] (mux2Core[w]) env (mux2Rhs[w]) (yesBits[w])) =
+    cong (d => coreWakeBits[w] (mux2Core[w]) env (mux2Rhs[w]) d) (hTypeDecEqBitsSame w)
+
+def mux2WakeYes[w: Nat](env: CoreEnv):
+    Eq (coreWakeBits[w] (mux2Core[w]) env (mux2Rhs[w]) (yesBits[w])) (mux2Val[w] env) = rfl
+
+def mux2Satisfies[w: Nat](env: CoreEnv): Mux2Spec[w] (mux2Core[w]) env =
+    trans (mux2WakeEq[w] env) (trans (mux2WakeStep[w] env) (mux2WakeYes[w] env))
+
+// ---------- 7. concrete instantiations (proofs normalize to refl) ----------
+
+
+println("param adder ok")
+// env-quantified theorem at w=4 with the all-zero env.
+println(adderSatisfies[4] envEmpty)
+// explicit 4-bit vectors: 13 + 11 = 24 mod 16 = 8.
+println(adderLit_correct[4] (cons(true, cons(false, cons(true, cons(true, nil))))) (cons(true, cons(true, cons(false, cons(true, nil))))))
+println(adderCore8_valid)
+println(adderLit8_valid)
+// numeric sanity: bitsToNat (bitsAdd ...) = 8.
+println(bitsToNat (bitsAdd (cons(true, cons(false, cons(true, cons(true, nil))))) (cons(true, cons(true, cons(false, cons(true, nil)))))))
+println("mux2 param ok")
+println(mux2Satisfies[4] envEmpty)

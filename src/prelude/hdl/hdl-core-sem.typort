@@ -138,6 +138,8 @@ def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e
     case eSIntBin(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
     case eSIntCmp(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
     case eSIntResize(a, _) => coreExprFacts core a
+    case eBitsToSInt(a) => coreExprFacts core a
+    case eSIntToBits(a) => coreExprFacts core a
     case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
         case None => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
         case Some(ci) => match coreFindSig(ci._2.sigs, port) {
@@ -601,6 +603,8 @@ def coreEvalQuery[t: HType](core: CombCore, env: CoreEnv, q: CoreQuery t): HVal 
         case eSIntBin(op, a, b) => sbinVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
         case eSIntCmp(op, a, b) => vBool (scmpVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
         case eSIntResize(a, w2) => sresizeVal (coreEvalQuery core env (qExpr a)) w2
+        case eBitsToSInt(a) => bitsToSIntVal (coreEvalQuery core env (qExpr a))
+        case eSIntToBits(a) => sIntToBitsVal (coreEvalQuery core env (qExpr a))
         case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
             case None => zeroVal t
             case Some(ci) => coreEvalQuery ci._2 (coreInstEnvWith core env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))) (qOut port)

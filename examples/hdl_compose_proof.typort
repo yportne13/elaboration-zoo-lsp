@@ -1,0 +1,244 @@
+// ============================================================
+// S4 composition rule: verified instance contract -> parent contract.
+//
+// `Satisfies` is a function over all CoreEnv, so the whole instance
+// composition is application: give the child's proof the environment the
+// parent's wiring derives for the instance (`coreInstEnvByName`).
+// `instLiftSpec` names the resulting parent contract and `composeVerified`
+// packages it as a Verified parent -- for ANY spec / parent / instance name.
+//
+// composeLeaf -> composeMid -> composeTop is a real builder hierarchy with
+// two nested instances. composeWhen / composeOp read the instance output
+// from a `when` branch and as a typed UInt operator input, respectively.
+// ============================================================
+
+// ---------- 1. generic composition helpers ----------
+
+/// Reuse a verified contract at any environment.
+def verifiedUse[spec: CoreSpec](v: Verified[spec], env: CoreEnv): spec v.core env =
+    v.proof env
+
+/// Change of variables for a child contract along a named parent instance:
+/// the parent contract is the child contract at the child environment induced
+/// by the parent's connection table.  Quantifies over every CoreEnv.
+def instLiftSpec(spec: CoreSpec, child: CombCore, inst: String): CoreSpec =
+    parent => env => spec child (coreInstEnvByName parent env inst)
+
+/// Instance-composition proof: a Verified child proves the lifted parent
+/// contract for ANY parent and instance name.  The concrete parent contract is
+/// identified with the lifted spec by reduction (the bridge lemmas below).
+def composeProof[spec: CoreSpec](v: Verified[spec], parent: CombCore, inst: String, env: CoreEnv): instLiftSpec spec v.core inst parent env =
+    verifiedUse v (coreInstEnvByName parent env inst)
+
+/// The composition rule packaged as a Verified parent: its `core` is `parent`
+/// and its spec is the lifted child contract.
+def composeVerified[spec: CoreSpec](v: Verified[spec], parent: CombCore, inst: String): Verified[instLiftSpec spec v.core inst] =
+    Verified.mk[instLiftSpec spec v.core inst] parent (composeProof v parent inst)
+
+/// `coreInstOut`'s `Some` match: a child `coreOut = Some v` equality makes the
+/// parent's instance-output value equal to v.  This is how the child proof is
+/// consumed inside an arbitrary parent expression (when branch, operator).
+def optionPick[t: HType](o: Option[HVal t]): HVal t = match o {
+    case None => zeroVal t
+    case Some(v) => v
+}
+def optionPickEq[t: HType](o: Option[HVal t], v: HVal t, h: Eq o (Some v)): Eq (optionPick o) v =
+    match h {
+        case refl(a) => rfl
+    }
+
+def isSomeCore(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+/// HVal-level mux matching the evaluator's eMux arm (for rfl contracts).
+def hvalMuxBool[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t =
+    match c {
+        case vBool(cc) => match cc {
+            case true => a
+            case false => b
+        }
+    }
+
+// ---------- 2. leaf: Verified mux2 core ----------
+
+module composeLeaf {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    when sel {
+        y := a
+    } otherwise {
+        y := b
+    }
+}
+def composeLeafBuilt: Option[CombCore] = lowerTopTree(composeLeaf.create.tree)
+def composeLeafCore: CombCore = match composeLeafBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def composeLeaf_lowers: Eq (isSomeCore composeLeafBuilt) true = rfl
+
+def leafMuxVal(env: CoreEnv): HVal (hBits 8) =
+    hvalMuxBool[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")
+
+def LeafMuxContract(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 8] core env "y") (Some (leafMuxVal env))
+
+def leafSatisfies(env: CoreEnv): LeafMuxContract composeLeafCore env = rfl
+def leafVerified: Verified[LeafMuxContract] = Verified.mk[LeafMuxContract] composeLeafCore leafSatisfies
+
+// ---------- 3. parent: one instance, composed by the generic rule ----------
+
+module composeMid {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let u = composeLeaf.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    y := u.y
+}
+def composeMidBuilt: Option[CombCore] = lowerTopTree(composeMid.create.tree)
+def composeMidCore: CombCore = match composeMidBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def composeMid_lowers: Eq (isSomeCore composeMidBuilt) true = rfl
+
+/// Leaf Verified lifted through instance `u` of composeMid (no new proof).
+def midComposed: Verified[instLiftSpec LeafMuxContract composeLeafCore "u"] =
+    composeVerified leafVerified composeMidCore "u"
+
+/// Definitional bridge: the lifted contract IS the concrete mux contract of
+/// the parent output (a type-valued rfl).
+def midLiftBridge(env: CoreEnv): Eq (instLiftSpec LeafMuxContract composeLeafCore "u" composeMidCore env) (LeafMuxContract composeMidCore env) = rfl
+
+/// The parent contract proof derived from the child Verified.
+def midSatisfies(env: CoreEnv): LeafMuxContract composeMidCore env = midComposed.proof env
+
+/// The parent contract packed as Verified.
+def midVerified: Verified[LeafMuxContract] = Verified.mk[LeafMuxContract] composeMidCore midSatisfies
+
+// ---------- 4. grandparent: two nested instances, same rule again ----------
+
+module composeTop {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output y = UInt[8]
+    let m = composeMid.create
+    m.a := a
+    m.b := b
+    m.sel := sel
+    y := m.y
+}
+def composeTopBuilt: Option[CombCore] = lowerTopTree(composeTop.create.tree)
+def composeTopCore: CombCore = match composeTopBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def composeTop_lowers: Eq (isSomeCore composeTopBuilt) true = rfl
+
+/// Grandparent Verified: composeVerified applied to the mid Verified (whose
+/// spec is itself the lifted leaf spec) through instance `m`.
+def topComposed: Verified[instLiftSpec (instLiftSpec LeafMuxContract composeLeafCore "u") composeMidCore "m"] =
+    composeVerified midComposed composeTopCore "m"
+
+def topLiftBridge(env: CoreEnv): Eq (instLiftSpec (instLiftSpec LeafMuxContract composeLeafCore "u") composeMidCore "m" composeTopCore env) (LeafMuxContract composeTopCore env) = rfl
+
+def topSatisfies(env: CoreEnv): LeafMuxContract composeTopCore env = topComposed.proof env
+def topVerified: Verified[LeafMuxContract] = Verified.mk[LeafMuxContract] composeTopCore topSatisfies
+
+// ---------- 5. bonus: child output read in a when branch ----------
+
+module composeWhen {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    input gate = Bool
+    output y = UInt[8]
+    let u = composeLeaf.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    when gate {
+        y := u.y
+    } otherwise {
+        y := b
+    }
+}
+def composeWhenBuilt: Option[CombCore] = lowerTopTree(composeWhen.create.tree)
+def composeWhenCore: CombCore = match composeWhenBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def composeWhen_lowers: Eq (isSomeCore composeWhenBuilt) true = rfl
+
+def whenMuxVal(env: CoreEnv): HVal (hBits 8) =
+    hvalMuxBool[hBits 8] (env hBool "gate") (leafMuxVal env) (env (hBits 8) "b")
+
+def WhenContract(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 8] core env "y") (Some (whenMuxVal env))
+
+/// Direct rfl form of the when contract (the branch carries eInstOut).
+def whenSatisfiesRfl(env: CoreEnv): WhenContract composeWhenCore env = rfl
+
+/// Child proof lifted to the parent's instance-output value ...
+def whenInstOutEq(env: CoreEnv): Eq (coreInstOut[hBits 8] composeWhenCore env "u" "y") (leafMuxVal env) =
+    optionPickEq[hBits 8] (coreOut[hBits 8] composeLeafCore (coreInstEnvByName composeWhenCore env "u") "y") (leafMuxVal env) (leafSatisfies (coreInstEnvByName composeWhenCore env "u"))
+
+/// ... and substituted into the parent's eMux arm: the parent contract follows
+/// from the child Verified without any new rfl of the child's behaviour.
+def whenSatisfiesViaChild(env: CoreEnv): WhenContract composeWhenCore env =
+    cong (x => Some (hvalMuxBool[hBits 8] (env hBool "gate") x (env (hBits 8) "b"))) (whenInstOutEq env)
+
+def whenVerified: Verified[WhenContract] = Verified.mk[WhenContract] composeWhenCore whenSatisfiesViaChild
+
+// ---------- 6. bonus: child output as a typed UInt operator input (S3-D) ----------
+
+module composeOp {
+    input a = UInt[8]
+    input b = UInt[8]
+    input sel = Bool
+    output sum = UInt[8]
+    let u = composeLeaf.create
+    u.a := a
+    u.b := b
+    u.sel := sel
+    sum := u.y + b
+}
+def composeOpBuilt: Option[CombCore] = lowerTopTree(composeOp.create.tree)
+def composeOpCore: CombCore = match composeOpBuilt {
+    case Some(c) => c
+    case None => CombCore.mk("", lnil, lnil, lnil)
+}
+def composeOp_lowers: Eq (isSomeCore composeOpBuilt) true = rfl
+
+def opSumVal(env: CoreEnv): HVal (hBits 8) =
+    ubinVal[8] ubAdd (leafMuxVal env) (env (hBits 8) "b")
+
+def OpContract(core: CombCore, env: CoreEnv): Type 0 =
+    Eq (coreOut[hBits 8] core env "sum") (Some (opSumVal env))
+
+/// Direct rfl form of the operator contract (eUBin over eInstOut).
+def opSatisfiesRfl(env: CoreEnv): OpContract composeOpCore env = rfl
+
+def opInstOutEq(env: CoreEnv): Eq (coreInstOut[hBits 8] composeOpCore env "u" "y") (leafMuxVal env) =
+    optionPickEq[hBits 8] (coreOut[hBits 8] composeLeafCore (coreInstEnvByName composeOpCore env "u") "y") (leafMuxVal env) (leafSatisfies (coreInstEnvByName composeOpCore env "u"))
+
+def opSatisfiesViaChild(env: CoreEnv): OpContract composeOpCore env =
+    cong (x => Some (ubinVal[8] ubAdd x (env (hBits 8) "b"))) (opInstOutEq env)
+
+def opVerified: Verified[OpContract] = Verified.mk[OpContract] composeOpCore opSatisfiesViaChild
+
+println(composeLeaf_lowers)
+println(composeMid_lowers)
+println(composeTop_lowers)
+println(composeWhen_lowers)
+println(composeOp_lowers)
+println("compose proof ok")

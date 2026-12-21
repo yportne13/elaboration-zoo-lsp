@@ -110,6 +110,10 @@ enum TExpr(t: HType) {
     eSIntCmp[w: Nat](op: SCmpOp, a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr hBool
     /// Signed resize (two's-complement sign extension / truncation to w2).
     eSIntResize[w: Nat](a: TExpr (hSInt w), w2: Nat) -> TExpr (hSInt w2)
+    /// Explicit kind cast: reinterpret the same LSB-first bit vector as signed.
+    eBitsToSInt[w: Nat](a: TExpr (hBits w)) -> TExpr (hSInt w)
+    /// Explicit kind cast: reinterpret a signed value's bits as raw bits/UInt.
+    eSIntToBits[w: Nat](a: TExpr (hSInt w)) -> TExpr (hBits w)
     eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
 }
@@ -506,6 +510,14 @@ def sresizeVal[w: Nat](a: HVal (hSInt w), w2: Nat): HVal (hSInt w2) = match a {
     case vSInt(_, x) => vSInt(w2, resizeSBits x w2)
 }
 
+/// Kind casts are bit-identical: only the HType index changes.
+def bitsToSIntVal[w: Nat](a: HVal (hBits w)): HVal (hSInt w) = match a {
+    case vBits(_, x) => vSInt(w, x)
+}
+def sIntToBitsVal[w: Nat](a: HVal (hSInt w)): HVal (hBits w) = match a {
+    case vSInt(_, x) => vBits(w, x)
+}
+
 def sbinOpStr(op: SBinOp): String = match op {
     case sbAdd => "+"
     case sbSub => "-"
@@ -639,6 +651,8 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eSIntBin(op, a, b) => sbinVal op (cirEval a env) (cirEval b env)
         case eSIntCmp(op, a, b) => vBool (scmpVal op (cirEval a env) (cirEval b env))
         case eSIntResize(a, w2) => sresizeVal (cirEval a env) w2
+        case eBitsToSInt(a) => bitsToSIntVal (cirEval a env)
+        case eSIntToBits(a) => sIntToBitsVal (cirEval a env)
         case eInstOut(inst, port) => env t (inst + "_" + port)
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
@@ -703,6 +717,8 @@ def cirVL[t: HType](e: TExpr t): String =
         case eSIntBin(op, a, b) => "(" + (cirVL a) + " " + (sbinOpStr op) + " " + (cirVL b) + ")"
         case eSIntCmp(op, a, b) => "($signed(" + (cirVL a) + ") " + (scmpOpStr op) + " $signed(" + (cirVL b) + "))"
         case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
+        case eBitsToSInt(a) => "$signed(" + (cirVL a) + ")"
+        case eSIntToBits(a) => cirVL a
         case eInstOut(inst, port) => inst + "_" + port
         case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
     }
@@ -766,6 +782,8 @@ def cirKey[t: HType](e: TExpr t): String =
         case eSIntBin(op, a, b) => "SB[" + (sbinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
         case eSIntCmp(op, a, b) => "SC[" + (scmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
         case eSIntResize(a, w2) => "SR(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
+        case eBitsToSInt(a) => "B2S(" + (cirKey a) + ")"
+        case eSIntToBits(a) => "S2B(" + (cirKey a) + ")"
         case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
@@ -805,6 +823,8 @@ def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eSIntBin(_, a, b) => cirReads b (cirReads a acc)
         case eSIntCmp(_, a, b) => cirReads b (cirReads a acc)
         case eSIntResize(a, _) => cirReads a acc
+        case eBitsToSInt(a) => cirReads a acc
+        case eSIntToBits(a) => cirReads a acc
         case eInstOut(inst, port) => lcons (inst + "_" + port) acc
         case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
     }
@@ -1582,6 +1602,111 @@ def tcoreSIntResize[w: Nat, w2: Nat](e: Expr): Expr =
         case Some(x) => tcore(corePack[hSInt w2] (eSIntResize(x, w2)))
         case None => e
     }
+/// Kind cast emitters: convert only when the operand is a typed core leaf/node;
+/// otherwise keep the original legacy Expr (module stays outside the typed subset).
+def tcoreBitsToSInt[w: Nat](e: Expr): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hSInt w] (eBitsToSInt x))
+        case None => e
+    }
+
+def tcoreSIntToBits[w: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBits w] (eSIntToBits x))
+        case None => e
+    }
+
+def tcoreBoolToBits(e: Expr): Expr =
+    match toCoreBool e {
+        case Some(x) => tcore(corePack[hBits 1] (eWord1 x))
+        case None => e
+    }
+
+def tcoreBoolToSInt(e: Expr): Expr =
+    match toCoreBool e {
+        case Some(x) => tcore(corePack[hSInt 1] (eBitsToSInt (eWord1 x)))
+        case None => e
+    }
+
+/// SInt bit view: eSIntToBits -> eBitSel; the result is a plain hBool.
+def tcoreSIntBitSel[w: Nat](e: Expr, idx: Nat): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBool] (eBitSel(eSIntToBits x, idx)))
+        case None => bitsel(e, literal(idx))
+    }
+
+def tcoreSIntSlice[w: Nat](e: Expr, hi: Nat, lo: Nat): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hSInt ((hi - lo) + 1)] (eBitsToSInt (eSlice(eSIntToBits x, hi, lo))))
+        case None => partsel(e, literal(hi), literal(lo))
+    }
+
+/// SInt.abs returns UInt: mux(msb(x), -x, x) reinterpreted as raw bits.
+def tcoreSIntAbs[w: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBits w] (eSIntToBits (eMux (eBitSel(eSIntToBits x, pred(w))) (eSIntNeg x) x)))
+        case None => Expr.mux(bitsel(e, literal(pred(w))), unary("-", e), e)
+    }
+
+def tcoreSIntCatSInt[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreSIntOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (l + r)] (eBitsToSInt (eConcat(eSIntToBits x, eSIntToBits y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreSIntCatBits[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (l + r)] (eBitsToSInt (eConcat(eSIntToBits x, y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreSIntCatBool[l: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hSInt (l + 1)] (eBitsToSInt (eConcat(eSIntToBits x, eWord1 y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+/// Bool ## SInt: eConcat has index `1 + r` while the surface result is
+/// `SInt[r + 1]`; wrap in eSIntResize to the explicit target index so no
+/// `1 + r = r + 1` definitional equality is required.
+def tcoreBoolCatSInt[r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreSIntOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (r + 1)] (eSIntResize(eBitsToSInt (eConcat(eWord1 x, eSIntToBits y)), r + 1)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+/// Bits.rotateLeft/rotateRight: same expansion as the legacy emitter
+/// `(a << sh) | (a >> (width - shift))` / mirrored, now with typed shift nodes.
+def tcoreRotateLeft[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(ubOr, eShlVar(x, y), eShr(x, w - s))))
+            case None => binary(binary(a, "<<", amount), "|", binary(a, ">>", literal(w - s)))
+        }
+        case None => binary(binary(a, "<<", amount), "|", binary(a, ">>", literal(w - s)))
+    }
+
+def tcoreRotateRight[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(ubOr, eShrVar(x, y), eShl(x, w - s))))
+            case None => binary(binary(a, ">>", amount), "|", binary(a, "<<", literal(w - s)))
+        }
+        case None => binary(binary(a, ">>", amount), "|", binary(a, "<<", literal(w - s)))
+    }
+
 def toCoreOp[t: HType](e: Expr): Option[TExpr t] =
     match t {
         case hBool => toCoreBool e

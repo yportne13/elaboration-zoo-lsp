@@ -302,13 +302,20 @@ println(sintShift8_shlvar_ok (vec_replicate 8 true) (natToBits[3] 2))
 println(sintShift8_shrvar_ok (vec_replicate 8 true) (natToBits[3] 2))
 println(sintShift8_shr8_ok (vec_replicate 8 true) (natToBits[3] 2))
 println(sintShift8_shr12_ok (vec_replicate 8 true) (natToBits[3] 2))
-// Legacy fallback: an operand that toCoreBitsOp cannot convert (here a
-// SInt-derived Expr leaf, createSIntInWidth) must keep the old binary shape
-// `(sa << 1)` and the module simply stays outside the typed subset.
+// Legacy fallback: an operand that toCoreBitsOp cannot convert (a legacy
+// mux Expr node has no typed-core node) must keep the old binary shape
+// `((sel ? a : b) << 1)` and the module simply stays outside the typed subset.
+// (SInt.asUInt is now an explicit typed kind cast, so it no longer serves as
+// the legacy operand: `sa.asUInt << 1` is a typed shift after S4 casts.)
+def legacyMuxUInt[width: Nat](sel: Bool, a: UInt[width], b: UInt[width]): UInt[width] =
+    UInt.mk(None, Expr.mux(sel.expr, a.expr, b.expr))
+
 module shiftLegacy8 {
-    input sa = SInt[8]
+    input sel = Bool
+    input a = UInt[8]
+    input b = UInt[8]
     output y = UInt[8]
-    y := sa.asUInt << 1
+    y := legacyMuxUInt sel a b << 1
 }
 
 def shiftLegacy8Built: Option[CombCore] = lowerTopTree(shiftLegacy8.create.tree)
