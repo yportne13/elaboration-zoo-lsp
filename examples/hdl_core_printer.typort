@@ -58,6 +58,31 @@ module cvTop {
     y := u.sum
 }
 
+// 4b. 三层层次 + 同一子模块实例化两次（模块按名字去重）。
+module cvLeaf {
+    input a = UInt[4]
+    output o = UInt[4]
+    o := a
+}
+module cvMid {
+    input a = UInt[4]
+    output o = UInt[4]
+    let lf = cvLeaf.create
+    lf.a := a
+    o := lf.o
+}
+module cvTop3 {
+    input a = UInt[4]
+    output o = UInt[4]
+    output p = UInt[4]
+    let m1 = cvMid.create
+    m1.a := a
+    let l2 = cvLeaf.create
+    l2.a := a
+    o := m1.o
+    p := l2.o
+}
+
 // 5. 除法 / 取余：核心把除零定义成 0，Verilog 会出 x —— 打印时加除零 guard。
 module cvDivU4 {
     input a = UInt[4]
@@ -91,6 +116,8 @@ println("=== core printer: cvSInt4 ===")
 println(moduleTreeVLFromCore(cvSInt4.create.tree))
 println("=== core printer: cvTop (hierarchy, child via core path) ===")
 println(moduleTreeVLFromCore(cvTop.create.tree))
+println("=== core printer: cvTop3 (three levels, deduped child) ===")
+println(moduleTreeVLFromCore(cvTop3.create.tree))
 println("=== core printer: cvDivU4 (guarded division) ===")
 println(moduleTreeVLFromCore(cvDivU4.create.tree))
 println("=== core printer: cvDivS4 (guarded signed division) ===")

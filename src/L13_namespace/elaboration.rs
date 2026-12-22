@@ -144,6 +144,9 @@ const TERMINATION_ALLOWLIST: &[&str] = &[
     // (same trust as the `//#[trusted]` marker on coreEvalQuery in L13a prelude).
     "coreEvalExpr",
     "coreEvalQuery",
+    // hdl-core-sem: core printer worklist over the instance graph (names emitted once;
+    // lowerValidatedCore rejects cyclic instance graphs, so the walk terminates).
+    "coreVChildMods",
 ];
 
 /// 走查器：decl 表（构造器判定）+ 自身限定键 + 模式变量层标记。层

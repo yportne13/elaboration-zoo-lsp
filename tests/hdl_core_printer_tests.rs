@@ -98,6 +98,24 @@ fn core_printer_guards_division_against_a_zero_divisor() {
 }
 
 #[test]
+fn core_printer_emits_three_levels_and_dedupes_a_repeated_child() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // cvTop3 -> cvMid -> cvLeaf, plus a second cvLeaf instance in the top. The
+    // module text must appear once per NAME, with one instance line per use.
+    let section = out
+        .split("=== core printer: cvTop3 (three levels, deduped child) ===")
+        .nth(1)
+        .expect("three-level section missing");
+    let leaf_defs = section.matches("module cvLeaf (").count();
+    assert_eq!(leaf_defs, 1, "cvLeaf must be printed exactly once: {section}");
+    assert_eq!(section.matches("module cvMid (").count(), 1, "{section}");
+    assert_eq!(section.matches("cvLeaf l2 (.o(l2_o), .a(a));").count(), 1, "{section}");
+    assert_eq!(section.matches("cvMid m1 (.o(m1_o), .a(a));").count(), 1, "{section}");
+    assert!(section.contains("wire [3:0] m1_o;"), "top-level instance net missing: {section}");
+}
+
+#[test]
 fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");

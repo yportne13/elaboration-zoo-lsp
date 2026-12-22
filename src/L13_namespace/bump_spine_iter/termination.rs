@@ -57,6 +57,8 @@ const ALLOWLIST: &[&str] = &[
     // coreEvalQuery: the single recursive denotation query (hdl-core-sem),
     // mirrored from the Reference allowlist (L13_namespace/elaboration.rs).
     "coreEvalQuery",
+    // core printer worklist over the instance graph (see the Reference allowlist).
+    "coreVChildMods",
 ];
 
 /// 走查器：decl 表（构造器判定）+ 自身限定键 + 模式变量层标记。

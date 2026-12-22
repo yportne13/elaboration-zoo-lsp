@@ -1759,7 +1759,20 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
   `assign cv1 = ((sb == 4'd0) ? 4'd0 : (sa / sb));`。
 - 仍未做：`−2^(w−1) / −1` 的 4-bit 回绕在 Verilog 里也是回绕（两边一致），但没有单独验证；商余定理仍未与打印对齐。
 
-### 38.7 已知限制 / 下一步
+### 38.7 任意深度层次 + 模块去重（同轮补）
+
+- `coreVChildMods` 从 depth-1 改为 **worklist 广度优先**：队列元素 `(模块名, 子 core)`，每处理一个就把它自己的 `insts`
+  追加到队列；`seen` 按**模块名**去重（同一子模块被实例化两次只打印一份）。
+- 终止性：worklist 的递归参数是列表尾部（结构递归），但「把子实例追加进队列」这一步对检查器不可见 →
+  该 def 标 `//#[trusted]`，并同步加进两处引擎 allowlist（`src/L13_namespace/elaboration.rs` 的
+  `TERMINATION_ALLOWLIST` 与 `bump_spine_iter/termination.rs` 的 `ALLOWLIST`），理由写进代码注释：
+  名字只发射一次（dedup）+ `lowerValidatedCore` 拒绝环状实例图 ⇒ 走查有限。这是与 `coreEvalQuery` 同一档的信任。
+- 实测（`cvTop3`，三层 + 顶层再实例化一次叶子）：`cvLeaf` 只出现一次、`cvMid`/`cvTop3` 各一次，
+  实例行 `cvMid m1 (.o(m1_o), .a(a));` 与 `cvLeaf l2 (.o(l2_o), .a(a));` 各自独立。
+- 仍未解决：**同名不同参数化**（`myAdder[8]` 与 `myAdder[16]`）会按名字撞成一份（与 legacy `designVL` 的
+  registry 走查同一已知限制）；要修得给模块名加参数签名。
+
+### 38.8 已知限制 / 下一步
 
 - 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
   产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。

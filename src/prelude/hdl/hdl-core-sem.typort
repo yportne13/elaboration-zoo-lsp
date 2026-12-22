@@ -1186,22 +1186,47 @@ def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
     }
 }
 
-/// Child module texts for every instance (depth-1 slice: a child that itself
-/// has instances makes the design fall back to the legacy printer).
-def coreVChildMods(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): Option[String] = match insts {
-    case lnil => Some acc
-    case lcons(ci, rest) => match ci._2.insts {
-        case lcons(_, _) => None
-        case lnil => match coreVL ci._2 {
-            case None => None
-            case Some(m) => coreVChildMods rest (cvCatL(lcons(acc, lcons(m, lnil))))
-        }
+/// Membership test over the already-emitted module names.
+def coreVNameIn(name: String, xs: List[String]): Boolean = match xs {
+    case lnil => false
+    case lcons(x, t) => match str_eq(x, name) {
+        case true => true
+        case false => coreVNameIn name t
     }
 }
 
+/// Instance list -> worklist entries (name, child core).
+def coreVQueueOf(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: List[Tuple2[String, CombCore]]): List[Tuple2[String, CombCore]] = match insts {
+    case lnil => acc
+    case lcons(ci, rest) => coreVQueueOf rest (lcons(Tuple2.mk(ci._2.name, ci._2), acc))
+}
+
+/// Append `extra` to `base` (order preserved; `base` is the pending worklist).
+def coreVQueueAppend(extra: List[Tuple2[String, CombCore]], base: List[Tuple2[String, CombCore]]): List[Tuple2[String, CombCore]] = match extra {
+    case lnil => base
+    case lcons(q, rest) => coreVQueueAppend rest (lcons(q, base))
+}
+
+/// Emit every transitively instantiated module, breadth-first over the worklist.
+/// The worklist recursion is structural (termination checker friendly); module
+/// names are deduped, so a repeated instantiation prints only the first module.
+/// A module with different parameterizations under the same name still collides
+/// (same documented limitation as the legacy `designVL` registry walk).
+//#[trusted] instance-graph worklist: names are emitted once (dedup) and lowerValidatedCore
+// rejects cyclic instance graphs, so the walk terminates (same trust as coreEvalQuery).
+def coreVChildMods(queue: List[Tuple2[String, CombCore]], seen: List[String], acc: String): Option[String] = match queue {
+    case lnil => Some acc
+    case lcons(q, rest) => match coreVNameIn q._1 seen {
+        case true => coreVChildMods rest seen acc
+        case false => match coreVL q._2 {
+            case None => None
+            case Some(m) => coreVChildMods (coreVQueueAppend (coreVQueueOf q._2.insts lnil) rest) (lcons(q._1, seen)) (cvCat2(acc, m))
+        }
+    }
+}
 def moduleTreeVLFromCore(t: ModuleTree): String = match lowerCombCore (headModuleDef t.data) {
     case None => moduleTreeVL t
-    case Some(c) => match coreVChildMods c.insts "" {
+    case Some(c) => match coreVChildMods (coreVQueueOf c.insts lnil) lnil "" {
         case None => moduleTreeVL t
         case Some(children) => match coreVL c {
             case None => moduleTreeVL t
