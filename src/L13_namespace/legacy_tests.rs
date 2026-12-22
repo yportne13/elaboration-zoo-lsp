@@ -1478,7 +1478,7 @@ fn test_examples_hdl_dir() {
             "^a",                     // 归约 xorR
         ]),
         ("04-compare.typort", include_str!("../../examples/hdl/04-compare.typort"), &[
-            "(a < b)",                // UInt 比较
+            "($unsigned(a) < $unsigned(b))", // UInt 比较
             "(a == 42)",              // 与 Nat 字面量比较（=== 生成 ==）
             "(a != 0)",               // =/= 生成 !=
         ]),
@@ -1572,7 +1572,7 @@ fn test_examples_hdl_dir() {
             "($signed(sa) / $signed(sb))",    // SInt 除法
             "($signed(sa) % $signed(sb))",    // SInt 取模
             "(a << sh)",                 // |<< 宽度保持变量左移
-            "(a >> sh)",                 // |>> 宽度保持变量右移
+            "($unsigned(a) >> sh)",      // |>> 宽度保持变量右移
             "($signed(sa) >>> sh)",      // SInt |>> 算术右移（$signed 钉住左操作数符号性）
             "(sa[7] ? -sa : sa)",        // abs mux 展开
             "{sa[7], sa}",               // SInt expand 符号扩展
@@ -1622,9 +1622,9 @@ fn test_examples_hdl_dir() {
             "assign first = (oh & ~(oh - 1))", // ohMaskingFirst：x & ~(x-1)
             "assign pm = (sel[0] ? a : (sel[1] ? b : ", // priorityMux 优先链
             "assign o = ((sel[0] ? a : 0) | ", // ohMuxOr：掩码 OR
-            "assign mn = ((a < b) ? a : b)",   // min
-            "assign mx = ((a < b) ? b : a)",   // max
-            "assign g = ((x >> 1) ^ x)",       // toGray
+            "assign mn = (($unsigned(a) < $unsigned(b)) ? a : b)",   // min
+            "assign mx = (($unsigned(a) < $unsigned(b)) ? b : a)",   // max
+            "assign g = (($unsigned(x) >> 1) ^ x)",       // toGray
             "assign de = (__run && (__cnt == 3))", // delayEvent 输出
             "reg [7:0] delay_2;",              // delayUInt 寄存器链
             "delay_2 <= a;",
@@ -3303,7 +3303,7 @@ println(moduleTreeVL(Test.create.tree))
             println!("{}", output);
             assert!(output.contains("assign b = c"), "Bool.asBits should keep same expr, got: {}", output);
             assert!(output.contains("assign u = c"), "Bool.asUInt should keep same expr, got: {}", output);
-            assert!(output.contains("assign s = c"), "Bool.asSInt should keep same expr, got: {}", output);
+            assert!(output.contains("assign s = $signed(c)"), "Bool.asSInt should keep same expr, got: {}", output);
         }
         Err(e) => panic!("{} @ {}: {}", e.0.data, e.0.path_id, e.0.start_offset),
     }
@@ -3455,9 +3455,9 @@ println(moduleTreeVL(Test.create.tree))
             assert!(output.contains("r <= (a + 1);"), "UInt regInit expr init, got: {}", output);
             assert!(output.contains("r2 <= !b;"), "Bool regInit expr init, got: {}", output);
             assert!(output.contains("r3 <= ~x;"), "Bits regInit expr init, got: {}", output);
-            assert!(output.contains("r4 <= (s + 1);"), "SInt regInit expr init, got: {}", output);
+            assert!(output.contains("r4 <= (s + 4'sd1);"), "SInt regInit expr init, got: {}", output);
             // The reset lines precede the else branch; clocked drives follow it.
-            assert!(output.contains("r4 <= (s + 1);\n    end else begin"),
+            assert!(output.contains("r4 <= (s + 4'sd1);\n    end else begin"),
                 "expr init should be inside the reset branch, got: {}", output);
             assert!(!output.contains("<= 0;"), "no literal-0 fallback should appear, got: {}", output);
         }
@@ -3484,8 +3484,8 @@ println(moduleTreeVL(Test.create.tree))
     match run_with_prelude(input) {
         Ok(output) => {
             println!("{}", output);
-            assert!(output.contains("(a << sh) | (a >> 5)"), "rotateLeft should expand to (a << sh) | (a >> 5), got: {}", output);
-            assert!(output.contains("(a >> sh) | (a << 5)"), "rotateRight should expand to (a >> sh) | (a << 5), got: {}", output);
+            assert!(output.contains("((a << sh) | ($unsigned(a) >> 5))"), "rotateLeft should expand to (a << sh) | (a >> 5), got: {}", output);
+            assert!(output.contains("(($unsigned(a) >> sh) | (a << 5))"), "rotateRight should expand to (a >> sh) | (a << 5), got: {}", output);
             assert!(!output.contains("rotateLeft"), "rotateLeft should not appear as a Verilog operator, got: {}", output);
         }
         Err(e) => panic!("{} @ {}: {}", e.0.data, e.0.path_id, e.0.start_offset),
