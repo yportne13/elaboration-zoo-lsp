@@ -1689,3 +1689,47 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
   不是我的递归写法问题）。要么补一个引擎侧 Vee 索引归约/`#[trusted]` walker，要么在 Rust 侧加覆盖率报告。
 - 显式 `UInt.mk(None, Expr.binary(...))` 这类 legacy 节点仍正确地保持 fallback（`shiftLegacy8` 钉子靠它）。
 - 验证：`hdl_l13a_examples_gate` 45 示例通过、`hdl_typed_core_tests` 5/5、`hdl_shift_proof_tests` 3/3。
+
+---
+
+## 38. printer 吃 CombCore：最小产品切片（2026-12-22）
+
+### 38.1 新增 API（与旧 API 并存）
+
+`hdl-core-sem.typort` 末尾新增 `coreVL : CombCore -> Option[String]` 与
+`moduleTreeVLFromCore : ModuleTree -> String`：
+
+- `moduleTreeVLFromCore` 先 `lowerCombCore (headModuleDef t.data)`；`Some` 且 `coreVL` 支持时走核心打印，
+  否则**原样回退** `moduleTreeVL`（旧文本不变）。设计文档 §4.3 的「新 API 先行、旧 API 保留」。
+- 打印采用 **ANF**：每个复合节点先落一条与其类型同宽的临时 wire `cv<k>`，再把该节点打印成一条 `assign`。
+  因此每行 RHS 的宽度恒等于目标宽度，Verilog 的 context-determined width 无从改写语义（§2.2.1 的不变量）。
+  这条正是现 printer 的实证 bug（`(a+b).resize[8]` 打成 `assign y = (a + b)`）的正解。
+- 字面量一律带宽度（`w'd<v>`，位模式即语义，signed 不需要单独字面量）；
+  `eResize` 显式打印：`w2 <= 源宽` → `(a[w2-1:0])`，`w2 > 源宽` → `{{k{1'b0}}, a}`（k = w2 - 源宽），
+  不再依赖赋值上下文补零；`eShl/eShr/eShlVar/eShrVar` 一律 `$unsigned(...)`；`eUCmp/eEq/eNeq/eUBin` 两侧 `$unsigned`。
+- 未覆盖构造子返回 `None` → 整个 module 回退 legacy（**绝不猜**）。
+
+### 38.2 slice 1 支持范围
+
+- 只覆盖 `hBool` + `hBits`（含 UInt/SInt 声明退化为 hBits 的情形）：
+  `eBool/eBitsLit/eVar/eNot/eAnd/eOr/eXor/eMux/eUNot/eUBin(6)/eUCmp(4)/eEq/eNeq/eBitSel/eSlice/eWord1/`
+  `eConcat/eResize/eShl/eShr/eShlVar/eShrVar`。
+- 不支持：层次实例（`insts` 非空直接 `None`）、`hSInt`/`hUInt` 专属节点（`eSInt*/eUIntLit/eBitsToSInt` 等）、
+  div/rem、shift-by-value 的算术右移等 → 回退。
+
+### 38.3 例子 / 测试 / gate
+
+- 新 `examples/hdl_core_printer.typort`：`cvMux4`（比较+加法+mux）、`cvSlice4`（slice/concat/resize/字面量）走核心路径；
+  `cvReg4`（寄存器）走 legacy 回退，同一文件同时展示两条路径。
+- 新 `tests/hdl_core_printer_tests.rs`（3 测）：ANF 形状（`wire cv0;` / `assign cv0 = ($unsigned(a) < $unsigned(b));` /
+  `assign cv4 = {cv2, cv3};` / `assign cv5 = (cv4[7:0]);` / `$unsigned(4'd5)`）、reg 段回退文本且无核心临时名、L13a 零 ERROR。
+- `hdl_l13a_examples_gate` 加入该示例 → **46 个示例**。
+
+### 38.4 已知限制 / 下一步
+
+- 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
+  产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。
+- 层次（`insts`）与 SInt 仍在 slice 外；`eResize` 只覆盖 hBits（SInt 的 sign-extend 要 `resizeSBits` 语义）。
+- 保持性定理（§3）仍未证：本切片是「更不可能出错的打印」而非「已证明的打印」，
+  printer 继续标信任基，Verilator 差分测试仍是对外证据。
+- 端口顺序来自 `core.sigs`（与源码相反）；新路径文本与旧路径不可逐字比较。

@@ -1,0 +1,41 @@
+// ============================================================
+// HDL Example: 从类型化核心（CombCore）打印 Verilog（slice 1）
+//
+// `moduleTreeVLFromCore` 先 `lowerCombCore`：能降级且在 slice-1 子集内
+// 的模块走新的 ANF 打印（每个复合节点一条同宽临时 wire），否则回退到
+// legacy `moduleTreeVL`。两种打印并存，旧的 API 不变。
+// ============================================================
+
+// 1. 组合：比较 + 加法 + mux（→ 核心路径）
+module cvMux4 {
+    input sel = Bool
+    input a = UInt[4]
+    input b = UInt[4]
+    output y = UInt[4]
+    output lt = Bool
+    y := sel.mux(a + b, a)
+    lt := (a < b) || sel
+}
+
+// 2. 组合：slice / 零扩展 resize / concat / 字面量（→ 核心路径）
+module cvSlice4 {
+    input a = UInt[8]
+    output y = UInt[8]
+    output z = Bool
+    y := (a.slice[3, 0] ## a.slice[7, 4]).resize[8]
+    z := a.slice[3, 0] === 5
+}
+
+// 3. 时序：寄存器（不在 slice 1 → legacy 回退）
+module cvReg4 {
+    input d = UInt[4]
+    output reg q = UInt[4]
+    q := d
+}
+
+println("=== core printer: cvMux4 ===")
+println(moduleTreeVLFromCore(cvMux4.create.tree))
+println("=== core printer: cvSlice4 ===")
+println(moduleTreeVLFromCore(cvSlice4.create.tree))
+println("=== core printer: cvReg4 (legacy fallback) ===")
+println(moduleTreeVLFromCore(cvReg4.create.tree))

@@ -722,3 +722,259 @@ def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: Stri
             case vUInt(w, bits) => bits
         }
     }
+
+// ============================================================
+// Core -> Verilog printer (slice 1: Bool + hBits, ANF, no hierarchy)
+//
+// 每个复合节点先落一条与其类型同宽的临时 wire，再把该节点打印成一条
+// assign。这样每行的表达式宽度恒等于目标宽度，Verilog 的 context-
+// determined width 无从改写语义（文档 §2.2.1 的 ANF 不变量）。
+// 字面量一律带宽度；eResize 显式补零/截断，不依赖赋值上下文。
+// 未覆盖的构造子返回 None，由调用方回退到 legacy 打印（绝不猜）。
+// ============================================================
+
+def coreVBoolLit(b: Boolean): String = match b {
+    case true => "1'b1"
+    case false => "1'b0"
+}
+
+def coreVWidth(t: HType): Nat = match t {
+    case hBool => 1
+    case hBits(w) => w
+    case hUInt(w) => w
+    case hSInt(w) => w
+}
+
+/// Decimal `w`-bit literal: the bit pattern is what the core carries, so an
+/// unsigned sized decimal is exact for every kind (no signed literal needed).
+def coreVLit(w: Nat, v: Nat): String = nat_to_dec w + "'d" + nat_to_dec v
+
+/// Width of the scrutinee's core type, recovered from the expression so the
+/// arms do not have to name the implicit index variable directly.
+def coreVWOf[t: HType](e: TExpr t): Nat = coreVWidth t
+
+def coreVRange(w: Nat): String = "[" + nat_to_dec (w - 1) + ":0]"
+
+/// `wire`/port declaration text for one signal or temporary.
+def coreVDeclWire(nm: String, t: HType): String = match t {
+    case hBool => "  wire " + nm + ";\n"
+    case hSInt(w) => "  wire signed " + (coreVRange w) + " " + nm + ";\n"
+    case hBits(w) => "  wire " + (coreVRange w) + " " + nm + ";\n"
+    case hUInt(w) => "  wire " + (coreVRange w) + " " + nm + ";\n"
+}
+
+def coreVPortDir(d: SigDir): String = match d {
+    case dIn => "  input wire "
+    case dOut => "  output wire "
+    case dInternal => "  wire "
+}
+
+def coreVDeclSig(s: CoreSig): String = match s.ty {
+    case hBool => (coreVPortDir s.dir) + s.name + ""
+    case hSInt(w) => (coreVPortDir s.dir) + "signed " + (coreVRange w) + " " + s.name + ""
+    case hBits(w) => (coreVPortDir s.dir) + (coreVRange w) + " " + s.name + ""
+    case hUInt(w) => (coreVPortDir s.dir) + (coreVRange w) + " " + s.name + ""
+}
+
+def coreVUBinOp(op: UBinOp): String = match op {
+    case ubAdd => "+"
+    case ubSub => "-"
+    case ubMul => "*"
+    case ubAnd => "&"
+    case ubOr => "|"
+    case ubXor => "^"
+}
+
+def coreVUCmpOp(op: UCmpOp): String = match op {
+    case ucLt => "<"
+    case ucLe => "<="
+    case ucGt => ">"
+    case ucGe => ">="
+}
+
+/// Emit one temporary wire for an already-rendered right-hand side.
+def coreVTemp(acc: String, k: Nat, t: HType, rhs: String): Tuple3[String, String, Nat] =
+    let nm = "cv" + nat_to_dec k;
+    let acc2 = acc + (coreVDeclWire nm t) + "  assign " + nm + " = " + rhs + ";\n";
+    Tuple3.mk(acc2, nm, succ k)
+
+/// x <= y on ground-ish Nats (nat_sub saturates, so x - y == 0 iff x <= y).
+def coreVNLe(x: Nat, y: Nat): Boolean = match nat_sub(x, y) {
+    case zero => true
+    case succ(_) => false
+}
+
+/// ANF rendering of one typed expression: returns (lines, operand, next temp).
+/// `None` = outside the slice-1 subset (caller falls back to the legacy printer).
+def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] =
+    match e {
+        case eBool(b) => Some (Tuple3.mk(acc, (coreVBoolLit b), k))
+        case eBitsLit(w, bits) => Some (Tuple3.mk(acc, (coreVLit w (bitsToNat bits)), k))
+        case eVar(name) => Some (Tuple3.mk(acc, name, k))
+        case eNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool ("(!" + r._2 + ")"))
+        }
+        case eAnd(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " && " + q._2 + ")"))
+            }
+        }
+        case eOr(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " || " + q._2 + ")"))
+            }
+        }
+        case eXor(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " ^ " + q._2 + ")"))
+            }
+        }
+        case eMux(c, a, b) => match coreVAnf c acc k {
+            case None => None
+            case Some(rc) => match coreVAnf a (rc._1) (rc._3) {
+                case None => None
+                case Some(ra) => match coreVAnf b (ra._1) (ra._3) {
+                    case None => None
+                    case Some(rb) => Some (coreVTemp rb._1 rb._3 t ("(" + rc._2 + " ? " + ra._2 + " : " + rb._2 + ")"))
+                }
+            }
+        }
+        case eUNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t ("(~" + r._2 + ")"))
+        }
+        case eUBin(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") " + (coreVUBinOp op) + " $unsigned(" + q._2 + "))"))
+            }
+        }
+        case eUCmp(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") " + (coreVUCmpOp op) + " $unsigned(" + q._2 + "))"))
+            }
+        }
+        case eEq(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") == $unsigned(" + q._2 + "))"))
+            }
+        }
+        case eNeq(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") != $unsigned(" + q._2 + "))"))
+            }
+        }
+        case eBitSel(a, idx) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool ("(" + r._2 + "[" + nat_to_dec idx + "])"))
+        }
+        case eSlice(a, hi, lo) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t ("(" + r._2 + "[" + nat_to_dec hi + ":" + nat_to_dec lo + "])"))
+        }
+        case eWord1(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t ("(" + r._2 + ")"))
+        }
+        case eConcat(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t ("{" + r._2 + ", " + q._2 + "}"))
+            }
+        }
+        case eResize(a, w2) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVNLe w2 (coreVWOf a) {
+                case true => Some (coreVTemp r._1 r._3 t ("(" + r._2 + "[" + nat_to_dec (w2 - 1) + ":0])"))
+                case false => Some (coreVTemp r._1 r._3 t ("{{" + nat_to_dec (w2 - (coreVWOf a)) + "{1'b0}}, " + r._2 + "}"))
+            }
+        }
+        case eShl(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t ("($unsigned(" + r._2 + ") << " + nat_to_dec n + ")"))
+        }
+        case eShr(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t ("($unsigned(" + r._2 + ") >> " + nat_to_dec n + ")"))
+        }
+        case eShlVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") << $unsigned(" + q._2 + "))"))
+            }
+        }
+        case eShrVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") >> $unsigned(" + q._2 + "))"))
+            }
+        }
+        case _ => None
+    }
+
+/// Emit every signal equation of a core, threading the temp counter.
+def coreVDefs(defs: List[CoreDef], acc: String, k: Nat): Option[Tuple2[String, Nat]] = match defs {
+    case lnil => Some (Tuple2.mk(acc, k))
+    case lcons(d, rest) => match coreVAnf d.rhs acc k {
+        case None => None
+        case Some(r) => coreVDefs rest (r._1 + "  assign " + d.target + " = " + r._2 + ";\n") (r._3)
+    }
+}
+
+def coreVPortSep(first: Boolean): String = match first {
+    case true => ""
+    case false => ",\n"
+}
+
+def coreVPorts(sigs: List[CoreSig], first: Boolean, acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(s, t) => match s.dir {
+        case dInternal => coreVPorts t first acc
+        case _ => coreVPorts t false (acc + (coreVPortSep first) + (coreVDeclSig s))
+    }
+}
+
+def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(s, t) => match s.dir {
+        case dInternal => coreVInners t (acc + (coreVDeclSig s) + ";\n")
+        case _ => coreVInners t acc
+    }
+}
+
+/// Verilog text for one validated combinational core (hierarchy not yet in the slice).
+def coreVL(core: CombCore): Option[String] = match core.insts {
+    case lcons(_, _) => None
+    case lnil => match coreVDefs core.defs "" zero {
+        case None => None
+        case Some(r) => Some ("module " + core.name + " (\n" + (coreVPorts core.sigs true "") + "\n);\n" + (coreVInners core.sigs "") + "" + (r._1) + "endmodule\n")
+    }
+}
+
+/// Core-first module printer: uses the typed core when the module lowers AND
+/// the core is inside the slice-1 subset, otherwise falls back to the legacy
+/// `moduleTreeVL` (same text as before, so the two printers can coexist).
+def moduleTreeVLFromCore(t: ModuleTree): String = match lowerCombCore (headModuleDef t.data) {
+    case None => moduleTreeVL t
+    case Some(c) => match coreVL c {
+        case None => moduleTreeVL t
+        case Some(s) => s
+    }
+}

@@ -1,0 +1,85 @@
+//! Core-first Verilog printer (slice 1) regression:
+//! `examples/hdl_core_printer.typort` must print lowering-able combinational
+//! modules through the ANF typed-core path and fall back to the legacy text
+//! for sequential ones.
+
+use std::sync::{Arc, Mutex};
+
+use elaboration_zoo_lsp::client::ClientLike;
+use elaboration_zoo_lsp::{Backend, Engine};
+use lsp_types::{Diagnostic, DiagnosticSeverity, MessageType, Url};
+
+#[derive(Default)]
+struct CapturingClient {
+    diagnostics: Mutex<Vec<(Url, Vec<Diagnostic>)>>,
+}
+
+impl ClientLike for CapturingClient {
+    fn publish_diagnostics(&self, uri: Url, diagnostics: Vec<Diagnostic>, _version: Option<i32>) {
+        self.diagnostics.lock().unwrap().push((uri, diagnostics));
+    }
+    fn show_message(&self, _t: MessageType, _m: String) {}
+    fn log_message(&self, _t: MessageType, _m: String) {}
+}
+
+const SRC: &str = include_str!("../examples/hdl_core_printer.typort");
+
+#[test]
+fn core_printer_emits_anf_for_combinational_modules() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // Slice-1 ANF shape: every compound node gets its own same-width temp wire,
+    // and the temporary names only exist on the core path.
+    assert!(out.contains("wire cv0;"), "ANF temp declaration missing: {out}");
+    assert!(
+        out.contains("assign cv0 = ($unsigned(a) < $unsigned(b));"),
+        "unsigned comparison temp missing: {out}"
+    );
+    assert!(
+        out.contains("assign cv2 = ($unsigned(a) + $unsigned(b));"),
+        "add temp missing: {out}"
+    );
+    assert!(out.contains("assign cv3 = (sel ? cv2 : a);"), "mux temp missing: {out}");
+    // Slice/concat/resize: concat keeps both operand temps, resize of an
+    // equal-width operand is an explicit low-part select (never a bare wire).
+    assert!(out.contains("assign cv4 = {cv2, cv3};"), "concat temp missing: {out}");
+    assert!(out.contains("assign cv5 = (cv4[7:0]);"), "resize select missing: {out}");
+    // Sized literals: no unsized decimal is emitted on the core path.
+    assert!(out.contains("$unsigned(4'd5)"), "sized literal missing: {out}");
+}
+
+#[test]
+fn core_printer_falls_back_to_legacy_for_sequential_modules() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    assert!(
+        out.contains("always @(posedge clk) begin\n    q <= d;\n  end"),
+        "reg module must keep the legacy clocked text: {out}"
+    );
+    // The fallback text has no ANF temporaries of its own.
+    let fallback = out
+        .split("=== core printer: cvReg4 (legacy fallback) ===")
+        .nth(1)
+        .expect("reg section missing");
+    assert!(!fallback.contains("cv0"), "fallback leaked core temps: {fallback}");
+}
+
+#[test]
+fn core_printer_example_has_no_errors_on_l13a() {
+    fn backend() -> Arc<Backend<CapturingClient>> {
+                Backend::new_with_engine(CapturingClient::default(), Engine::L13a)
+    }
+    let b = backend();
+    b.load_prelude();
+    let uri = Url::parse("file:///hdl_core_printer.typort").unwrap();
+    b.process_file(&uri, SRC, Some(1));
+    let diags = b.client.diagnostics.lock().unwrap();
+    let errs: Vec<_> = diags
+        .iter()
+        .filter(|(u, _)| u == &uri)
+        .flat_map(|(_, ds)| ds.iter())
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(errs.is_empty(), "L13a reported errors: {errs:?}");
+}
