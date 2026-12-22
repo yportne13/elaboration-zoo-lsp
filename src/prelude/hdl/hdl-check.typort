@@ -519,11 +519,48 @@ def scanExpr(e: Expr, acc: ModFacts): ModFacts = match e {
         }
 }
 
+/// Root signal name of a typed-core LHS view: an `eVar`, or the bit-range /
+/// signedness wrappers S4 puts around it (`eSlice` for `.slice`, `eBitSel` for
+/// `a[i]`, the asBits/asSInt casts). "" for any other TExpr shape.
+def tExprLhsRoot[t: HType](e: TExpr t): String = match e {
+    case eVar(n) => n
+    case eSlice(a, _, _) => tExprLhsRoot a
+    case eBitSel(a, _) => tExprLhsRoot a
+    case eBitsToSInt(a) => tExprLhsRoot a
+    case eSIntToBits(a) => tExprLhsRoot a
+    case _ => ""
+}
+
+/// tExprLhsRoot for a packaged CoreBox: the box's HType index is existential,
+/// so coreBoxAt needs a concrete index - dispatch on box.ty (all four HType
+/// constructors) and recurse into the specialised TExpr.
+def coreBoxLhsRoot(box: CoreBox): String = match box.ty {
+    case hBool => match coreBoxAt[hBool] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hBits(w) => match coreBoxAt[hBits w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hUInt(w) => match coreBoxAt[hUInt w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hSInt(w) => match coreBoxAt[hSInt w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+}
+
 /// Root signal name of an assignment LHS (through bitsel/partsel bases);
 /// "" for subSignal LHS (recorded as a connection instead).
+/// A tcore LHS (post-S4 `.slice` / `[i]` / cast view) resolves through
+/// coreBoxLhsRoot, so slice writes still count as drives of the base signal.
 def lhsRoot(e: Expr): String = match e {
     case bitsel(b, _) => lhsRoot(b)
     case partsel(b, _, _) => lhsRoot(b)
+    case tcore(box) => coreBoxLhsRoot box
     case _ => exprName(e)
 }
 

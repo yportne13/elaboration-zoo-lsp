@@ -103,14 +103,56 @@ def nllAppend(a: List[List[NegLeaf]], b: List[List[NegLeaf]]): List[List[NegLeaf
     case lcons(h, t) => lcons h (nllAppend(t, b))
 }
 
-/// Leaf encoding of an equality `l == r` under polarity `neg`. With a GROUND literal `r` the key is `eq:<exprKey(l)>:<dec v>` and BOTH polarities get the same key - that is what makes `when c {} otherwise {}` and switch arms mutually exclusive.
+/// Canonical polarity-blind key of a leaf atom: a plain signal reference is
+/// keyed by its NAME ("sig:<name>") so a legacy create* leaf (exprKey like
+/// "ci:sel") and the post-S4 tcore eVar leaf (exprKey "tc:V:sel") coincide.
+/// Every other shape keeps the legacy exprKey.
+def leafAtomKey(e: Expr): String = match e {
+    case _ =>
+        let nm = exprName(e);
+        match str_eq(nm, "") {
+            case true => exprKey(e)
+            case false => "sig:" + nm
+        }
+}
+
+/// Canonical key of a typed-core atom: eVar -> the same "sig:<name>" as a
+/// legacy signal leaf; any other TExpr keeps "tc:" + cirKey (the exprKey of
+/// the tcore wrapper).
+def tAtomKey[t: HType](e: TExpr t): String = match e {
+    case eVar(n) => "sig:" + n
+    case _ => "tc:" + (cirKey e)
+}
+
+/// Ground Nat value of a literal TExpr, if the node is a literal at all.
+def tLitNat[t: HType](e: TExpr t): Option[Nat] = match e {
+    case eBool(b) => Some (bool_to_nat b)
+    case eBitsLit(_, bits) => Some (bitsToNat bits)
+    case eUIntLit(_, bits) => Some (bitsToNat bits)
+    case eSIntLit(_, bits) => Some (bitsToNat bits)
+    case _ => None
+}
+
+/// Leaf encoding of a typed-core equality `a == b` under `neg`: the same
+/// eq:<selector>:<v> key as eqLeavesOf, with the canonical atom key as the
+/// selector. Falls back to the conservative b:== key when the right side is
+/// not a ground literal.
+def tEqLeaves[t: HType](a: TExpr t, b: TExpr t, neg: Boolean): List[NegLeaf] = match tLitNat b {
+    case Some(v) => match nat_is_ground(v) {
+        case true => singleLeaf(neg, "eq:" + (tAtomKey a) + ":" + nat_to_dec(v))
+        case false => singleLeaf(neg, "b:==(" + (tAtomKey a) + "," + (tAtomKey b) + ")")
+    }
+    case None => singleLeaf(neg, "b:==(" + (tAtomKey a) + "," + (tAtomKey b) + ")")
+}
+
+/// Leaf encoding of an equality `l == r` under polarity `neg`. With a GROUND literal `r` the key is `eq:<leafAtomKey(l)>:<dec v>` and BOTH polarities get the same key - that is what makes `when c {} otherwise {}` and switch arms mutually exclusive.
 /// Any non-ground operand falls back to the conservative `b:==(<l>,<r>)` key, which can never match another atom.
 def eqLeavesOf(l: Expr, r: Expr, neg: Boolean): List[NegLeaf] = match r {
     case literal(v) => match nat_is_ground(v) {
-        case true => singleLeaf(neg, "eq:" + exprKey(l) + ":" + nat_to_dec(v))
-        case false => singleLeaf(neg, "b:==(" + exprKey(l) + "," + exprKey(r) + ")")
+        case true => singleLeaf(neg, "eq:" + leafAtomKey(l) + ":" + nat_to_dec(v))
+        case false => singleLeaf(neg, "b:==(" + leafAtomKey(l) + "," + leafAtomKey(r) + ")")
     }
-    case _ => singleLeaf(neg, "b:==(" + exprKey(l) + "," + exprKey(r) + ")")
+    case _ => singleLeaf(neg, "b:==(" + leafAtomKey(l) + "," + leafAtomKey(r) + ")")
 }
 
 /// Condition leaves under a polarity flag. typort defs elaborate in file
@@ -122,15 +164,18 @@ def eqLeavesOf(l: Expr, r: Expr, neg: Boolean): List[NegLeaf] = match r {
 ///     what makes `when c {} otherwise {}` and switch arms mutually exclusive
 ///     under the T2/contradiction rules.
 /// Leaf decomposition for a typed Bool core expression (structural on TExpr,
-/// so recursion is visibly terminating). Leaf keys match exprKey of the tcore
-/// wrapper: "tc:" + (cirKey e).
+/// so recursion is visibly terminating). Signal leaves use the shared
+/// canonical "sig:<name>" key; other atoms keep "tc:" + (cirKey e). A typed
+/// equality `eEq` decodes like the legacy `==` (eq:<selector>:<value>), so
+/// when/otherwise and switch-arm exclusivity keep working after S4.
 def leavesOfT(e: TExpr hBool, neg: Boolean): List[NegLeaf] = match e {
     case eAnd(l, r) => match neg {
         case true => singleLeaf(true, "tc:" + (cirKey e))
         case false => nlAppend(leavesOfT l false) (leavesOfT r false)
     }
     case eNot(a) => leavesOfT a (chkBnot neg)
-    case _ => singleLeaf(neg, "tc:" + (cirKey e))
+    case eEq(a, b) => tEqLeaves a b neg
+    case _ => singleLeaf(neg, (tAtomKey e))
 }
 
 def leavesOfN(e: Expr, neg: Boolean): List[NegLeaf] = match e {
@@ -141,18 +186,18 @@ def leavesOfN(e: Expr, neg: Boolean): List[NegLeaf] = match e {
         }
         case false => match str_eq(op, "==") {
             case true => eqLeavesOf(l, r, neg)
-            case false => singleLeaf(neg, exprKey(e))
+            case false => singleLeaf(neg, leafAtomKey(e))
         }
     }
     case unary(op, x) => match str_eq(op, "!") {
         case true => leavesOfN(x, chkBnot(neg))
-        case false => singleLeaf(neg, exprKey(e))
+        case false => singleLeaf(neg, leafAtomKey(e))
     }
     case tcore(box) => match coreBoxAt[hBool] box {
         case Some(x) => leavesOfT x neg
         case None => singleLeaf(neg, exprKey(e))
     }
-    case _ => singleLeaf(neg, exprKey(e))
+    case _ => singleLeaf(neg, leafAtomKey(e))
 }
 
 /// Positive-polarity entry point: the leaves that must ALL hold for `e` (`&&` distributes; a negation stays one atomic negative leaf).
@@ -247,14 +292,34 @@ struct EqTerm {
 /// It is the structural twin of the `eq:` string key, kept so typort can compare selector values with `nat_sub` instead of parsing strings.
 def eqTermOf(l: Expr, r: Expr, acc: List[EqTerm]): List[EqTerm] = match r {
     case literal(v) => match nat_is_ground(v) {
-        case true => lcons (EqTerm.mk(exprKey(l), v)) acc
+        case true => lcons (EqTerm.mk(leafAtomKey(l), v)) acc
         case false => acc
     }
     case _ => acc
 }
 
+/// Typed-core twin of eqTermOf: append (tAtomKey(l), v) when r is a ground
+/// literal (same selector spelling as the eq: leaf key).
+def tEqTermOf[t: HType](l: TExpr t, r: TExpr t, acc: List[EqTerm]): List[EqTerm] = match tLitNat r {
+    case Some(v) => match nat_is_ground(v) {
+        case true => lcons (EqTerm.mk((tAtomKey l), v)) acc
+        case false => acc
+    }
+    case None => acc
+}
+
+/// Typed-core twin of eqLeavesOfTerms: walks positive conjunctions and typed
+/// equalities (eEq) only; eNot/eOr etc contribute nothing (same conservative
+/// rule as the legacy walker).
+def tEqLeavesOfTerms[t: HType](e: TExpr t, acc: List[EqTerm]): List[EqTerm] = match e {
+    case eAnd(l, r) => tEqLeavesOfTerms r (tEqLeavesOfTerms l acc)
+    case eEq(l, r) => tEqTermOf l r acc
+    case _ => acc
+}
+
 /// Collects the ground equality atoms of a condition: only `&&` is traversed, so a `sel == v` under `||` or `!` contributes nothing, and non-equality leaves contribute nothing.
-/// Atoms accumulate in reverse traversal order.
+/// Atoms accumulate in reverse traversal order. The tcore arm walks the same
+/// positive-conjunction structure through TExpr (post-S4 comparisons are eEq).
 def eqLeavesOfTerms(e: Expr, acc: List[EqTerm]): List[EqTerm] = match e {
     case binary(l, op, r) => match str_eq(op, "&&") {
         case true => eqLeavesOfTerms(r, eqLeavesOfTerms(l, acc))
@@ -262,6 +327,10 @@ def eqLeavesOfTerms(e: Expr, acc: List[EqTerm]): List[EqTerm] = match e {
             case true => eqTermOf(l, r, acc)
             case false => acc
         }
+    }
+    case tcore(box) => match coreBoxAt[hBool] box {
+        case Some(x) => tEqLeavesOfTerms x acc
+        case None => acc
     }
     case _ => acc
 }
@@ -303,6 +372,46 @@ def litNat(e: Expr): Option[Nat] = match e {
     case _ => None
 }
 
+/// Typed-core twin of lhsRange: post-S4 `.slice` / `a[i]` are eSlice / eBitSel
+/// TExpr nodes. eBitSel with a ground index -> rPart(idx, idx); eSlice with
+/// both bounds ground -> normalized rPart; a non-ground index -> rUnknown;
+/// any other TExpr -> rFull (the whole signal).
+def tLhsRange[t: HType](e: TExpr t): DrvRange = match e {
+    case eBitSel(_, idx) => match nat_is_ground(idx) {
+        case true => rPart(idx, idx)
+        case false => rUnknown
+    }
+    case eSlice(_, hi, lo) => match nat_is_ground(hi) {
+        case true => match nat_is_ground(lo) {
+            case true => rPart(maxNat(hi, lo), minNat(hi, lo))
+            case false => rUnknown
+        }
+        case false => rUnknown
+    }
+    case _ => rFull
+}
+
+/// tLhsRange for a packaged CoreBox: dispatch on its existential HType index
+/// (all four constructors), then recurse into the specialised TExpr.
+def coreBoxLhsRange(box: CoreBox): DrvRange = match box.ty {
+    case hBool => match coreBoxAt[hBool] box {
+        case Some(x) => tLhsRange x
+        case None => rFull
+    }
+    case hBits(w) => match coreBoxAt[hBits w] box {
+        case Some(x) => tLhsRange x
+        case None => rFull
+    }
+    case hUInt(w) => match coreBoxAt[hUInt w] box {
+        case Some(x) => tLhsRange x
+        case None => rFull
+    }
+    case hSInt(w) => match coreBoxAt[hSInt w] box {
+        case Some(x) => tLhsRange x
+        case None => rFull
+    }
+}
+
 /// Classifies a drive LHS: a `bitsel` with a ground index gives `rPart(v, v)`; a `partsel` with BOTH bounds ground gives `rPart` normalized through `maxNat`/`minNat`; either bound dynamic gives `rUnknown`.
 /// Everything else - including a `bitsel` with a dynamic index - is `rFull`, i.e. the whole signal is driven.
 def lhsRange(e: Expr): DrvRange = match e {
@@ -317,6 +426,7 @@ def lhsRange(e: Expr): DrvRange = match e {
         }
         case None => rUnknown
     }
+    case tcore(box) => coreBoxLhsRange box
     case _ => rFull
 }
 
@@ -1664,6 +1774,163 @@ def oobCheckRange(mname: String, decls: List[GDecl], b: Expr, hiE: Expr, loE: Ex
         }
     }
 
+/// Direct signal name at the base of a TExpr select: an eVar, or a signedness
+/// view cast of one (asSInt/asUInt stay the same wire). Unlike tExprLhsRoot
+/// this does NOT look through eSlice/eBitSel - HDL041 only compares a select
+/// against the declared width of the NAMED declaration it is directly on
+/// (the legacy rule used exprName(b) on the immediate base, which is "" for
+/// a nested partsel).
+def tExprNamedBase[t: HType](e: TExpr t): String = match e {
+    case eVar(n) => n
+    case eBitsToSInt(a) => tExprNamedBase a
+    case eSIntToBits(a) => tExprNamedBase a
+    case _ => ""
+}
+
+/// HDL041 for one typed-core eBitSel: ground index on a named base with a
+/// known ground declared width - same guard as oobCheckIdx (a non-ground
+/// index or unknown/absent width stays silent).
+def oobCheckTIdx[t: HType](mname: String, decls: List[GDecl], a: TExpr t, idx: Nat): Unit =
+    let nm = tExprNamedBase a;
+    match str_eq(nm, "") {
+        case true => unit
+        case false => match nat_is_ground(idx) {
+            case true => match oobWidthOf(decls, nm) {
+                case None => unit
+                case Some(w) => oobIdxBad(mname, nm, idx, w)
+            }
+            case false => unit
+        }
+    }
+
+/// HDL041 for one typed-core eSlice: both bounds must be ground before the
+/// width comparison (same guard as oobCheckRange).
+def oobCheckTRange[t: HType](mname: String, decls: List[GDecl], a: TExpr t, hi: Nat, lo: Nat): Unit =
+    let nm = tExprNamedBase a;
+    match str_eq(nm, "") {
+        case true => unit
+        case false => match nat_is_ground(hi) {
+            case true => match nat_is_ground(lo) {
+                case true => match oobWidthOf(decls, nm) {
+                    case None => unit
+                    case Some(w) => oobRangeBad(mname, nm, hi, lo, w)
+                }
+                case false => unit
+            }
+            case false => unit
+        }
+    }
+
+/// Typed-core twin of the oobScanExpr walker: recurses through every TExpr
+/// constructor and runs the same HDL041 checks on eBitSel / eSlice (post-S4
+/// `a[8]` and `a.slice[9, 7]` live here, not in legacy bitsel/partsel).
+def oobScanT[t: HType](mname: String, decls: List[GDecl], e: TExpr t): Unit = match e {
+    case eBool(_) => unit
+    case eBitsLit(_, _) => unit
+    case eUIntLit(_, _) => unit
+    case eSIntLit(_, _) => unit
+    case eVar(_) => unit
+    case eNot(a) => oobScanT mname decls a
+    case eAnd(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eOr(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eXor(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eEq(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eNeq(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eUNot(a) => oobScanT mname decls a
+    case eUBin(_, a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eUCmp(_, a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eBitSel(a, idx) =>
+        let _ = oobCheckTIdx mname decls a idx;
+        oobScanT mname decls a
+    case eSlice(a, hi, lo) =>
+        let _ = oobCheckTRange mname decls a hi lo;
+        oobScanT mname decls a
+    case eWord1(a) => oobScanT mname decls a
+    case eConcat(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eResize(a, _) => oobScanT mname decls a
+    case eShl(a, _) => oobScanT mname decls a
+    case eShr(a, _) => oobScanT mname decls a
+    case eShlVar(a, amount) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls amount
+    case eShrVar(a, amount) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls amount
+    case eSIntShl(a, _) => oobScanT mname decls a
+    case eSIntShr(a, _) => oobScanT mname decls a
+    case eSIntShlVar(a, amount) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls amount
+    case eSIntShrVar(a, amount) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls amount
+    case eSIntNot(a) => oobScanT mname decls a
+    case eSIntNeg(a) => oobScanT mname decls a
+    case eSIntBin(_, a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eSIntCmp(_, a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eSIntResize(a, _) => oobScanT mname decls a
+    case eBitsToSInt(a) => oobScanT mname decls a
+    case eSIntToBits(a) => oobScanT mname decls a
+    case eUDiv(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eURem(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eSIntDiv(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eSIntRem(a, b) =>
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+    case eInstOut(_, _) => unit
+    case eMux(c, a, b) =>
+        let _ = oobScanT mname decls c;
+        let _ = oobScanT mname decls a;
+        oobScanT mname decls b
+}
+
+/// oobScanT for a packaged CoreBox: dispatch on the existential HType index
+/// (all four HType constructors), then scan the specialised TExpr.
+def oobScanBox(mname: String, decls: List[GDecl], box: CoreBox): Unit = match box.ty {
+    case hBool => match coreBoxAt[hBool] box {
+        case Some(x) => oobScanT mname decls x
+        case None => unit
+    }
+    case hBits(w) => match coreBoxAt[hBits w] box {
+        case Some(x) => oobScanT mname decls x
+        case None => unit
+    }
+    case hUInt(w) => match coreBoxAt[hUInt w] box {
+        case Some(x) => oobScanT mname decls x
+        case None => unit
+    }
+    case hSInt(w) => match coreBoxAt[hSInt w] box {
+        case Some(x) => oobScanT mname decls x
+        case None => unit
+    }
+}
+
 /// Structural walker over statements AND sub-expressions (same shape coverage
 /// as scanStmtEx/scanExprEx; create and createMem nodes are declarations without
 /// selects and need no recursion).
@@ -1724,6 +1991,7 @@ def oobScanExpr(mname: String, decls: List[GDecl], e: Expr): Unit = match e {
         oobScanExpr(mname, decls, en)
     case assertExpr(c, _, _) => oobScanExpr(mname, decls, c)
     case assertExprCd(c, _, _, _) => oobScanExpr(mname, decls, c)
+    case tcore(box) => oobScanBox mname decls box
     case _ => unit
 }
 

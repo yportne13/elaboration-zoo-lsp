@@ -77,5 +77,5 @@ println(bt().expr_num)
 "#;
     let out = run_with_prelude(src).unwrap();
     println!("{}", out);
-    assert!(out.contains("\n3\n"), "expected expr_num 3, got: {}", out);
+    assert_eq!(out.trim(), "3", "expected expr_num 3, got: {:?}", out);
 }
