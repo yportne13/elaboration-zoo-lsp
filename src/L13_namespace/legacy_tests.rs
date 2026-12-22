@@ -1574,8 +1574,8 @@ fn test_examples_hdl_dir() {
             "(a << sh)",                 // |<< 宽度保持变量左移
             "($unsigned(a) >> sh)",      // |>> 宽度保持变量右移
             "($signed(sa) >>> sh)",      // SInt |>> 算术右移（$signed 钉住左操作数符号性）
-            "(sa[7] ? -sa : sa)",        // abs mux 展开
-            "{sa[7], sa}",               // SInt expand 符号扩展
+            "(sa[7] ? (-sa) : sa)",      // abs mux 展开
+            "assign se = $signed(sa);",   // SInt expand 符号扩展（typed cast 打 $signed(sa)）
             "assign ue = {1'b0, sa};",   // UInt expand 显式零扩展（不再依赖赋值上下文）
         ]),
         ("15-inout.typort", include_str!("../../examples/hdl/15-inout.typort"), &[
@@ -1622,9 +1622,9 @@ fn test_examples_hdl_dir() {
             "assign first = (oh & ~(oh - 1))", // ohMaskingFirst：x & ~(x-1)
             "assign pm = (sel[0] ? a : (sel[1] ? b : ", // priorityMux 优先链
             "assign o = ((sel[0] ? a : 0) | ", // ohMuxOr：掩码 OR
-            "assign mn = (($unsigned(a) < $unsigned(b)) ? a : b)",   // min
-            "assign mx = (($unsigned(a) < $unsigned(b)) ? b : a)",   // max
-            "assign g = (($unsigned(x) >> 1) ^ x)",       // toGray
+            "assign mn = ((a < b) ? a : b)",   // min
+            "assign mx = ((a < b) ? b : a)",   // max
+            "assign g = ((x >> 1) ^ x)",       // toGray
             "assign de = (__run && (__cnt == 3))", // delayEvent 输出
             "reg [7:0] delay_2;",              // delayUInt 寄存器链
             "delay_2 <= a;",

@@ -3395,40 +3395,51 @@ impl Infer {
             // re-walk (and possibly rebuild) the whole unary chain.
             Val::Nat(_) => t.clone(),
             Val::Obj(x, a, b) => {
-                let xf = self.force(decl, x);
-                if Rc::ptr_eq(&xf, x) {
-                    t.clone()
+                // 构造子头投影是 redex，不是中性值（与 eval 的 Frame::Obj
+                // 同款投影）。旧实现只在 `force(x)` **改写**了基座时才重投影；
+                // 基座构造时已是构造子（如下方字段类型 telescope 的
+                // `Val::Obj(eval(receiver), field)`：前驱字段值）就永久卡住，
+                // 定义等价看不见 `(mk ...).num ≡ 1`。这里对已经是构造子的基座
+                // 直接投影；注意不能先 force(SumCase)——那会强推全部 data 字段
+                // （见 eval 同点位注释），所以构造子头取原值。
+                let xf = if matches!(x.as_ref(), Val::Sum(..) | Val::SumCase { .. }) {
+                    x.clone()
                 } else {
-                    // 挂起选择子（cong 死锁修复）：基座 force 后已落地成构造
-                    // 形态（字典 record/构造子）→ 就地重新投影字段（与
-                    // eval 的 Frame::Obj 同款查找），spine 实参经 v_app_sp
-                    // 回放后继续 force。基座仍是 flex/卡住 → 维持卡死 Obj
-                    // （挂起等待下次 force）。consult 的是已解 meta 的解值
-                    // （未解走 taint 路径），memo 纪律不受影响。
-                    let projected = match xf.as_ref() {
+                    self.force(decl, x)
+                };
+                // 挂起选择子（cong 死锁修复）：基座 force 后已落地成构造
+                // 形态（字典 record/构造子）→ 就地重新投影字段（与 eval 的
+                // Frame::Obj 同款查找），spine 实参经 v_app_sp 回放后继续
+                // force。基座仍是 flex/卡住 → 维持卡死 Obj（挂起等待下次
+                // force）。consult 的是已解 meta 的解值（未解走 taint 路径），
+                // memo 纪律不受影响。
+                let projected = match xf.as_ref() {
+                    Val::Sum(_, params, _, _) => params
+                        .iter()
+                        .find(|(f_name, _, _, _)| f_name.data == a.data)
+                        .map(|p| p.1.clone()),
+                    Val::SumCase { datas, typ, .. } => match self.force(decl, typ).as_ref() {
                         Val::Sum(_, params, _, _) => params
                             .iter()
                             .find(|(f_name, _, _, _)| f_name.data == a.data)
-                            .map(|p| p.1.clone()),
-                        Val::SumCase { datas, typ, .. } => match typ.as_ref() {
-                            Val::Sum(_, params, _, _) => params
-                                .iter()
-                                .find(|(f_name, _, _, _)| f_name.data == a.data)
-                                .map(|p| p.1.clone())
-                                .or_else(|| {
-                                    datas
-                                        .iter()
-                                        .find(|(f_name, _, _)| f_name.data == a.data)
-                                        .map(|d| d.1.clone())
-                                }),
-                            _ => None,
-                        },
+                            .map(|p| p.1.clone())
+                            .or_else(|| {
+                                datas
+                                    .iter()
+                                    .find(|(f_name, _, _)| f_name.data == a.data)
+                                    .map(|d| d.1.clone())
+                            }),
                         _ => None,
-                    };
-                    if let Some(p) = projected {
-                        let r = self.v_app_sp(decl, p, b);
-                        return self.force(decl, &r);
-                    }
+                    },
+                    _ => None,
+                };
+                if let Some(p) = projected {
+                    let r = self.v_app_sp(decl, p, b);
+                    return self.force(decl, &r);
+                }
+                if Rc::ptr_eq(&xf, x) {
+                    t.clone()
+                } else {
                     Val::Obj(xf, a.clone(), b.clone()).into()
                 }
             },

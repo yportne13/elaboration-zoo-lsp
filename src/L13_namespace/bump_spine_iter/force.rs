@@ -901,13 +901,28 @@ pub(super) fn force_inner<'a>(
                 // force。consult 的是已解 meta 的解值（未解走 taint 路径
                 // 不入 memo），"consult 未解 meta 即 taint"纪律不受影响。
                 XCell::Obj { val, name } => {
-                    let v2 = force(bump, spine, defs, metas, decl, mutable, *val);
-                    if v2 == *val {
-                        return v;
-                    }
+                    // 构造子头投影是 redex（与参考版 force 的 Obj 臂同步）：旧实现
+                    // 只在 force(val) **改写**了基座时才重投影，基座构造时已是
+                    // 构造子（字段类型 telescope 的 Val::Obj(eval(receiver), field)）
+                    // 就永久卡住，定义等价看不见 `(mk ...).num ≡ 1`。这里对
+                    // 已是构造子的基座直接投影（不先 force(SumCase)——那会强推
+                    // 全部 data 字段，eval 的 ObjSel 同款快速路径）。
+                    let is_ctor = v_tag(*val) == 7
+                        && matches!(
+                            v_xcell_of(*val),
+                            XCell::Sum { .. } | XCell::SumCase { .. }
+                        );
+                    let v2 = if is_ctor {
+                        *val
+                    } else {
+                        force(bump, spine, defs, metas, decl, mutable, *val)
+                    };
                     if let Some(p) = project(v2, name) {
                         v = p;
                         continue;
+                    }
+                    if v2 == *val {
+                        return v;
                     }
                     return v_xcell(bump.alloc(XCell::Obj { val: v2, name }));
                 }

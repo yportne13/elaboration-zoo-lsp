@@ -53,3 +53,29 @@ fn example_13_adder_tree() {
     assert!(output.contains("\n18\n"), "expected log2Up print 18, got: {}", output);
     assert!(output.contains("\n10\n"), "expected log2Up print 10, got: {}", output);
 }
+
+// Regression: constructor-headed field projections must reduce in `force`.
+// `m1.create[8].tree.data` has type `Vec[ModuleDef] num` whose index used to
+// stay the stuck `Val::Obj(ModuleTree.mk(1, ...), num)` (force only re-projected
+// when forcing the receiver *changed* it).  Typed-core values embed the class
+// Nat-parameter as a Rigid level, so solving the implicit `v` of
+// `headModuleDef` hit a rename scope error (`can't unify ..., expected
+// Vec[ModuleDef] ?v, find ...(ModuleTree.mk(...).num)`).  The projection now
+// reduces to `1` before unification.
+#[test]
+fn head_module_def_after_typed_core_field_projection() {
+    let src = r#"
+module m1[w: Nat] {
+    input a = UInt[w]
+    output y = UInt[w]
+    y := a + a
+}
+def bt(): ModuleDef =
+    let t = m1.create[8].tree;
+    headModuleDef(t.data)
+println(bt().expr_num)
+"#;
+    let out = run_with_prelude(src).unwrap();
+    println!("{}", out);
+    assert!(out.contains("\n3\n"), "expected expr_num 3, got: {}", out);
+}
