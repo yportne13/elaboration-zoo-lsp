@@ -1,0 +1,859 @@
+// ============================================================
+// HDL sequential core (S5 Seq-0): a typed register slice on top of
+// the combinational core.
+//
+// CombCore (hdl-core-sem) covers comb-only modules. A module with any
+// register declaration or clocked assignment flips the builder's sticky
+// supported=false, so lowerCombCore/lowerTopTree return None and the only
+// available text is the legacy printer. This file adds the minimal
+// sequential slice described by docs/hdl-seq-core-design.md §5.1:
+//
+//   SeqCore = combinational core  (CombCore, unchanged)
+//           + typed state variables (SeqReg list)
+//           + one next-state equation per variable (SeqNext list)
+//
+// lowerSeqCore is a PURE READER over ModuleDef (zero builder changes): it
+// re-reads md.expr in source order, replays the comb-only statements through
+// the SAME coreRecordStmt hook the builder uses (so the comb part is exactly
+// what the existing core lowers), and collects the register statements.
+// Anything outside Seq-0 returns None and the caller falls back to the legacy
+// printer — never a guess, never a half-printed module.
+//
+// Seq-0 accepts, and only accepts:
+//   * one clock domain (the module default `md.cd`), Async reset,
+//     RisingEdge clock, ActiveHigh reset;
+//   * hBits registers declared with createRegWidthInit (internal) or
+//     createOutRegWidthInit (output port), every one carrying a literal
+//     reset value;
+//   * exactly one unconditional full-width regAssign per register;
+//   * combinational statements the existing core already lowers (plain
+//     assign to a declared non-input signal, no when);
+//   * no when / mem / assert / instance / inout / switch / *Cd nodes.
+//
+// The printer emits the canonical form of design §3.1: one nonblocking
+// assignment per register whose RHS top level is the reset ternary. The
+// body is ANF'd OUTSIDE the always block (coreVAnf temps), but the reset
+// ternary stays INSIDE: on an asynchronous reset edge the always block and
+// any combinational wire are both triggered in the same time step and the
+// reset value could be dropped by a stale wire (design §3.4).
+// ============================================================
+
+// ---------- types ----------
+
+/// Reset selector of one state variable. `cond` is the effective reset
+/// predicate of the domain (`reset` for ActiveHigh, `!reset` for ActiveLow)
+/// and `value` is the reset value boxed at the register's HType. Seq-0 only
+/// produces literals here, but the box keeps the type honest for later
+/// slices (an init expression, or `eVar q` for hold-through-reset).
+struct SeqReset {
+    cond: TExpr hBool
+    value: CoreBox
+}
+
+/// One state variable of a sequential core: a register declaration raised to
+/// the typed core. `ty` is the register's HType (Seq-0: hBits w), `dir` says
+/// whether the declaration was an internal reg or an `output reg` port, `cd`
+/// is the declaration's clock domain, and `init` is the reset value (Seq-0
+/// requires Some).
+struct SeqReg {
+    name: String
+    ty: HType
+    dir: SigDir
+    cd: ClockDomain
+    init: Option[CoreBox]
+}
+
+/// One next-state equation. `body` is the register's next value as a typed
+/// expression under the PRE-STATE environment (nonblocking semantics); the
+/// hold fallback, when one is needed, is already folded into it as `eVar q`.
+/// `reset` is a separate field (not an eMux inside body) so the printer can
+/// keep the reset selection inside the always block without recognising
+/// TExpr shapes.
+struct SeqNext {
+    target: String
+    ty: HType
+    body: TExpr ty
+    reset: Option[SeqReset]
+}
+
+/// A sequential module: the combinational part (same CombCore shape as the
+/// comb printer consumes), the state variables, and their next-state
+/// equations. Register names are NOT in `comb.sigs`.
+struct SeqCore {
+    name: String
+    cd: ClockDomain
+    comb: CombCore
+    regs: List[SeqReg]
+    next: List[SeqNext]
+}
+
+/// One gathered clocked assignment before the one-equation-per-register
+/// fold. Seq-0 only ever records unconditional full-width writes, so a
+/// gathered update reduces to the converted RHS; later slices add enable,
+/// partial-select and domain fields here.
+struct SeqUpd {
+    target: String
+    value: CoreBox
+}
+
+/// Classification of one module statement for the register scan: not a
+/// register declaration, a supported one (with the built SeqReg), or a
+/// register declaration outside Seq-0 (which rejects the whole module).
+enum SeqRegScan {
+    seqNotReg
+    seqRegGood(r: SeqReg)
+    seqRegBad
+}
+
+// ---------- small computed-Boolean helpers ----------
+
+/// Negation of a computed Boolean.
+def seqNot(b: Boolean): Boolean = match b {
+    case true => false
+    case false => true
+}
+
+/// True when the list is empty (used for the empty frame/instance checks).
+def seqListEmpty[T](xs: List[T]): Boolean = match xs {
+    case lnil => true
+    case lcons(_, _) => false
+}
+
+/// Decidable Nat equality as a Boolean.
+def seqNatEq(a: Nat, b: Nat): Boolean = match natDecEq a b {
+    case yes(_) => true
+    case no(_) => false
+}
+
+/// Decidable HType equality as a Boolean.
+def seqTyEq(a: HType, b: HType): Boolean = match hTypeDecEq a b {
+    case yes(_) => true
+    case no(_) => false
+}
+
+/// Structural ClockDomain equality (all five fields). Seq-0 keeps one domain
+/// per module; the printer rejects a caller-built core whose registers
+/// disagree with SeqCore.cd instead of silently printing them in one block.
+def seqConfigEq(a: ClockDomainConfig, b: ClockDomainConfig): Boolean = match a {
+    case Async => match b {
+        case Async => true
+        case Sync => false
+    }
+    case Sync => match b {
+        case Async => false
+        case Sync => true
+    }
+}
+
+def seqCdEdgeEq(a: ClockEdge, b: ClockEdge): Boolean = match a {
+    case RisingEdge => match b {
+        case RisingEdge => true
+        case FallingEdge => false
+    }
+    case FallingEdge => match b {
+        case RisingEdge => false
+        case FallingEdge => true
+    }
+}
+
+def seqCdPolarEq(a: ResetPolarity, b: ResetPolarity): Boolean = match a {
+    case ActiveHigh => match b {
+        case ActiveHigh => true
+        case ActiveLow => false
+    }
+    case ActiveLow => match b {
+        case ActiveHigh => false
+        case ActiveLow => true
+    }
+}
+
+def seqDomainEq(a: ClockDomain, b: ClockDomain): Boolean =
+    str_eq(a.clockName, b.clockName) && str_eq(a.resetName, b.resetName) && seqConfigEq(a.config, b.config) && seqCdEdgeEq(a.clockEdge, b.clockEdge) && seqCdPolarEq(a.resetPolarity, b.resetPolarity)
+
+def seqRegsSingleDomain(regs: List[SeqReg], cd: ClockDomain): Boolean = match regs {
+    case lnil => true
+    case lcons(r, t) => seqDomainEq(r.cd, cd) && seqRegsSingleDomain(t, cd)
+}
+// ---------- state-variable readers ----------
+
+def seqRegNameIn(regs: List[SeqReg], n: String): Boolean = match regs {
+    case lnil => false
+    case lcons(r, t) => match str_eq(r.name, n) {
+        case true => true
+        case false => seqRegNameIn(t, n)
+    }
+}
+
+def seqRegFind(regs: List[SeqReg], n: String): Option[SeqReg] = match regs {
+    case lnil => None
+    case lcons(r, t) => match str_eq(r.name, n) {
+        case true => Some r
+        case false => seqRegFind(t, n)
+    }
+}
+
+
+/// Number of next-state equations targeting `n` (exactly one is required).
+def seqNextCount(nexts: List[SeqNext], n: String): Nat = match nexts {
+    case lnil => zero
+    case lcons(x, t) => match str_eq(x.target, n) {
+        case true => succ (seqNextCount(t, n))
+        case false => seqNextCount(t, n)
+    }
+}
+
+def seqUpdFind(upds: List[SeqUpd], n: String): Option[SeqUpd] = match upds {
+    case lnil => None
+    case lcons(u, t) => match str_eq(u.target, n) {
+        case true => Some u
+        case false => seqUpdFind(t, n)
+    }
+}
+
+def seqRegLen(regs: List[SeqReg]): Nat = match regs {
+    case lnil => zero
+    case lcons(_, t) => succ (seqRegLen t)
+}
+
+def seqUpdLen(upds: List[SeqUpd]): Nat = match upds {
+    case lnil => zero
+    case lcons(_, t) => succ (seqUpdLen t)
+}
+
+// ---------- Expr classification ----------
+
+/// Name of every register-declaration constructor (the fourteen forms
+/// `isRegExpr` knows). The Seq-0 scan uses this to tell "a register" from
+/// "something else", and to reject forms it does not model.
+def seqRegDeclName(e: Expr): Option[String] = match e {
+    case createReg(n) => Some n
+    case createRegWidth(n, _) => Some n
+    case createRegWidthInit(n, _, _) => Some n
+    case createRegWidthCd(n, _, _) => Some n
+    case createRegWidthInitCd(n, _, _, _) => Some n
+    case createSIntRegWidth(n, _) => Some n
+    case createSIntRegWidthInit(n, _, _) => Some n
+    case createSIntRegWidthCd(n, _, _) => Some n
+    case createSIntRegWidthInitCd(n, _, _, _) => Some n
+    case createOutReg(n) => Some n
+    case createOutRegWidth(n, _) => Some n
+    case createOutRegWidthInit(n, _, _) => Some n
+    case createSIntOutRegWidth(n, _) => Some n
+    case createSIntOutRegWidthInit(n, _, _) => Some n
+    case _ => None
+}
+
+/// The Seq-0 domain gate: Async reset, RisingEdge clock, ActiveHigh reset.
+def seqConfigOK(c: ClockDomainConfig): Boolean = match c {
+    case Async => true
+    case Sync => false
+}
+
+def seqEdgeOK(e: ClockEdge): Boolean = match e {
+    case RisingEdge => true
+    case FallingEdge => false
+}
+
+def seqPolarityOK(p: ResetPolarity): Boolean = match p {
+    case ActiveHigh => true
+    case ActiveLow => false
+}
+
+def seqDomainSupported(cd: ClockDomain): Boolean =
+    seqConfigOK(cd.config) && seqEdgeOK(cd.clockEdge) && seqPolarityOK(cd.resetPolarity)
+
+/// Build a SeqReg from a supported declaration form. Seq-0 requires a nonzero
+/// width and a closed literal reset value (design §5.1 / V9): anything else
+/// returns None and the module falls back to the legacy printer.
+def seqRegInit(md: ModuleDef, n: String, w: Nat, iv: Expr, dir: SigDir): Option[SeqReg] = match w {
+    case zero => None
+    case succ(_) => match iv {
+        case literal(_) => match toCore[hBits w] iv {
+            case None => None
+            case Some(x) => Some (SeqReg.mk(n, (hBits w), dir, md.cd, Some (corePack x)))
+        }
+        case _ => None
+    }
+}
+
+/// Classify one statement as a register declaration. The two supported
+/// *Init forms build a SeqReg; every other register form is seqRegBad; all
+/// non-register nodes are seqNotReg.
+def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
+    case createRegWidthInit(n, w, iv) => match seqRegInit(md, n, w, iv, dInternal) {
+        case None => seqRegBad
+        case Some(r) => seqRegGood r
+    }
+    case createOutRegWidthInit(n, w, iv) => match seqRegInit(md, n, w, iv, dOut) {
+        case None => seqRegBad
+        case Some(r) => seqRegGood r
+    }
+    case _ => match seqRegDeclName e {
+        case Some(_) => seqRegBad
+        case None => seqNotReg
+    }
+}
+
+/// Statements that are outside Seq-0 even though they are not register
+/// declarations. Rejecting one rejects the whole module (None), never a
+/// partial lowering. `switch`/`block` are statement-sequence forms whose
+/// nested content the flat md.expr walk cannot classify faithfully.
+def seqStmtRejected(e: Expr): Boolean = match e {
+    case when(_, _, _) => true
+    case regAssignCd(_, _, _) => true
+    case createMem(_, _, _) => true
+    case memWrite(_, _, _, _) => true
+    case assertExpr(_, _, _) => true
+    case assertExprCd(_, _, _, _) => true
+    case bbMarkerExpr(_, _) => true
+    case instance(_, _) => true
+    case instanceWithPorts(_, _, _) => true
+    case createInOut(_) => true
+    case createInOutWidth(_, _) => true
+    case createSIntInOutWidth(_, _) => true
+    case switch(_, _) => true
+    case block(_, _) => true
+    case tcore(_) => true
+    case _ => false
+}
+
+/// Source-order view of a module's reverse-ordered `expr` vector. Walking the
+/// Vec newest-first and PREPENDING each element yields source order (oldest
+/// first) without a second conversion; the recursion is structural on the Vec.
+def seqExprSourceOrder[n: Nat](es: Vec[Expr] n, acc: List[Expr]): List[Expr] = match es {
+    case nil => acc
+    case cons(e, rest) => seqExprSourceOrder(rest, lcons e acc)
+}
+
+/// One pass over the whole module body: reject every Seq-0-outsider, collect
+/// the supported registers (source order). Statements that belong to the comb
+/// part or to the clocked-assignment pass are skipped here and re-read by
+/// those passes; a rejection anywhere aborts the lowering.
+def seqScanRegs(md: ModuleDef, es: List[Expr], acc: List[SeqReg]): Option[List[SeqReg]] = match es {
+    case lnil => Some (list_reverse acc)
+    case lcons(e, t) => match seqScanRegDecl(md, e) {
+        case seqRegBad => None
+        case seqRegGood(r) => seqScanRegs(md, t, lcons r acc)
+        case seqNotReg => match seqStmtRejected(e) {
+            case true => None
+            case false => seqScanRegs(md, t, acc)
+        }
+    }
+}
+
+// ---------- combinational part ----------
+
+/// LHS names of every continuous `assign` in the module (used to reject
+/// multiple drivers: CombCore's map folds them, Verilog makes them x).
+def seqAssignLhsNames(es: List[Expr], acc: List[String]): List[String] = match es {
+    case lnil => acc
+    case lcons(e, t) => match e {
+        case assign(lhs, _) => match coreAssignLhsName lhs {
+            case None => seqAssignLhsNames(t, acc)
+            case Some(n) => seqAssignLhsNames(t, lcons n acc)
+        }
+        case _ => seqAssignLhsNames(t, acc)
+    }
+}
+
+def seqNameCount(xs: List[String], n: String): Nat = match xs {
+    case lnil => zero
+    case lcons(x, t) => match str_eq(x, n) {
+        case true => succ (seqNameCount(t, n))
+        case false => seqNameCount(t, n)
+    }
+}
+
+def seqNamesUnique(xs: List[String]): Boolean = match xs {
+    case lnil => true
+    case lcons(x, t) => match seqNameCount(t, x) {
+        case zero => seqNamesUnique t
+        case succ(_) => false
+    }
+}
+
+/// One statement of the comb fold: register declarations and clocked
+/// assignments belong to the sequential passes, everything else goes through
+/// the SAME hook the builder used (coreRecordStmt), so the resulting CombCore
+/// is exactly the core the existing printer already lowers.
+def seqCombStep(c: CoreCtl, e: Expr): CoreCtl = match seqRegDeclName(e) {
+    case Some(_) => c
+    case None => match e {
+        case regAssign(_, _) => c
+        case _ => coreRecordStmt(c, e)
+    }
+}
+
+def seqCombFold(es: List[Expr], c: CoreCtl): CoreCtl = match es {
+    case lnil => c
+    case lcons(e, t) => seqCombFold(t, seqCombStep(c, e))
+}
+
+/// Candidate comb core of the module: replay the combined-comb statements and
+/// expose the builder's sigs/defs. A supported=false state, any leftover when
+/// frame (defensive: when is rejected earlier) or any instance rejects the
+/// module. The result is NOT validated yet; seqCoreValid runs the full check.
+def seqCombOf(md: ModuleDef, es: List[Expr]): Option[CombCore] =
+    let c = seqCombFold(es, emptyCoreCtl);
+    let ok = c.supported && seqListEmpty(c.frames) && seqListEmpty(c.insts) && seqNamesUnique(seqAssignLhsNames(es, lnil));
+    match ok {
+        case true => Some (CombCore.mk(md.name, c.sigs, (coreDefsOfMap c.cur), lnil))
+        case false => None
+    }
+
+// ---------- clocked assignments ----------
+
+/// Convert one full-width register write to a SeqUpd: the LHS must name a
+/// supported state variable (partial writes return None in Seq-0) and the RHS
+/// must convert at exactly the register's HType.
+def seqUpdOf(regs: List[SeqReg], n: String, rhs: Expr): Option[SeqUpd] = match seqRegFind(regs, n) {
+    case None => None
+    case Some(r) => match toCore[r.ty] rhs {
+        case None => None
+        case Some(x) => Some (SeqUpd.mk(n, (corePack x)))
+    }
+}
+
+/// Collect the module's clocked assignments in source order. `regAssign` is
+/// always the module default domain (Seq-0 rejects `regAssignCd`); the
+/// LHS must be the whole register declaration, so bitsel/partsel LHS forms
+/// (a partial write) fall out.
+def seqScanUpds(es: List[Expr], regs: List[SeqReg], acc: List[SeqUpd]): Option[List[SeqUpd]] = match es {
+    case lnil => Some (list_reverse acc)
+    case lcons(e, t) => match e {
+        case regAssign(lhs, rhs) => match seqRegDeclName(lhs) {
+            case None => None
+            case Some(n) => match seqUpdOf(regs, n, rhs) {
+                case None => None
+                case Some(u) => seqScanUpds(t, regs, lcons u acc)
+            }
+        }
+        case _ => seqScanUpds(t, regs, acc)
+    }
+}
+
+/// Effective reset predicate of a domain as a typed Bool atom.
+def seqRstEff(cd: ClockDomain): TExpr hBool = match cd.resetPolarity {
+    case ActiveHigh => eVar[hBool] cd.resetName
+    case ActiveLow => eNot (eVar[hBool] cd.resetName)
+}
+
+/// Does any state variable in this domain carry a reset value? The domain has
+/// a reset port / reset branch iff it does (design §2.3, faithful to legacy).
+def seqAnyInit(regs: List[SeqReg]): Boolean = match regs {
+    case lnil => false
+    case lcons(r, t) => match r.init {
+        case None => seqAnyInit t
+        case Some(_) => true
+    }
+}
+
+/// Build one next-state equation. The body comes out of the boxed update at
+/// the register's HType; the reset selector is present iff the domain has any
+/// reset value, and its value is the register's init (or `eVar q` — hold
+/// through reset — for a register without one).
+def seqNextOf(r: SeqReg, u: SeqUpd, hasRst: Boolean): Option[SeqNext] =
+    match coreBoxAt[r.ty] u.value {
+        case None => None
+        case Some(body) =>
+            let rv: CoreBox = match r.init {
+                case None => corePack[r.ty] (eVar[r.ty] r.name)
+                case Some(b) => b
+            };
+            let rst: Option[SeqReset] = match hasRst {
+                case false => None
+                case true => Some (SeqReset.mk((seqRstEff r.cd), rv))
+            };
+            Some (SeqNext.mk(r.name, r.ty, body, rst))
+    }
+
+/// One equation per register, in register order.
+def seqBuildNexts(regs: List[SeqReg], upds: List[SeqUpd], hasRst: Boolean, acc: List[SeqNext]): Option[List[SeqNext]] = match regs {
+    case lnil => Some (list_reverse acc)
+    case lcons(r, t) => match seqUpdFind(upds, r.name) {
+        case None => None
+        case Some(u) => match seqNextOf(r, u, hasRst) {
+            case None => None
+            case Some(n) => seqBuildNexts(t, upds, hasRst, lcons n acc)
+        }
+    }
+}
+
+// ---------- validation (ValidSeqCore, design §2.7) ----------
+
+/// Every read name must be a declared comb signal or a state variable (V3).
+def seqRefNameOK(sigs: List[CoreSig], regs: List[SeqReg], n: String): Boolean = match coreFindSig(sigs, n) {
+    case Some(_) => true
+    case None => seqRegNameIn(regs, n)
+}
+
+def seqRefNamesOK(sigs: List[CoreSig], regs: List[SeqReg], names: List[String]): Boolean = match names {
+    case lnil => true
+    case lcons(n, t) => seqRefNameOK(sigs, regs, n) && seqRefNamesOK(sigs, regs, t)
+}
+
+def seqDefsRefsDeclared(regs: List[SeqReg], core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let f = coreExprFacts(core, d.rhs);
+        seqRefNamesOK(core.sigs, regs, f.varNames) && seqDefsRefsDeclared(regs, core, t)
+}
+
+/// V1: register names are pairwise distinct and disjoint from comb sigs.
+def seqRegsDisjoint(regs: List[SeqReg], sigs: List[CoreSig]): Boolean = match regs {
+    case lnil => true
+    case lcons(r, t) => match coreFindSig(sigs, r.name) {
+        case Some(_) => false
+        case None => seqNot(seqRegNameIn(t, r.name)) && seqRegsDisjoint(t, sigs)
+    }
+}
+
+/// V2 (one direction): every next equation names a state variable and has
+/// the variable's declared HType.
+def seqNextTargetOK(regs: List[SeqReg], n: SeqNext): Boolean = match seqRegFind(regs, n.target) {
+    case None => false
+    case Some(r) => seqTyEq(r.ty, n.ty)
+}
+
+def seqNextsTargetOK(nexts: List[SeqNext], regs: List[SeqReg]): Boolean = match nexts {
+    case lnil => true
+    case lcons(n, t) => seqNextTargetOK(regs, n) && seqNextsTargetOK(t, regs)
+}
+
+/// V2 (other direction): exactly one equation per state variable.
+def seqRegsCovered(regs: List[SeqReg], nexts: List[SeqNext]): Boolean = match regs {
+    case lnil => true
+    case lcons(r, t) => match seqNextCount(nexts, r.name) {
+        case succ(zero) => seqRegsCovered(t, nexts)
+        case _ => false
+    }
+}
+
+/// V6: the clock and reset names are never user value ports.
+def seqIsReserved(n: String, cd: ClockDomain): Boolean =
+    str_eq(n, cd.clockName) || str_eq(n, cd.resetName)
+
+def seqSigNamesReserved(sigs: List[CoreSig], cd: ClockDomain): Boolean = match sigs {
+    case lnil => false
+    case lcons(s, t) => seqIsReserved(s.name, cd) || seqSigNamesReserved(t, cd)
+}
+
+def seqRegNamesReserved(regs: List[SeqReg], cd: ClockDomain): Boolean = match regs {
+    case lnil => false
+    case lcons(r, t) => seqIsReserved(r.name, cd) || seqRegNamesReserved(t, cd)
+}
+
+/// V6 (read side): comb equations and next bodies never read clk/reset as
+/// values (they are implicit ports, not user wires).
+def seqNoReservedReads(names: List[String], cd: ClockDomain): Boolean = match names {
+    case lnil => true
+    case lcons(n, t) => seqNot(seqIsReserved(n, cd)) && seqNoReservedReads(t, cd)
+}
+
+def seqDefReadsClean(defs: List[CoreDef], cd: ClockDomain): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => seqNoReservedReads(cirReads(d.rhs, lnil), cd) && seqDefReadsClean(t, cd)
+}
+
+def seqNextReadsClean(nexts: List[SeqNext], cd: ClockDomain): Boolean = match nexts {
+    case lnil => true
+    case lcons(n, t) => seqNoReservedReads(cirReads(n.body, lnil), cd) && seqNextReadsClean(t, cd)
+}
+
+/// V3 comb checks: well-formed sigs/defs, typed defs, references bounded by
+/// sigs ∪ register names, acyclic, no instances. The acyclicity fuel is
+/// succ(#defs), exactly as lowerValidatedCore uses it.
+def seqCombOK(S: SeqCore): Boolean =
+    let sigs = S.comb.sigs;
+    let defs = S.comb.defs;
+    coreSigsWellFormed(sigs, defs) && coreDefsWellFormed(sigs, defs) && coreDefsTyped(sigs, defs) && seqDefsRefsDeclared(S.regs, S.comb, defs) && seqListEmpty(S.comb.insts) && coreAcyclicC(S.comb, defs, succ (coreDefCount defs))
+
+/// The printer entry's own validation (design §2.7 V1-V4/V6): never trust a
+/// caller-built SeqCore, never print a half-validated one.
+def seqCoreValid(S: SeqCore): Boolean =
+    seqRegsDisjoint(S.regs, S.comb.sigs) && seqRegsSingleDomain(S.regs, S.cd) && seqNextsTargetOK(S.next, S.regs) && seqRegsCovered(S.regs, S.next) && seqNot(seqSigNamesReserved(S.comb.sigs, S.cd)) && seqNot(seqRegNamesReserved(S.regs, S.cd)) && seqDefReadsClean(S.comb.defs, S.cd) && seqNextReadsClean(S.next, S.cd) && (seqCombOK S)
+
+// ---------- lowering ----------
+
+/// Assemble the core, checking the update bookkeeping first: every gathered
+/// update names a register (enforced by seqUpdOf) and every register has at
+/// least one (enforced by seqBuildNexts), so equal totals mean exactly one
+/// equation per register (V2/V8). The final struct is run through
+/// seqCoreValid so a partially-valid lowering is never returned.
+def seqAssemble(md: ModuleDef, comb: CombCore, regs: List[SeqReg], upds: List[SeqUpd]): Option[SeqCore] =
+    match seqNatEq((seqRegLen regs), (seqUpdLen upds)) {
+        case false => None
+        case true => match seqBuildNexts(regs, upds, (seqAnyInit regs), lnil) {
+            case None => None
+            case Some(nexts) =>
+                let S: SeqCore = SeqCore.mk(md.name, md.cd, comb, regs, nexts);
+                match seqCoreValid S {
+                    case true => Some S
+                    case false => None
+                }
+        }
+    }
+
+def seqLowerParts(md: ModuleDef, es: List[Expr], regs: List[SeqReg]): Option[SeqCore] = match seqCombOf(md, es) {
+    case None => None
+    case Some(comb) => match seqScanUpds(es, regs, lnil) {
+        case None => None
+        case Some(upds) => seqAssemble(md, comb, regs, upds)
+    }
+}
+
+def seqLowerWith(md: ModuleDef, es: List[Expr]): Option[SeqCore] = match seqScanRegs(md, es, lnil) {
+    case None => None
+    case Some(regs) => match regs {
+        case lnil => None
+        case lcons(_, _) => seqLowerParts(md, es, regs)
+    }
+}
+
+/// Lower one module to its Seq-0 sequential core. `md.expr` is read in
+/// source order; the combinational statements are replayed through
+/// coreRecordStmt and the clocked statements are collected separately. Modules
+/// without registers return None (they stay on the existing comb-first path),
+/// as does anything outside Seq-0.
+def lowerSeqCore(md: ModuleDef): Option[SeqCore] = match seqDomainSupported(md.cd) {
+    case false => None
+    case true => seqLowerWith(md, (seqExprSourceOrder md.expr lnil))
+}
+
+// ============================================================
+// SeqCore -> Verilog printer (canonical form, design §3)
+// ============================================================
+
+/// Append one port line to the port text; `first` says nothing has been
+/// emitted yet (no leading separator).
+def seqVAddPort(first: Boolean, acc: String, line: String): String = match first {
+    case true => line
+    case false => cvCat3(acc, ",\n", line)
+}
+
+def seqVSigPorts(sigs: List[CoreSig], first: Boolean, acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(s, t) => match s.dir {
+        case dInternal => seqVSigPorts(t, first, acc)
+        case _ => seqVSigPorts(t, false, (seqVAddPort(first, acc, (coreVDeclSig s))))
+    }
+}
+
+def seqVHasPortSigs(sigs: List[CoreSig]): Boolean = match sigs {
+    case lnil => false
+    case lcons(s, t) => match s.dir {
+        case dInternal => seqVHasPortSigs t
+        case _ => true
+    }
+}
+
+/// Port declaration of one state variable (output regs only; an internal
+/// register is declared in the module body as a `reg`).
+def seqVRegPortBody[t: HType](nm: String): String = match t {
+    case hBool => cvCat2("  output reg ", nm)
+    case hBits(w) => cvCat4("  output reg ", (coreVRange w), " ", nm)
+    case hUInt(w) => cvCat4("  output reg ", (coreVRange w), " ", nm)
+    case hSInt(w) => cvCat5("  output reg signed ", (coreVRange w), " ", nm, "")
+}
+
+def seqVRegPortLine(r: SeqReg): String = match r.dir {
+    case dOut => seqVRegPortBody[r.ty] r.name
+    case _ => ""
+}
+
+def seqVRegPorts(regs: List[SeqReg], first: Boolean, acc: String): String = match regs {
+    case lnil => acc
+    case lcons(r, t) => match r.dir {
+        case dOut => seqVRegPorts(t, false, (seqVAddPort(first, acc, (seqVRegPortLine r))))
+        case _ => seqVRegPorts(t, first, acc)
+    }
+}
+
+def seqVHasOutRegs(regs: List[SeqReg]): Boolean = match regs {
+    case lnil => false
+    case lcons(r, t) => match r.dir {
+        case dOut => true
+        case _ => seqVHasOutRegs t
+    }
+}
+
+// ---------- always block ----------
+
+def seqVHasRst(nexts: List[SeqNext]): Boolean = match nexts {
+    case lnil => false
+    case lcons(n, t) => match n.reset {
+        case None => seqVHasRst t
+        case Some(_) => true
+    }
+}
+
+/// Synchronous resets are sampled on the clock edge; only an Async domain
+/// puts the reset edge into the sensitivity list (design §3.3).
+def seqVResetInSensitivity(cd: ClockDomain, hasInit: Boolean): Boolean = match cd.config {
+    case Async => hasInit
+    case Sync => false
+}
+
+def seqVAlwaysHead(cd: ClockDomain, rstInList: Boolean): String = match rstInList {
+    case false => cvCat5("  always @(", (clockEdgeStr cd), " ", cd.clockName, ") begin\n")
+    case true => cvCat9("  always @(", (clockEdgeStr cd), " ", cd.clockName, " or ", (resetEdgeStr cd), " ", cd.resetName, ") begin\n")
+}
+
+def seqVAlwaysText(cd: ClockDomain, rstInList: Boolean, body: String): String =
+    cvCat3((seqVAlwaysHead cd rstInList), body, "  end\n")
+
+/// Atom text of a reset condition: only `eVar` / `eNot eVar` / `eBool` are
+/// printed, and never through ANF (the condition lives in the event body).
+def seqVBoolAtom(e: TExpr hBool): Option[String] = match e {
+    case eBool(b) => Some (coreVBoolLit b)
+    case eVar(n) => Some n
+    case eNot(x) => match x {
+        case eVar(n) => Some (cvCat2("!", n))
+        case _ => None
+    }
+    case _ => None
+}
+
+/// Atom text of a reset VALUE. Seq-0 stores closed literals (sized decimal);
+/// a bare variable can only be the `eVar q` hold fallback for a register
+/// without an init when the domain has a reset.
+def seqVAtom[t: HType](e: TExpr t): Option[String] = match e {
+    case eBool(b) => Some (coreVBoolLit b)
+    case eBitsLit(w, bits) => Some (coreVLit w (bitsToNat bits))
+    case eSIntLit(w, bits) => Some (coreVLit w (bitsToNat bits))
+    case eVar(n) => Some n
+    case _ => None
+}
+
+/// One always-body assignment. With a reset selector the RHS top level is
+/// `(<cond> ? <reset> : <body>)`; without one it is the body alone.
+def seqVResetLine[t: HType](nm: String, c: String, box: CoreBox, body: String): Option[String] = match coreBoxAt[t] box {
+    case None => None
+    case Some(v) => match seqVAtom v {
+        case None => None
+        case Some(a) => Some (cvCat9("    ", nm, " <= (", c, " ? ", a, " : ", body, ");\n"))
+    }
+}
+
+def seqVNextLine[t: HType](nm: String, reset: Option[SeqReset], body: String): Option[String] = match reset {
+    case None => Some (cvCat5("    ", nm, " <= ", body, ";\n"))
+    case Some(z) => match seqVBoolAtom z.cond {
+        case None => None
+        case Some(c) => seqVResetLine[t] nm c z.value body
+    }
+}
+
+/// ANF every next-state body (outside the always block), threading the temp
+/// counter and appending to the same assign accumulator as the comb defs.
+def seqVAlwaysBody(nexts: List[SeqNext], acc: String, k: Nat, lines: String): Option[Tuple3[String, String, Nat]] = match nexts {
+    case lnil => Some (Tuple3.mk(acc, lines, k))
+    case lcons(n, t) => match coreVAnf n.body acc k {
+        case None => None
+        case Some(r) => match seqVNextLine[n.ty] n.target n.reset r._2 {
+            case None => None
+            case Some(l) => seqVAlwaysBody(t, r._1, r._3, cvCat2(lines, l))
+        }
+    }
+}
+
+/// Clock port (always, every sequential module has a clock) and the reset
+/// port only when the domain really carries a reset value (faithful to
+/// legacy: a domain without an init has no reset port).
+def seqVExtraPorts(S: SeqCore, first: Boolean, acc: String): String =
+    let a1 = seqVAddPort(first, acc, cvCat2("  input wire ", S.cd.clockName));
+    match seqVHasRst(S.next) {
+        case true => seqVAddPort(false, a1, cvCat2("  input wire ", S.cd.resetName))
+        case false => a1
+    }
+
+def seqVPortsText(S: SeqCore): String =
+    let sigsText = seqVSigPorts(S.comb.sigs, true, "");
+    let afterSigs = seqNot(seqVHasPortSigs S.comb.sigs);
+    let regsText = seqVRegPorts(S.regs, afterSigs, sigsText);
+    let afterRegs = seqNot(seqVHasOutRegs S.regs);
+    seqVExtraPorts(S, afterRegs, regsText)
+
+/// Internal `reg` declaration of one state variable (`output reg` ports are
+/// already declared by their port line).
+def seqVRegBodyDecl[t: HType](nm: String): String = match t {
+    case hBool => cvCat3("  reg ", nm, ";\n")
+    case hBits(w) => cvCat5("  reg ", (coreVRange w), " ", nm, ";\n")
+    case hUInt(w) => cvCat5("  reg ", (coreVRange w), " ", nm, ";\n")
+    case hSInt(w) => cvCat5("  reg signed ", (coreVRange w), " ", nm, ";\n")
+}
+
+def seqVDeclReg(r: SeqReg): String = match r.dir {
+    case dInternal => seqVRegBodyDecl[r.ty] r.name
+    case _ => ""
+}
+
+def seqVRegInners(regs: List[SeqReg], acc: String): String = match regs {
+    case lnil => acc
+    case lcons(r, t) => match r.dir {
+        case dInternal => seqVRegInners(t, cvCat2(acc, (seqVDeclReg r)))
+        case _ => seqVRegInners(t, acc)
+    }
+}
+
+// ---------- printer entry ----------
+
+def seqSigNames(sigs: List[CoreSig], acc: List[String]): List[String] = match sigs {
+    case lnil => acc
+    case lcons(s, t) => seqSigNames(t, lcons s.name acc)
+}
+
+def seqRegNames(regs: List[SeqReg], acc: List[String]): List[String] = match regs {
+    case lnil => acc
+    case lcons(r, t) => seqRegNames(t, lcons r.name acc)
+}
+
+def seqVUserNames(S: SeqCore): List[String] =
+    lcons(S.cd.clockName, lcons(S.cd.resetName, (seqRegNames S.regs (seqSigNames S.comb.sigs lnil))))
+
+/// V11: no user name may collide with an emitted ANF temporary `cv<k>`.
+def seqVTempCollision(names: List[String], k: Nat): Boolean = match k {
+    case zero => false
+    case succ(m) => match coreNameIn(names, cvCat2("cv", nat_to_dec m)) {
+        case true => true
+        case false => seqVTempCollision(names, m)
+    }
+}
+
+def seqVLText(S: SeqCore, assigns: String, alwaysLines: String, k: Nat): Option[String] =
+    match seqVTempCollision((seqVUserNames S), k) {
+        case true => None
+        case false =>
+            let ports = cvCat2((seqVPortsText S), "\n);\n");
+            let inners = cvCat2((coreVInners S.comb.sigs ""), (seqVRegInners S.regs ""));
+            let always = seqVAlwaysText(S.cd, (seqVResetInSensitivity S.cd (seqVHasRst S.next)), alwaysLines);
+            let body = cvCatL(lcons(inners, lcons(assigns, lcons(always, lcons("endmodule\n", lnil)))));
+            Some (cvCat4("module ", S.name, " (\n", cvCat2(ports, body)))
+    }
+
+def seqVLValid(S: SeqCore): Option[String] = match coreVDefs(S.comb.defs, "", zero) {
+    case None => None
+    case Some(d) => match seqVAlwaysBody(S.next, d._1, d._2, "") {
+        case None => None
+        case Some(a) => seqVLText(S, a._1, a._2, a._3)
+    }
+}
+
+/// Canonical Verilog text of one validated sequential core, or None when the
+/// core is invalid, a body falls outside coreVAnf, or a temp name would
+/// collide with a user name (the caller falls back to the legacy printer).
+def seqVL(S: SeqCore): Option[String] = match seqCoreValid S {
+    case false => None
+    case true => seqVLValid S
+}
+
+/// Core-first sequential printer: Seq-0-eligible modules print the canonical
+/// sequential form, everything else keeps the existing behaviour (the comb
+/// core printer when it can lower the module, the legacy printer otherwise).
+/// moduleTreeVL itself is untouched.
+def moduleTreeVLFromSeqCore(t: ModuleTree): String = match lowerSeqCore (headModuleDef t.data) {
+    case None => moduleTreeVLFromCore t
+    case Some(S) => match seqVL S {
+        case None => moduleTreeVLFromCore t
+        case Some(m) => m
+    }
+}

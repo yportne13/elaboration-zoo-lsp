@@ -1,0 +1,96 @@
+// ============================================================
+// HDL Example: Seq-0 顺序核心（S5 切片 0）
+//
+// 演示 docs/hdl-seq-core-design.md §5.1 的最小切片：带初值的 hBits 寄存器、
+// 每寄存器一条无条件全宽 regAssign，经新的 lowerSeqCore / seqVL 打成 canonical
+// 时序形式 `always @(posedge clk or posedge reset)` + 复位三目 + 非阻塞赋值。
+// 组合部分的 assign 仍由现有 CombCore 路径处理；只要出现 when / 无初值寄存器 /
+// mem / 实例等切片外形态，moduleTreeVLFromSeqCore 就逐字回退到旧打印器。
+//
+// 运行：
+//   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
+// 期望 verdict=Ok；stdout 按 case 打印标题与 Verilog 文本，测试断言据此检查形状。
+//
+// 注：当前的 typed 工厂（toCoreBitsOp）不把寄存器声明当读变量，所以 `r + 1` 里的
+// `r` 会被降级成 legacy binary 而进不了 typed body。本 example 用 seqStateUInt
+// 显式地把状态名抬到 typed core（eVar r），这样自引用计数器才落在 Seq-0 的
+// 覆盖范围内；这是 lowering 的输入形态限制，未来切片应让工厂接受 reg 读。
+// ============================================================
+
+/// 把一个寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hBits w。
+/// SeqCore 的 body 在 PRE-STATE 环境里求值，`eVar r` 因此读的是当拍旧值。
+def seqStateUInt[width: Nat](name: String): UInt[width] =
+    UInt.mk(None, tcore(corePack[hBits width] (eVar name)))
+
+/// Option[SeqCore] 的 Boolean 观测，供 rfl 证明使用。
+def seqIsSome(o: Option[SeqCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+// --- 1. 自引用计数器：init 3，每拍 r := r + 1（body 读自己的状态） ----------
+
+module seqCounter {
+    output reg r = UInt[4] init 3
+    r := (seqStateUInt[4] "r") + 1
+}
+def seqCounterCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCounter.create.tree.data))
+def seqCounter_lowers: Eq (seqIsSome seqCounterCore) true = rfl
+println("=== seq-core: seqCounter (init 3, r := r + 1) ===")
+println(moduleTreeVLFromSeqCore(seqCounter.create.tree))
+
+// --- 2. 数据寄存器：init 7，q := a + b；旁边一条纯组合输出 sum ----------
+
+module seqDataReg {
+    input a = UInt[8]
+    input b = UInt[8]
+    output reg q = UInt[8] init 7
+    output sum = UInt[8]
+    q := a + b
+    sum := a + b
+}
+def seqDataRegCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqDataReg.create.tree.data))
+def seqDataReg_lowers: Eq (seqIsSome seqDataRegCore) true = rfl
+println("=== seq-core: seqDataReg (init 7, q := a + b, comb sum) ===")
+println(moduleTreeVLFromSeqCore(seqDataReg.create.tree))
+
+// --- 3. 纯组合控制模块：SeqCore 不收（无寄存器），留在现有核心路径 ----------
+
+module seqCombCtrl {
+    input a = UInt[4]
+    input b = UInt[4]
+    input sel = Bool
+    output lt = Bool
+    output y = UInt[4]
+    lt := a < b
+    y := sel ? a : b
+}
+def seqCombCtrlCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCombCtrl.create.tree.data))
+def seqCombCtrl_noSeq: Eq (seqIsSome seqCombCtrlCore) false = rfl
+println("=== seq-core: seqCombCtrl (comb only -> existing core path) ===")
+println(moduleTreeVLFromSeqCore(seqCombCtrl.create.tree))
+
+// --- 4. 回退：无初值寄存器（createRegWidth），逐字回退到 legacy ----------
+
+module seqLegacyReg {
+    input d = UInt[4]
+    output reg q = UInt[4]
+    q := d
+}
+def seqLegacyReg_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyReg.create.tree)) (moduleTreeVL(seqLegacyReg.create.tree))) true = rfl
+println("=== seq-core: seqLegacyReg (no init -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyReg.create.tree))
+
+// --- 5. 回退：有初值但被 when 驱动（Seq-1 才折叠 enable） ----------
+
+module seqLegacyWhen {
+    input d = UInt[4]
+    input en = Bool
+    output reg q = UInt[4] init 0
+    when en {
+        q := d
+    }
+}
+def seqLegacyWhen_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree)) (moduleTreeVL(seqLegacyWhen.create.tree))) true = rfl
+println("=== seq-core: seqLegacyWhen (when enable -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree))

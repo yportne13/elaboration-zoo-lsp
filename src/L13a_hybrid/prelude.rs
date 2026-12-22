@@ -208,7 +208,7 @@ pub fn run_with_core_prelude(src: &str, path_id: u32) -> Result<String, Error> {
         assert!(out.is_empty() || out.trim().is_empty(), "实际输出: {out}");
     }
 
-/// HDL prelude 文件（19 个；按 L13 的 `PRELUDE_HDL` 顺序）。
+/// HDL prelude 文件（21 个；按 L13 的 `PRELUDE_HDL` 顺序）。
 /// 这里只声明清单：装载器 `load_list` 可接受任意文件列表，用于**可行性探测**。
 /// 现网 `run_with_core_prelude` 仍只装 core——HDL 侧依赖 Rust prim/derive 展开器，
 /// 尚未回移植（`docs/L13a-move-2026-12-13.md` 有清单）。
@@ -233,6 +233,8 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
     ("hdl-verilog-compat", include_str!("../prelude/hdl/hdl-verilog-compat.typort")),
     ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
     ("hdl-core-sem", include_str!("../prelude/hdl/hdl-core-sem.typort")),
+    // hdl-seq-core 在 hdl-core-sem 之后：它复用 CombCore/校验/coreVAnf（设计 §5.3）。
+    ("hdl-seq-core", include_str!("../prelude/hdl/hdl-seq-core.typort")),
 ];
 
 

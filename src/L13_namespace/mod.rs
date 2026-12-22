@@ -5038,6 +5038,8 @@ pub(crate) const PRELUDE_HDL: &[(&str, &str)] = &[
     ("hdl-verilog-compat", include_str!("../prelude/hdl/hdl-verilog-compat.typort")),
     ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
     ("hdl-core-sem", include_str!("../prelude/hdl/hdl-core-sem.typort")),
+    // hdl-seq-core 在 hdl-core-sem 之后：它复用 CombCore/校验/coreVAnf（设计 §5.3）。
+    ("hdl-seq-core", include_str!("../prelude/hdl/hdl-seq-core.typort")),
 ];
 
 /// show.typort 恒排在最后（依赖 `nat_to_dec` prim，nat 内建注册后加载）。
