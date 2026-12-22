@@ -1,11 +1,17 @@
 // ============================================================
-// HDL Example: Seq-0 顺序核心（S5 切片 0）
+// HDL Example: Seq-0 / Seq-1 顺序核心（S5 切片 0 + 切片 1）
 //
-// 演示 docs/hdl-seq-core-design.md §5.1 的最小切片：带初值的 hBits 寄存器、
-// 每寄存器一条无条件全宽 regAssign，经新的 lowerSeqCore / seqVL 打成 canonical
-// 时序形式 `always @(posedge clk or posedge reset)` + 复位三目 + 非阻塞赋值。
-// 组合部分的 assign 仍由现有 CombCore 路径处理；只要出现 when / 无初值寄存器 /
-// mem / 实例等切片外形态，moduleTreeVLFromSeqCore 就逐字回退到旧打印器。
+// 演示 docs/hdl-seq-core-design.md §5.1（Seq-0）与 §5.2 S5-P2（Seq-1）：
+// 带 literal 初值的 hBits 寄存器 + 每个寄存器一条或多条时钟赋值（每条可被
+// when / elsewhen / otherwise 包裹），经 lowerSeqCore / seqVL 打成 canonical
+// 时序形式。Seq-1 的折叠是
+//
+//   body = foldl (λacc (en,v). eMux en v acc) (eVar r) updates
+//
+// 后写在外层（Verilog 块内 last-wins）；未使能的 update 保持当拍旧值（hold
+// fallback 被显式写成 `eVar r` 种子）。组合部分的 assign 仍由现有 CombCore
+// 路径处理；when body 直接读寄存器、when 条件读寄存器、无初值寄存器、mem/
+// 实例等切片外形态一律逐字回退 legacy 打印器。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
@@ -13,8 +19,8 @@
 //
 // 注：当前的 typed 工厂（toCoreBitsOp）不把寄存器声明当读变量，所以 `r + 1` 里的
 // `r` 会被降级成 legacy binary 而进不了 typed body。本 example 用 seqStateUInt
-// 显式地把状态名抬到 typed core（eVar r），这样自引用计数器才落在 Seq-0 的
-// 覆盖范围内；这是 lowering 的输入形态限制，未来切片应让工厂接受 reg 读。
+// 显式地把状态名抬到 typed core（eVar r），这样自引用计数器才落在覆盖范围内；
+// 这是 lowering 的输入形态限制，见 docs/hdl-seq-core-impl.md §2.2 与 §7.2。
 // ============================================================
 
 /// 把一个寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hBits w。
@@ -70,7 +76,62 @@ def seqCombCtrl_noSeq: Eq (seqIsSome seqCombCtrlCore) false = rfl
 println("=== seq-core: seqCombCtrl (comb only -> existing core path) ===")
 println(moduleTreeVLFromSeqCore(seqCombCtrl.create.tree))
 
-// --- 4. 回退：无初值寄存器（createRegWidth），逐字回退到 legacy ----------
+// --- 4. Seq-1：when 使能折叠。init 3，when en { r := a } — body 是
+//        eMux en a (eVar r)：不使能时保持 r，复位项仍是 reset ? 3 : body。 ----------
+
+module seqWhenReg {
+    input a = UInt[4]
+    input en = Bool
+    output reg r = UInt[4] init 3
+    when en {
+        r := a
+    }
+}
+def seqWhenRegCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWhenReg.create.tree.data))
+def seqWhenReg_lowers: Eq (seqIsSome seqWhenRegCore) true = rfl
+println("=== seq-core: seqWhenReg (init 3, when en { r := a }) ===")
+println(moduleTreeVLFromSeqCore(seqWhenReg.create.tree))
+
+// --- 5. Seq-1：when / otherwise。otherwise 的条件由构造折成 !sel；两条 update
+//        源序折叠，后写的 otherwise 是外层 mux：!sel ? b : (sel ? a : q)，fallback 是 q。 ----------
+
+module seqWhenElse {
+    input a = UInt[4]
+    input b = UInt[4]
+    input sel = Bool
+    output reg q = UInt[4] init 0
+    when sel {
+        q := a
+    } otherwise {
+        q := b
+    }
+}
+def seqWhenElseCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWhenElse.create.tree.data))
+def seqWhenElse_lowers: Eq (seqIsSome seqWhenElseCore) true = rfl
+println("=== seq-core: seqWhenElse (when sel / otherwise) ===")
+println(moduleTreeVLFromSeqCore(seqWhenElse.create.tree))
+
+// --- 6. Seq-1：when / elsewhen。第二条的 flat 条件已经是 `sel && !en`（inner-first），
+//        lowering 原样复用、不重新推导：后写的外层 mux 包住第一条。 ----------
+
+module seqWhenElseWhen {
+    input a = UInt[4]
+    input b = UInt[4]
+    input en = Bool
+    input sel = Bool
+    output reg sw = UInt[4] init 1
+    when en {
+        sw := a
+    } elsewhen sel {
+        sw := b
+    }
+}
+def seqWhenElseWhenCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWhenElseWhen.create.tree.data))
+def seqWhenElseWhen_lowers: Eq (seqIsSome seqWhenElseWhenCore) true = rfl
+println("=== seq-core: seqWhenElseWhen (when en / elsewhen sel) ===")
+println(moduleTreeVLFromSeqCore(seqWhenElseWhen.create.tree))
+
+// --- 7. 回退：无初值寄存器（createRegWidth），逐字回退到 legacy ----------
 
 module seqLegacyReg {
     input d = UInt[4]
@@ -81,16 +142,30 @@ def seqLegacyReg_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyReg.cre
 println("=== seq-core: seqLegacyReg (no init -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyReg.create.tree))
 
-// --- 5. 回退：有初值但被 when 驱动（Seq-1 才折叠 enable） ----------
+// --- 8. 回退：when body 直接读寄存器。typed 转换器不接受 create*Reg* 叶子，
+//        `q + 1` 停在 legacy binary，toCore[hBits 4] 返回 None => 整个 module 回退。 ----------
 
 module seqLegacyWhen {
-    input d = UInt[4]
     input en = Bool
     output reg q = UInt[4] init 0
     when en {
-        q := d
+        q := q + 1
     }
 }
 def seqLegacyWhen_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree)) (moduleTreeVL(seqLegacyWhen.create.tree))) true = rfl
-println("=== seq-core: seqLegacyWhen (when enable -> legacy fallback) ===")
+println("=== seq-core: seqLegacyWhen (when body reads its register -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree))
+
+// --- 9. 回退：when 条件读寄存器。`q === 0` 停在 legacy binary，seqCondOf 返回 None,
+//        同样逐字回退（与 body 读寄存器同一类输入形态限制）。 ----------
+
+module seqLegacyCond {
+    input d = UInt[4]
+    output reg q = UInt[4] init 0
+    when q === 0 {
+        q := d
+    }
+}
+def seqLegacyCond_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyCond.create.tree)) (moduleTreeVL(seqLegacyCond.create.tree))) true = rfl
+println("=== seq-core: seqLegacyCond (when cond reads its register -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyCond.create.tree))
