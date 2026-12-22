@@ -58,7 +58,25 @@ module cvTop {
     y := u.sum
 }
 
-// 5. 时序：寄存器（不在 slice 1 → legacy 回退）
+// 5. 除法 / 取余：核心把除零定义成 0，Verilog 会出 x —— 打印时加除零 guard。
+module cvDivU4 {
+    input a = UInt[4]
+    input b = UInt[4]
+    output q = UInt[4]
+    output r = UInt[4]
+    q := a / b
+    r := a % b
+}
+module cvDivS4 {
+    input sa = SInt[4]
+    input sb = SInt[4]
+    output sq = SInt[4]
+    output sr = SInt[4]
+    sq := sa / sb
+    sr := sa % sb
+}
+
+// 6. 时序：寄存器（不在 slice 1 → legacy 回退）
 module cvReg4 {
     input d = UInt[4]
     output reg q = UInt[4]
@@ -73,5 +91,9 @@ println("=== core printer: cvSInt4 ===")
 println(moduleTreeVLFromCore(cvSInt4.create.tree))
 println("=== core printer: cvTop (hierarchy, child via core path) ===")
 println(moduleTreeVLFromCore(cvTop.create.tree))
+println("=== core printer: cvDivU4 (guarded division) ===")
+println(moduleTreeVLFromCore(cvDivU4.create.tree))
+println("=== core printer: cvDivS4 (guarded signed division) ===")
+println(moduleTreeVLFromCore(cvDivS4.create.tree))
 println("=== core printer: cvReg4 (legacy fallback) ===")
 println(moduleTreeVLFromCore(cvReg4.create.tree))

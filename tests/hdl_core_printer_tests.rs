@@ -74,6 +74,30 @@ fn core_printer_emits_hierarchy_with_child_module() {
 }
 
 #[test]
+fn core_printer_guards_division_against_a_zero_divisor() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // The core defines division by zero as 0 while Verilog yields x, so every
+    // division is predicated on a nonzero divisor (unsigned and signed forms).
+    assert!(
+        out.contains("assign cv1 = (($unsigned(b) == 4'd0) ? 4'd0 : ($unsigned(a) / $unsigned(b)));"),
+        "unsigned division guard missing: {out}"
+    );
+    assert!(
+        out.contains("assign cv0 = (($unsigned(b) == 4'd0) ? 4'd0 : ($unsigned(a) % $unsigned(b)));"),
+        "unsigned remainder guard missing: {out}"
+    );
+    assert!(
+        out.contains("assign cv1 = ((sb == 4'd0) ? 4'd0 : (sa / sb));"),
+        "signed division guard missing: {out}"
+    );
+    assert!(
+        out.contains("assign cv0 = ((sb == 4'd0) ? 4'd0 : (sa % sb));"),
+        "signed remainder guard missing: {out}"
+    );
+}
+
+#[test]
 fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");

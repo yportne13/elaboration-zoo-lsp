@@ -1747,7 +1747,19 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
 - 连接操作数保守：只有 `eVar` 与嵌套 `eInstOut` 能打印，其它表达式 → 整体回退（不猜）。
 - 实测（`cvTop`）：子模块 `cvChild` 用 ANF 打印，父模块 `wire [3:0] u_sum; cvChild u (.sum(u_sum), .en(en), .b(b), .a(a)); assign y = u_sum;`。
 
-### 38.6 已知限制 / 下一步
+### 38.6 div/rem 进 slice（同轮补）
+
+- 新增 `eUDiv`/`eURem`/`eSIntDiv`/`eSIntRem` 四条臂，统一走 `coreVDivExpr`：**除零 guard**。
+  核心把除零定义成 0，Verilog 给 x（4-state），所以打印成
+  `((<divisor> == w'd0) ? w'd0 : (<a> <op> <b>))`。
+- unsigned 用 `$unsigned(...)` 钉住两边；signed 用已声明为 `wire signed` 的操作数（Verilog 的 `/`/`%` 于是按有符号规则，
+  与核心的 sdiv/srem 模型一致：商向零截断、余数随被除数）。
+- 实测（`cvDivU4` / `cvDivS4`）：
+  `assign cv1 = (($unsigned(b) == 4'd0) ? 4'd0 : ($unsigned(a) / $unsigned(b)));`、
+  `assign cv1 = ((sb == 4'd0) ? 4'd0 : (sa / sb));`。
+- 仍未做：`−2^(w−1) / −1` 的 4-bit 回绕在 Verilog 里也是回绕（两边一致），但没有单独验证；商余定理仍未与打印对齐。
+
+### 38.7 已知限制 / 下一步
 
 - 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
   产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。

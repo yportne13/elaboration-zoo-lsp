@@ -838,6 +838,17 @@ def coreVNLe(x: Nat, y: Nat): Boolean = match nat_sub(x, y) {
     case succ(_) => false
 }
 
+def coreVZeroLit(w: Nat): String = cvCatL(lcons(nat_to_dec w, lcons("'d0", lnil)))
+
+/// Guarded division/remainder text: the core defines divisor 0 as 0 for all
+/// four operators while Verilog yields x, so each division is predicated on a
+/// nonzero divisor. Unsigned operands are `$unsigned`-pinned; signed ones use
+/// the declared signed wires (Verilog `/` and `%` then follow the signed rules
+/// the core's sdiv/srem model).
+def coreVDivExpr(w: Nat, aOp: String, bOp: String, op: String, signed: Boolean): String = match signed {
+    case false => cvCatL(lcons("(($unsigned(", lcons(bOp, lcons(") == ", lcons(coreVZeroLit w, lcons(") ? ", lcons(coreVZeroLit w, lcons(" : ($unsigned(", lcons(aOp, lcons(") ", lcons(op, lcons(" $unsigned(", lcons(bOp, lcons(")))", lnil))))))))))))))
+    case true => cvCatL(lcons("((", lcons(bOp, lcons(" == ", lcons(coreVZeroLit w, lcons(") ? ", lcons(coreVZeroLit w, lcons(" : (", lcons(aOp, lcons(" ", lcons(op, lcons(" ", lcons(bOp, lcons("))", lnil))))))))))))))
+}
 /// ANF rendering of one typed expression: returns (lines, operand, next temp).
 /// `None` = outside the slice-1 subset (caller falls back to the legacy printer).
 def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] =
@@ -1021,6 +1032,34 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
             }
         }
         case eInstOut(inst, port) => Some (Tuple3.mk(acc, (cvCat3(inst, "_", port)), k))
+        case eUDiv(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "/" false))
+            }
+        }
+        case eURem(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "%" false))
+            }
+        }
+        case eSIntDiv(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "/" true))
+            }
+        }
+        case eSIntRem(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "%" true))
+            }
+        }
         case _ => None
     }
 
