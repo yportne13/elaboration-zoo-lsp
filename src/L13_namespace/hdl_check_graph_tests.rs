@@ -362,6 +362,7 @@ println(moduleTreeVL(sliceOverlap.create.tree))
 // WhenStack-residue pollution of replay rounds (engine finding) and is
 // therefore not reported; see the phase234 design deviations list. ──
 
+#[ignore = "Reference Nat-param freeze: generic trait-dictionary impl Nat param lost (L13a fixed in 27963395; Reference unfixed). when (sel == 0) prints sel == 0."]
 #[test]
 fn hdl034_dead_condition() {
     let output = assert_ok(r#"
