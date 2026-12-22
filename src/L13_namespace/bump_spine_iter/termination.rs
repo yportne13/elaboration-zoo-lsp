@@ -54,6 +54,9 @@ const ALLOWLIST: &[&str] = &[
     "metaDiv", "countOnesExprAt", "designVisit",
     "bbParamsDeclStr", "bbInstItemsStr", "NonEmpty.last",
     "adder_tree",
+    // coreEvalQuery: the single recursive denotation query (hdl-core-sem),
+    // mirrored from the Reference allowlist (L13_namespace/elaboration.rs).
+    "coreEvalQuery",
 ];
 
 /// 走查器：decl 表（构造器判定）+ 自身限定键 + 模式变量层标记。
