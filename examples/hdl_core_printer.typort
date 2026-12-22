@@ -83,6 +83,31 @@ module cvTop3 {
     p := l2.o
 }
 
+// 4c. 同名不同参数化：核心打印检测到端口表不同 → 整个设计回退 legacy
+//     （否则会把 8 位的模块定义复用到 16 位实例上，静默错码）。
+module cvParamAdd[w: Nat] {
+    input a = UInt[w]
+    input b = UInt[w]
+    output o = UInt[w]
+    o := a + b
+}
+module cvParamTop {
+    input a8 = UInt[8]
+    input b8 = UInt[8]
+    input a16 = UInt[16]
+    input b16 = UInt[16]
+    output o8 = UInt[8]
+    output o16 = UInt[16]
+    let u8 = cvParamAdd.create[8]
+    u8.a := a8
+    u8.b := b8
+    let u16 = cvParamAdd.create[16]
+    u16.a := a16
+    u16.b := b16
+    o8 := u8.o
+    o16 := u16.o
+}
+
 // 5. 除法 / 取余：核心把除零定义成 0，Verilog 会出 x —— 打印时加除零 guard。
 module cvDivU4 {
     input a = UInt[4]
@@ -118,6 +143,8 @@ println("=== core printer: cvTop (hierarchy, child via core path) ===")
 println(moduleTreeVLFromCore(cvTop.create.tree))
 println("=== core printer: cvTop3 (three levels, deduped child) ===")
 println(moduleTreeVLFromCore(cvTop3.create.tree))
+println("=== core printer: cvParamTop (same name, two widths -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvParamTop.create.tree))
 println("=== core printer: cvDivU4 (guarded division) ===")
 println(moduleTreeVLFromCore(cvDivU4.create.tree))
 println("=== core printer: cvDivS4 (guarded signed division) ===")

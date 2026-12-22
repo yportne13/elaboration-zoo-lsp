@@ -1186,15 +1186,62 @@ def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
     }
 }
 
-/// Membership test over the already-emitted module names.
-def coreVNameIn(name: String, xs: List[String]): Boolean = match xs {
-    case lnil => false
-    case lcons(x, t) => match str_eq(x, name) {
-        case true => true
-        case false => coreVNameIn name t
+def coreVDirEq(a: SigDir, b: SigDir): Boolean = match a {
+    case dIn => match b {
+        case dIn => true
+        case dOut => false
+        case dInternal => false
+    }
+    case dOut => match b {
+        case dIn => false
+        case dOut => true
+        case dInternal => false
+    }
+    case dInternal => match b {
+        case dIn => false
+        case dOut => false
+        case dInternal => true
     }
 }
 
+def coreVTyEq(a: HType, b: HType): Boolean = match hTypeDecEq a b {
+    case yes(_) => true
+    case no(_) => false
+}
+
+def coreVSigEq(a: CoreSig, b: CoreSig): Boolean = match str_eq(a.name, b.name) {
+    case false => false
+    case true => match coreVDirEq a.dir b.dir {
+        case false => false
+        case true => coreVTyEq a.ty b.ty
+    }
+}
+
+/// Structural port-list equality. Used to decide whether a repeated module name
+/// really is the same module: two parameterizations of one name bake different
+/// port widths, and printing just the first would silently emit wrong Verilog.
+def coreVSigListEq(xs: List[CoreSig], ys: List[CoreSig]): Boolean = match xs {
+    case lnil => match ys {
+        case lnil => true
+        case lcons(_, _) => false
+    }
+    case lcons(a, at) => match ys {
+        case lnil => false
+        case lcons(b, bt) => match coreVSigEq a b {
+            case true => coreVSigListEq at bt
+            case false => false
+        }
+    }
+}
+
+/// Already-emitted module's port list, by module name.
+def coreVSeenSigs(name: String, seen: List[Tuple2[String, List[CoreSig]]]): Option[List[CoreSig]] = match seen {
+    case lnil => None
+    case lcons(e, t) => match str_eq(e._1, name) {
+        case true => Some e._2
+        case false => coreVSeenSigs name t
+    }
+}
 /// Instance list -> worklist entries (name, child core).
 def coreVQueueOf(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: List[Tuple2[String, CombCore]]): List[Tuple2[String, CombCore]] = match insts {
     case lnil => acc
@@ -1210,20 +1257,25 @@ def coreVQueueAppend(extra: List[Tuple2[String, CombCore]], base: List[Tuple2[St
 /// Emit every transitively instantiated module, breadth-first over the worklist.
 /// The worklist recursion is structural (termination checker friendly); module
 /// names are deduped, so a repeated instantiation prints only the first module.
-/// A module with different parameterizations under the same name still collides
-/// (same documented limitation as the legacy `designVL` registry walk).
+/// A repeated name whose PORT LIST differs (two parameterizations of one name)
+/// is NOT the same module: the walk returns `None` so the whole design falls back
+/// to the legacy printer instead of silently emitting one width for both.
 //#[trusted] instance-graph worklist: names are emitted once (dedup) and lowerValidatedCore
 // rejects cyclic instance graphs, so the walk terminates (same trust as coreEvalQuery).
-def coreVChildMods(queue: List[Tuple2[String, CombCore]], seen: List[String], acc: String): Option[String] = match queue {
+def coreVChildMods(queue: List[Tuple2[String, CombCore]], seen: List[Tuple2[String, List[CoreSig]]], acc: String): Option[String] = match queue {
     case lnil => Some acc
-    case lcons(q, rest) => match coreVNameIn q._1 seen {
-        case true => coreVChildMods rest seen acc
-        case false => match coreVL q._2 {
+    case lcons(q, rest) => match coreVSeenSigs q._1 seen {
+        case Some(old) => match coreVSigListEq old q._2.sigs {
+            case true => coreVChildMods rest seen acc
+            case false => None
+        }
+        case None => match coreVL q._2 {
             case None => None
-            case Some(m) => coreVChildMods (coreVQueueAppend (coreVQueueOf q._2.insts lnil) rest) (lcons(q._1, seen)) (cvCat2(acc, m))
+            case Some(m) => coreVChildMods (coreVQueueAppend (coreVQueueOf q._2.insts lnil) rest) (lcons(Tuple2.mk(q._1, q._2.sigs), seen)) (cvCat2(acc, m))
         }
     }
 }
+
 def moduleTreeVLFromCore(t: ModuleTree): String = match lowerCombCore (headModuleDef t.data) {
     case None => moduleTreeVL t
     case Some(c) => match coreVChildMods (coreVQueueOf c.insts lnil) lnil "" {

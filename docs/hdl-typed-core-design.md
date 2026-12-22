@@ -1772,7 +1772,16 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
 - 仍未解决：**同名不同参数化**（`myAdder[8]` 与 `myAdder[16]`）会按名字撞成一份（与 legacy `designVL` 的
   registry 走查同一已知限制）；要修得给模块名加参数签名。
 
-### 38.8 已知限制 / 下一步
+### 38.8 同名不同参数化：按端口表检测并回退
+
+- `seen` 从「模块名列表」升级为「(模块名, 端口表)」；重名时用 `coreVSigListEq` 结构比较端口（名字/方向/`HType`
+  —— 宽度用 `hTypeDecEq` 判定）。
+- 端口表相同 → 真的同一模块，跳过（仍去重）；**端口表不同**（`myAdder[8]` vs `myAdder[16]` 这种）→ 整个设计回退 legacy。
+  理由：把 8 位的定义复用到 16 位实例上是静默错码，比回退更糟。
+- 实测（`cvParamTop`）：同一设计里 `cvParamAdd.create[8]` 与 `create[16]` 并存 → 打出 legacy 文本
+  （无 `cv*` 临时名），实例行 `cvParamAdd u8 (.a(a8), .b(b8), .o(o8));`。
+
+### 38.9 已知限制 / 下一步
 
 - 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
   产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。

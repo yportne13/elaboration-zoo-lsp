@@ -116,6 +116,30 @@ fn core_printer_emits_three_levels_and_dedupes_a_repeated_child() {
 }
 
 #[test]
+fn core_printer_falls_back_when_one_name_has_two_parameterizations() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // cvParamAdd[8] and cvParamAdd[16] share a module name but bake different
+    // port widths: printing the first definition for both would be silently
+    // wrong, so the whole design falls back to the legacy text.
+    let section = out
+        .split("=== core printer: cvParamTop (same name, two widths -> legacy fallback) ===")
+        .nth(1)
+        .expect("parameterization section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    assert!(
+        section.contains("cvParamAdd u8 (.a(a8), .b(b8), .o(o8));"),
+        "legacy instance line missing: {section}"
+    );
+    assert!(
+        !section.contains("cv0"),
+        "core temps leaked into the fallback section: {section}"
+    );
+}
+
+#[test]
 fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
