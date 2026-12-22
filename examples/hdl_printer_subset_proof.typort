@@ -3,7 +3,11 @@
 //
 // Goal (docs/hdl-printer-core-design.md 2.2-2.4, 3, 4.1): prove that
 // the core-first printer's expression emission preserves the denotation
-// for the hBits+hBool operator subset that coreVL supports.
+// for the TExpr subset the product printer's coreVAnf actually renders:
+// hBits+hBool, eEq/eNeq, eUCmp (4), eSIntLit/eBitsToSInt/eSIntToBits,
+// eSIntNot/eSIntNeg, eSIntBin (6), eSIntCmp (4), constant+variable shifts,
+// eSIntResize, eUDiv/eURem/eSIntDiv/eSIntRem, eInstOut (39 of 40 constructors).
+// Only eUIntLit (not rendered by coreVAnf) emits None.
 //
 // The printer emits one assign per compound node (ANF): each node's
 // operands are already-sealed atoms (wires), and the assignment context
@@ -21,8 +25,8 @@
 //   main : emitPreserves, structural induction on e with the printability
 //          premise Eq (optIsSome (emitE e)) true, stating
 //          Eq (vevalOpt (emitE e) env) (Some (cirEval e env)).
-// Unsupported TExpr constructors emit None; their induction arm is closed
-// by 0 = 1 absurdity (no trusted, no axiom, no weakening).
+// The single unsupported TExpr constructor (eUIntLit) emits None; its induction
+// arm is closed by 0 = 1 absurdity (no trusted, no axiom, no weakening).
 // ============================================================
 
 // ---------- 1. HVal projection + sealed node semantics ----------
@@ -95,6 +99,74 @@ def vValMux[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t = match c {
         case false => b
     }
 }
+// ---------- 1b. sealed nodes: eq/cmp, SInt, shifts, div/rem ----------
+// Each helper mirrors the match shape of the corresponding cirEval arm, so
+// the L-c rule below is definitional and the node link lemma ends in rfl.
+
+def vValSIntBits[w: Nat](v: HVal (hSInt w)): Vec[Boolean] w = match v {
+    case vSInt(_, bits) => bits
+}
+
+def vValEq[t: HType](a: HVal t, b: HVal t): HVal hBool = vBool (hvalEq a b)
+def vValNeq[t: HType](a: HVal t, b: HVal t): HVal hBool = vBool ((hvalEq a b).not)
+def vValUCmp[w: Nat](op: UCmpOp, a: HVal (hBits w), b: HVal (hBits w)): HVal hBool = vBool (ucmpVal op a b)
+def vValSIntCmp[w: Nat](op: SCmpOp, a: HVal (hSInt w), b: HVal (hSInt w)): HVal hBool = vBool (scmpVal op a b)
+
+def vValBitsToSInt[w: Nat](a: HVal (hBits w)): HVal (hSInt w) = bitsToSIntVal a
+def vValSIntToBits[w: Nat](a: HVal (hSInt w)): HVal (hBits w) = sIntToBitsVal a
+
+def vValSIntNot[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = snotVal a
+def vValSIntNeg[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = snegVal a
+def vValSIntBin[w: Nat](op: SBinOp, a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = sbinVal op a b
+def vValSIntResize[w: Nat](w2: Nat, a: HVal (hSInt w)): HVal (hSInt w2) = sresizeVal a w2
+
+// Shifts: the binding names and result construction copy cirEval's arms verbatim
+// (the data constructor re-uses the index bound by the pattern, so the helper
+// is definitionally the same match cirEval's arm unfolds to at a neutral operand).
+def vValShl[w: Nat](n: Nat, a: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
+}
+def vValShr[w: Nat](n: Nat, a: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
+}
+def vValShlVar[w: Nat, s: Nat](a: HVal (hBits w), amount: HVal (hBits s)): HVal (hBits w) = match a {
+    case vBits(wa, bits) => match amount {
+        case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
+    }
+}
+def vValShrVar[w: Nat, s: Nat](a: HVal (hBits w), amount: HVal (hBits s)): HVal (hBits w) = match a {
+    case vBits(wa, bits) => match amount {
+        case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
+    }
+}
+
+def vValSIntShl[w: Nat](n: Nat, a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
+}
+def vValSIntShr[w: Nat](n: Nat, a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
+}
+def vValSIntShlVar[w: Nat, s: Nat](a: HVal (hSInt w), amount: HVal (hBits s)): HVal (hSInt w) = match a {
+    case vSInt(wa, bits) => match amount {
+        case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
+    }
+}
+def vValSIntShrVar[w: Nat, s: Nat](a: HVal (hSInt w), amount: HVal (hBits s)): HVal (hSInt w) = match a {
+    case vSInt(wa, bits) => match amount {
+        case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
+    }
+}
+
+// Instance-output indirection: the exact `<inst>_<port>` name cirEval looks up.
+// `+` on String is a trait method over string_concat; the explicit chain here is
+// definitionally that same name (checked by the L-c rule below).
+def vInstName(inst: String, port: String): String = string_concat (string_concat inst "_") port
+
+def vValUDiv[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = udivVal a b
+def vValURem[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = uremVal a b
+def vValSIntDiv[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = sdivVal a b
+def vValSIntRem[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = sremVal a b
+
 
 // ---------- 2. VExpr: typed Verilog-subset expression ----------
 // Not String: every node carries its result HType, so the denotation is
@@ -116,6 +188,30 @@ enum VExpr(t: HType) {
     vConcat[l: Nat, r: Nat](a: VExpr (hBits l), b: VExpr (hBits r)) -> VExpr (hBits (l + r))
     vResize[w: Nat](a: VExpr (hBits w), w2: Nat) -> VExpr (hBits w2)
     vMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t) -> VExpr t
+    vEq[t: HType](a: VExpr t, b: VExpr t) -> VExpr hBool
+    vNeq[t: HType](a: VExpr t, b: VExpr t) -> VExpr hBool
+    vUCmp[w: Nat](op: UCmpOp, a: VExpr (hBits w), b: VExpr (hBits w)) -> VExpr hBool
+    vSIntLit(w: Nat, bits: Vec[Boolean] w) -> VExpr (hSInt w)
+    vBitsToSInt[w: Nat](a: VExpr (hBits w)) -> VExpr (hSInt w)
+    vSIntToBits[w: Nat](a: VExpr (hSInt w)) -> VExpr (hBits w)
+    vSIntNot[w: Nat](a: VExpr (hSInt w)) -> VExpr (hSInt w)
+    vSIntNeg[w: Nat](a: VExpr (hSInt w)) -> VExpr (hSInt w)
+    vSIntBin[w: Nat](op: SBinOp, a: VExpr (hSInt w), b: VExpr (hSInt w)) -> VExpr (hSInt w)
+    vSIntCmp[w: Nat](op: SCmpOp, a: VExpr (hSInt w), b: VExpr (hSInt w)) -> VExpr hBool
+    vSIntResize[w: Nat](a: VExpr (hSInt w), w2: Nat) -> VExpr (hSInt w2)
+    vSIntShl[w: Nat](a: VExpr (hSInt w), n: Nat) -> VExpr (hSInt w)
+    vSIntShr[w: Nat](a: VExpr (hSInt w), n: Nat) -> VExpr (hSInt w)
+    vSIntShlVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s)) -> VExpr (hSInt w)
+    vSIntShrVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s)) -> VExpr (hSInt w)
+    vShl[w: Nat](a: VExpr (hBits w), n: Nat) -> VExpr (hBits w)
+    vShr[w: Nat](a: VExpr (hBits w), n: Nat) -> VExpr (hBits w)
+    vShlVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s)) -> VExpr (hBits w)
+    vShrVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s)) -> VExpr (hBits w)
+    vUDiv[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w)) -> VExpr (hBits w)
+    vURem[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w)) -> VExpr (hBits w)
+    vSIntDiv[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w)) -> VExpr (hSInt w)
+    vSIntRem[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w)) -> VExpr (hSInt w)
+    vInstOut[t: HType](inst: String, port: String) -> VExpr t
 }
 
 // ---------- 3. sealed evaluator ----------
@@ -138,6 +234,30 @@ def veval[t: HType](e: VExpr t, env: CoreEnv): HVal t = match e {
     case vConcat(a, b) => vValConcat (veval a env) (veval b env)
     case vResize(a, w2) => vValResize w2 (veval a env)
     case vMux(c, a, b) => vValMux (veval c env) (veval a env) (veval b env)
+    case vEq(a, b) => vValEq (veval a env) (veval b env)
+    case vNeq(a, b) => vValNeq (veval a env) (veval b env)
+    case vUCmp(op, a, b) => vValUCmp op (veval a env) (veval b env)
+    case vSIntLit(w, bits) => vSInt(w, bits)
+    case vBitsToSInt(a) => vValBitsToSInt (veval a env)
+    case vSIntToBits(a) => vValSIntToBits (veval a env)
+    case vSIntNot(a) => vValSIntNot (veval a env)
+    case vSIntNeg(a) => vValSIntNeg (veval a env)
+    case vSIntBin(op, a, b) => vValSIntBin op (veval a env) (veval b env)
+    case vSIntCmp(op, a, b) => vValSIntCmp op (veval a env) (veval b env)
+    case vSIntResize(a, w2) => vValSIntResize w2 (veval a env)
+    case vSIntShl(a, n) => vValSIntShl n (veval a env)
+    case vSIntShr(a, n) => vValSIntShr n (veval a env)
+    case vSIntShlVar(a, amount) => vValSIntShlVar (veval a env) (veval amount env)
+    case vSIntShrVar(a, amount) => vValSIntShrVar (veval a env) (veval amount env)
+    case vShl(a, n) => vValShl n (veval a env)
+    case vShr(a, n) => vValShr n (veval a env)
+    case vShlVar(a, amount) => vValShlVar (veval a env) (veval amount env)
+    case vShrVar(a, amount) => vValShrVar (veval a env) (veval amount env)
+    case vUDiv(a, b) => vValUDiv (veval a env) (veval b env)
+    case vURem(a, b) => vValURem (veval a env) (veval b env)
+    case vSIntDiv(a, b) => vValSIntDiv (veval a env) (veval b env)
+    case vSIntRem(a, b) => vValSIntRem (veval a env) (veval b env)
+    case vInstOut(inst, port) => env t (vInstName inst port)
 }
 
 // ---------- 4. Option plumbing + Boolean absurdity ----------
@@ -194,6 +314,30 @@ def mVConcat[l: Nat, r: Nat](a: VExpr (hBits l), b: VExpr (hBits r)): VExpr (hBi
 def mVResize[w: Nat](w2: Nat, a: VExpr (hBits w)): VExpr (hBits w2) = vResize a w2
 def mVMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t): VExpr t = vMux c a b
 
+// eq/cmp + SInt/shift/div wrappers: the emitter rule is an optMap of these.
+def mkVEq[t: HType](a: VExpr t, b: VExpr t): VExpr hBool = vEq a b
+def mkVNeq[t: HType](a: VExpr t, b: VExpr t): VExpr hBool = vNeq a b
+def mkVUCmp[w: Nat](op: UCmpOp, a: VExpr (hBits w), b: VExpr (hBits w)): VExpr hBool = vUCmp op a b
+def mVBitsToSInt[w: Nat](a: VExpr (hBits w)): VExpr (hSInt w) = vBitsToSInt a
+def mVSIntToBits[w: Nat](a: VExpr (hSInt w)): VExpr (hBits w) = vSIntToBits a
+def mVSIntNot[w: Nat](a: VExpr (hSInt w)): VExpr (hSInt w) = vSIntNot a
+def mVSIntNeg[w: Nat](a: VExpr (hSInt w)): VExpr (hSInt w) = vSIntNeg a
+def mVSIntBin[w: Nat](op: SBinOp, a: VExpr (hSInt w), b: VExpr (hSInt w)): VExpr (hSInt w) = vSIntBin op a b
+def mVSIntCmp[w: Nat](op: SCmpOp, a: VExpr (hSInt w), b: VExpr (hSInt w)): VExpr hBool = vSIntCmp op a b
+def mVSIntResize[w: Nat, w2: Nat](w2: Nat, a: VExpr (hSInt w)): VExpr (hSInt w2) = vSIntResize a w2
+def mVSIntShl[w: Nat](n: Nat, a: VExpr (hSInt w)): VExpr (hSInt w) = vSIntShl a n
+def mVSIntShr[w: Nat](n: Nat, a: VExpr (hSInt w)): VExpr (hSInt w) = vSIntShr a n
+def mVSIntShlVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s)): VExpr (hSInt w) = vSIntShlVar a amount
+def mVSIntShrVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s)): VExpr (hSInt w) = vSIntShrVar a amount
+def mVShl[w: Nat](n: Nat, a: VExpr (hBits w)): VExpr (hBits w) = vShl a n
+def mVShr[w: Nat](n: Nat, a: VExpr (hBits w)): VExpr (hBits w) = vShr a n
+def mVShlVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s)): VExpr (hBits w) = vShlVar a amount
+def mVShrVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s)): VExpr (hBits w) = vShrVar a amount
+def mVUDiv[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w)): VExpr (hBits w) = vUDiv a b
+def mVURem[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w)): VExpr (hBits w) = vURem a b
+def mVSIntDiv[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w)): VExpr (hSInt w) = vSIntDiv a b
+def mVSIntRem[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w)): VExpr (hSInt w) = vSIntRem a b
+
 def emitE[t: HType](e: TExpr t): Option[VExpr t] = match e {
     case eBool(b) => Some(vBoolLit b)
     case eBitsLit(w, bits) => Some(vBitsLit(w, bits))
@@ -210,6 +354,30 @@ def emitE[t: HType](e: TExpr t): Option[VExpr t] = match e {
     case eConcat(a, b) => optPairMap mVConcat (emitE a) (emitE b)
     case eResize(a, w2) => optMapOne (mVResize w2) (emitE a)
     case eMux(c, a, b) => optTripleMap mVMux (emitE c) (emitE a) (emitE b)
+    case eEq(a, b) => optPairMap mkVEq (emitE a) (emitE b)
+    case eNeq(a, b) => optPairMap mkVNeq (emitE a) (emitE b)
+    case eUCmp(op, a, b) => optPairMap (mkVUCmp op) (emitE a) (emitE b)
+    case eSIntLit(w, bits) => Some(vSIntLit(w, bits))
+    case eBitsToSInt(a) => optMapOne mVBitsToSInt (emitE a)
+    case eSIntToBits(a) => optMapOne mVSIntToBits (emitE a)
+    case eSIntNot(a) => optMapOne mVSIntNot (emitE a)
+    case eSIntNeg(a) => optMapOne mVSIntNeg (emitE a)
+    case eSIntBin(op, a, b) => optPairMap (mVSIntBin op) (emitE a) (emitE b)
+    case eSIntCmp(op, a, b) => optPairMap (mVSIntCmp op) (emitE a) (emitE b)
+    case eSIntResize(a, w2) => optMapOne (mVSIntResize w2) (emitE a)
+    case eSIntShl(a, n) => optMapOne (mVSIntShl n) (emitE a)
+    case eSIntShr(a, n) => optMapOne (mVSIntShr n) (emitE a)
+    case eSIntShlVar(a, amount) => optPairMap mVSIntShlVar (emitE a) (emitE amount)
+    case eSIntShrVar(a, amount) => optPairMap mVSIntShrVar (emitE a) (emitE amount)
+    case eShl(a, n) => optMapOne (mVShl n) (emitE a)
+    case eShr(a, n) => optMapOne (mVShr n) (emitE a)
+    case eShlVar(a, amount) => optPairMap mVShlVar (emitE a) (emitE amount)
+    case eShrVar(a, amount) => optPairMap mVShrVar (emitE a) (emitE amount)
+    case eUDiv(a, b) => optPairMap mVUDiv (emitE a) (emitE b)
+    case eURem(a, b) => optPairMap mVURem (emitE a) (emitE b)
+    case eSIntDiv(a, b) => optPairMap mVSIntDiv (emitE a) (emitE b)
+    case eSIntRem(a, b) => optPairMap mVSIntRem (emitE a) (emitE b)
+    case eInstOut(inst, port) => Some(vInstOut(inst, port))
     case _ => None
 }
 
@@ -256,6 +424,60 @@ def L_eResize[w: Nat](a: VExpr (hBits w), w2: Nat, env: CoreEnv):
 def L_eMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t, env: CoreEnv):
     Eq (veval (vMux c a b) env) (vValMux (veval c env) (veval a env) (veval b env)) = rfl
 
+// ---------- 6b. L-c rules: eq/cmp, SInt, shifts, div/rem ----------
+// Each states the VExpr node's denotation as the helper cirEval uses for the
+// same constructor; every one is rfl (veval's arm is that helper on atoms).
+
+def L_eEq[t: HType](a: VExpr t, b: VExpr t, env: CoreEnv):
+    Eq (veval (vEq a b) env) (vValEq (veval a env) (veval b env)) = rfl
+def L_eNeq[t: HType](a: VExpr t, b: VExpr t, env: CoreEnv):
+    Eq (veval (vNeq a b) env) (vValNeq (veval a env) (veval b env)) = rfl
+def L_eUCmp[w: Nat](op: UCmpOp, a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vUCmp op a b) env) (vValUCmp op (veval a env) (veval b env)) = rfl
+def L_eSIntLit[w: Nat](bits: Vec[Boolean] w, env: CoreEnv):
+    Eq (veval (vSIntLit(w, bits)) env) (vSInt(w, bits)) = rfl
+def L_eBitsToSInt[w: Nat](a: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vBitsToSInt a) env) (vValBitsToSInt (veval a env)) = rfl
+def L_eSIntToBits[w: Nat](a: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntToBits a) env) (vValSIntToBits (veval a env)) = rfl
+def L_eSIntNot[w: Nat](a: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntNot a) env) (vValSIntNot (veval a env)) = rfl
+def L_eSIntNeg[w: Nat](a: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntNeg a) env) (vValSIntNeg (veval a env)) = rfl
+def L_eSIntBin[w: Nat](op: SBinOp, a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntBin op a b) env) (vValSIntBin op (veval a env) (veval b env)) = rfl
+def L_eSIntCmp[w: Nat](op: SCmpOp, a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntCmp op a b) env) (vValSIntCmp op (veval a env) (veval b env)) = rfl
+def L_eSIntShl[w: Nat](a: VExpr (hSInt w), n: Nat, env: CoreEnv):
+    Eq (veval (vSIntShl a n) env) (vValSIntShl n (veval a env)) = rfl
+def L_eSIntShr[w: Nat](a: VExpr (hSInt w), n: Nat, env: CoreEnv):
+    Eq (veval (vSIntShr a n) env) (vValSIntShr n (veval a env)) = rfl
+def L_eSIntShlVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s), env: CoreEnv):
+    Eq (veval (vSIntShlVar a amount) env) (vValSIntShlVar (veval a env) (veval amount env)) = rfl
+def L_eSIntShrVar[w: Nat, s: Nat](a: VExpr (hSInt w), amount: VExpr (hBits s), env: CoreEnv):
+    Eq (veval (vSIntShrVar a amount) env) (vValSIntShrVar (veval a env) (veval amount env)) = rfl
+def L_eSIntResize[w: Nat](a: VExpr (hSInt w), w2: Nat, env: CoreEnv):
+    Eq (veval (vSIntResize a w2) env) (vValSIntResize w2 (veval a env)) = rfl
+def L_eShl[w: Nat](a: VExpr (hBits w), n: Nat, env: CoreEnv):
+    Eq (veval (vShl a n) env) (vValShl n (veval a env)) = rfl
+def L_eShr[w: Nat](a: VExpr (hBits w), n: Nat, env: CoreEnv):
+    Eq (veval (vShr a n) env) (vValShr n (veval a env)) = rfl
+def L_eShlVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s), env: CoreEnv):
+    Eq (veval (vShlVar a amount) env) (vValShlVar (veval a env) (veval amount env)) = rfl
+def L_eShrVar[w: Nat, s: Nat](a: VExpr (hBits w), amount: VExpr (hBits s), env: CoreEnv):
+    Eq (veval (vShrVar a amount) env) (vValShrVar (veval a env) (veval amount env)) = rfl
+def L_eUDiv[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vUDiv a b) env) (vValUDiv (veval a env) (veval b env)) = rfl
+def L_eURem[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vURem a b) env) (vValURem (veval a env) (veval b env)) = rfl
+def L_eSIntDiv[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntDiv a b) env) (vValSIntDiv (veval a env) (veval b env)) = rfl
+def L_eSIntRem[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (veval (vSIntRem a b) env) (vValSIntRem (veval a env) (veval b env)) = rfl
+
+def L_eInstOut[t: HType](inst: String, port: String, env: CoreEnv):
+    Eq (veval (vInstOut[t](inst, port)) env) (env t (vInstName inst port)) = rfl
+
 // ---------- 7. L-eUBin, six operators: bitsAdd/bitsSub/bitsOr/... ----------
 
 // The bit-level view of ubinVal: operands are already atoms (vBits).
@@ -293,6 +515,43 @@ def L_eUBin_ubOr[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
 def L_eUBin_ubXor[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
     Eq (vValBits (veval (vUBin ubXor a b) env)) (bitsXor (vValBits (veval a env)) (vValBits (veval b env))) =
     trans (L_eUBinBits ubXor a b env) rfl
+
+// ---------- 7b. SInt binary: the bit-level view (six operators) ----------
+
+def sbinValBits[w: Nat](op: SBinOp, va: HVal (hSInt w), vb: HVal (hSInt w)):
+    Eq (vValSIntBits (vValSIntBin op va vb)) (sbinBits op (vValSIntBits va) (vValSIntBits vb)) = match va {
+        case vSInt(_, xa) => match vb {
+            case vSInt(_, xb) => rfl
+        }
+    }
+
+def L_eSIntBinBits[w: Nat](op: SBinOp, a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin op a b) env)) (sbinBits op (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (cong (v => vValSIntBits v) (L_eSIntBin op a b env)) (sbinValBits op (veval a env) (veval b env))
+
+def L_eSIntBin_sbAdd[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbAdd a b) env)) (bitsAdd (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (L_eSIntBinBits sbAdd a b env) rfl
+
+def L_eSIntBin_sbSub[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbSub a b) env)) (bitsSub (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (L_eSIntBinBits sbSub a b env) rfl
+
+def L_eSIntBin_sbMul[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbMul a b) env)) (natToBits[w] ((bitsToNat (vValSIntBits (veval a env))) * (bitsToNat (vValSIntBits (veval b env))))) =
+    trans (L_eSIntBinBits sbMul a b env) rfl
+
+def L_eSIntBin_sbAnd[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbAnd a b) env)) (bitsAnd (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (L_eSIntBinBits sbAnd a b env) rfl
+
+def L_eSIntBin_sbOr[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbOr a b) env)) (bitsOr (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (L_eSIntBinBits sbOr a b env) rfl
+
+def L_eSIntBin_sbXor[w: Nat](a: VExpr (hSInt w), b: VExpr (hSInt w), env: CoreEnv):
+    Eq (vValSIntBits (veval (vSIntBin sbXor a b) env)) (bitsXor (vValSIntBits (veval a env)) (vValSIntBits (veval b env))) =
+    trans (L_eSIntBinBits sbXor a b env) rfl
 
 // ---------- 8. Option-level composition: the emitter's link rules ----------
 // `vevalOpt (optMap.. f opts) env` = the same map over the operands' values.
@@ -376,6 +635,94 @@ def vevalOptTripleMux[t: HType](f: VExpr hBool -> VExpr t -> VExpr t -> VExpr t,
         }
         case None => rfl
     }
+def vevalOptOneSInt[w: Nat](f: VExpr (hSInt w) -> VExpr (hSInt w), g: HVal (hSInt w) -> HVal (hSInt w), oa: Option[VExpr (hSInt w)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneSIntToBits[w: Nat](f: VExpr (hSInt w) -> VExpr (hBits w), g: HVal (hSInt w) -> HVal (hBits w), oa: Option[VExpr (hSInt w)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneBitsToSInt[w: Nat](f: VExpr (hBits w) -> VExpr (hSInt w), g: HVal (hBits w) -> HVal (hSInt w), oa: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneSIntResize[w: Nat, w2: Nat](f: VExpr (hSInt w) -> VExpr (hSInt w2), g: HVal (hSInt w) -> HVal (hSInt w2), oa: Option[VExpr (hSInt w)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptPairEq[t: HType](f: VExpr t -> VExpr t -> VExpr hBool, g: HVal t -> HVal t -> HVal hBool, oa: Option[VExpr t], ob: Option[VExpr t], env: CoreEnv,
+        h: (a: VExpr t) -> (b: VExpr t) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairUCmp[w: Nat](f: VExpr (hBits w) -> VExpr (hBits w) -> VExpr hBool, g: HVal (hBits w) -> HVal (hBits w) -> HVal hBool, oa: Option[VExpr (hBits w)], ob: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> (b: VExpr (hBits w)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairSInt[w: Nat](f: VExpr (hSInt w) -> VExpr (hSInt w) -> VExpr (hSInt w), g: HVal (hSInt w) -> HVal (hSInt w) -> HVal (hSInt w), oa: Option[VExpr (hSInt w)], ob: Option[VExpr (hSInt w)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> (b: VExpr (hSInt w)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairSIntCmp[w: Nat](f: VExpr (hSInt w) -> VExpr (hSInt w) -> VExpr hBool, g: HVal (hSInt w) -> HVal (hSInt w) -> HVal hBool, oa: Option[VExpr (hSInt w)], ob: Option[VExpr (hSInt w)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> (b: VExpr (hSInt w)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairShlVar[w: Nat, s: Nat](f: VExpr (hBits w) -> VExpr (hBits s) -> VExpr (hBits w), g: HVal (hBits w) -> HVal (hBits s) -> HVal (hBits w), oa: Option[VExpr (hBits w)], ob: Option[VExpr (hBits s)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> (b: VExpr (hBits s)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairSIntShlVar[w: Nat, s: Nat](f: VExpr (hSInt w) -> VExpr (hBits s) -> VExpr (hSInt w), g: HVal (hSInt w) -> HVal (hBits s) -> HVal (hSInt w), oa: Option[VExpr (hSInt w)], ob: Option[VExpr (hBits s)], env: CoreEnv,
+        h: (a: VExpr (hSInt w)) -> (b: VExpr (hBits s)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
 
 // ---------- 9. Option congruence (rewrite the operand value-equalities) ----------
 
@@ -510,6 +857,105 @@ def emitStepMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t, env: CoreEnv, 
     Eq (vevalOpt (optTripleMap mVMux (emitE c) (emitE a) (emitE b)) env) (Some (cirEval (eMux(c, a, b)) env)) =
     trans (vevalOptTripleMux mVMux vValMux (emitE c) (emitE a) (emitE b) env (x => y => z => rfl)) (trans (optTripleMapCong vValMux (vevalOpt (emitE c) env) (Some (cirEval c env)) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ihc iha ihb) rfl)
 
+// ---------- 12b. per-node link lemmas: eq/cmp, SInt, shifts, div/rem ----------
+// Same shape as the section above: the emitter's arm is the optMap shown on
+// the left; the induction hypotheses replace each operand's emission with
+// Some of its core denotation; the final rfl is the L-c rule at the sealed
+// operand values (vVal.. mirrors the cirEval arm definitionally).
+
+def emitStepEq[t: HType](a: TExpr t, b: TExpr t, env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mkVEq (emitE a) (emitE b)) env) (Some (cirEval (eEq(a, b)) env)) =
+    trans (vevalOptPairEq mkVEq vValEq (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValEq (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepNeq[t: HType](a: TExpr t, b: TExpr t, env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mkVNeq (emitE a) (emitE b)) env) (Some (cirEval (eNeq(a, b)) env)) =
+    trans (vevalOptPairEq mkVNeq vValNeq (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValNeq (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepUCmp[w: Nat](op: UCmpOp, a: TExpr (hBits w), b: TExpr (hBits w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap (mkVUCmp op) (emitE a) (emitE b)) env) (Some (cirEval (eUCmp[w](op, a, b)) env)) =
+    trans (vevalOptPairUCmp (mkVUCmp op) (vValUCmp op) (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong (vValUCmp op) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepBitsToSInt[w: Nat](a: TExpr (hBits w), env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mVBitsToSInt (emitE a)) env) (Some (cirEval (eBitsToSInt[w](a)) env)) =
+    trans (vevalOptOneBitsToSInt mVBitsToSInt vValBitsToSInt (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValBitsToSInt z) ih) rfl)
+
+def emitStepSIntToBits[w: Nat](a: TExpr (hSInt w), env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mVSIntToBits (emitE a)) env) (Some (cirEval (eSIntToBits[w](a)) env)) =
+    trans (vevalOptOneSIntToBits mVSIntToBits vValSIntToBits (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValSIntToBits z) ih) rfl)
+
+def emitStepSIntNot[w: Nat](a: TExpr (hSInt w), env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mVSIntNot (emitE a)) env) (Some (cirEval (eSIntNot[w](a)) env)) =
+    trans (vevalOptOneSInt mVSIntNot vValSIntNot (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValSIntNot z) ih) rfl)
+
+def emitStepSIntNeg[w: Nat](a: TExpr (hSInt w), env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mVSIntNeg (emitE a)) env) (Some (cirEval (eSIntNeg[w](a)) env)) =
+    trans (vevalOptOneSInt mVSIntNeg vValSIntNeg (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValSIntNeg z) ih) rfl)
+
+def emitStepSIntBin[w: Nat](op: SBinOp, a: TExpr (hSInt w), b: TExpr (hSInt w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap (mVSIntBin op) (emitE a) (emitE b)) env) (Some (cirEval (eSIntBin[w](op, a, b)) env)) =
+    trans (vevalOptPairSInt (mVSIntBin op) (vValSIntBin op) (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong (vValSIntBin op) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepSIntCmp[w: Nat](op: SCmpOp, a: TExpr (hSInt w), b: TExpr (hSInt w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap (mVSIntCmp op) (emitE a) (emitE b)) env) (Some (cirEval (eSIntCmp[w](op, a, b)) env)) =
+    trans (vevalOptPairSIntCmp (mVSIntCmp op) (vValSIntCmp op) (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong (vValSIntCmp op) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepSIntResize[w: Nat](a: TExpr (hSInt w), w2: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVSIntResize w2) (emitE a)) env) (Some (cirEval (eSIntResize[w](a, w2)) env)) =
+    trans (vevalOptOneSIntResize (mVSIntResize w2) (vValSIntResize w2) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValSIntResize w2) z) ih) rfl)
+
+def emitStepSIntShl[w: Nat](a: TExpr (hSInt w), n: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVSIntShl n) (emitE a)) env) (Some (cirEval (eSIntShl[w](a, n)) env)) =
+    trans (vevalOptOneSInt (mVSIntShl n) (vValSIntShl n) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValSIntShl n) z) ih) rfl)
+
+def emitStepSIntShr[w: Nat](a: TExpr (hSInt w), n: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVSIntShr n) (emitE a)) env) (Some (cirEval (eSIntShr[w](a, n)) env)) =
+    trans (vevalOptOneSInt (mVSIntShr n) (vValSIntShr n) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValSIntShr n) z) ih) rfl)
+
+def emitStepSIntShlVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE amount) env) (Some (cirEval amount env))):
+    Eq (vevalOpt (optPairMap mVSIntShlVar (emitE a) (emitE amount)) env) (Some (cirEval (eSIntShlVar(a, amount)) env)) =
+    trans (vevalOptPairSIntShlVar mVSIntShlVar vValSIntShlVar (emitE a) (emitE amount) env (x => y => rfl)) (trans (optPairMapCong vValSIntShlVar (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE amount) env) (Some (cirEval amount env)) ih1 ih2) rfl)
+
+def emitStepSIntShrVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE amount) env) (Some (cirEval amount env))):
+    Eq (vevalOpt (optPairMap mVSIntShrVar (emitE a) (emitE amount)) env) (Some (cirEval (eSIntShrVar(a, amount)) env)) =
+    trans (vevalOptPairSIntShlVar mVSIntShrVar vValSIntShrVar (emitE a) (emitE amount) env (x => y => rfl)) (trans (optPairMapCong vValSIntShrVar (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE amount) env) (Some (cirEval amount env)) ih1 ih2) rfl)
+
+def emitStepShl[w: Nat](a: TExpr (hBits w), n: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVShl n) (emitE a)) env) (Some (cirEval (eShl[w](a, n)) env)) =
+    trans (vevalOptOneBits (mVShl n) (vValShl n) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValShl n) z) ih) rfl)
+
+def emitStepShr[w: Nat](a: TExpr (hBits w), n: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVShr n) (emitE a)) env) (Some (cirEval (eShr[w](a, n)) env)) =
+    trans (vevalOptOneBits (mVShr n) (vValShr n) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValShr n) z) ih) rfl)
+
+def emitStepShlVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE amount) env) (Some (cirEval amount env))):
+    Eq (vevalOpt (optPairMap mVShlVar (emitE a) (emitE amount)) env) (Some (cirEval (eShlVar(a, amount)) env)) =
+    trans (vevalOptPairShlVar mVShlVar vValShlVar (emitE a) (emitE amount) env (x => y => rfl)) (trans (optPairMapCong vValShlVar (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE amount) env) (Some (cirEval amount env)) ih1 ih2) rfl)
+
+def emitStepShrVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE amount) env) (Some (cirEval amount env))):
+    Eq (vevalOpt (optPairMap mVShrVar (emitE a) (emitE amount)) env) (Some (cirEval (eShrVar(a, amount)) env)) =
+    trans (vevalOptPairShlVar mVShrVar vValShrVar (emitE a) (emitE amount) env (x => y => rfl)) (trans (optPairMapCong vValShrVar (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE amount) env) (Some (cirEval amount env)) ih1 ih2) rfl)
+
+def emitStepUDiv[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mVUDiv (emitE a) (emitE b)) env) (Some (cirEval (eUDiv[w](a, b)) env)) =
+    trans (vevalOptPairBits mVUDiv vValUDiv (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValUDiv (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepURem[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mVURem (emitE a) (emitE b)) env) (Some (cirEval (eURem[w](a, b)) env)) =
+    trans (vevalOptPairBits mVURem vValURem (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValURem (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepSIntDiv[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mVSIntDiv (emitE a) (emitE b)) env) (Some (cirEval (eSIntDiv[w](a, b)) env)) =
+    trans (vevalOptPairSInt mVSIntDiv vValSIntDiv (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValSIntDiv (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepSIntRem[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mVSIntRem (emitE a) (emitE b)) env) (Some (cirEval (eSIntRem[w](a, b)) env)) =
+    trans (vevalOptPairSInt mVSIntRem vValSIntRem (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValSIntRem (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+// eInstOut has no operand emission: it is a sealed env lookup of `inst_port`,
+// so the link is definitional (the L-c rule applied at the empty operand list).
+def emitStepInstOut[t: HType](inst: String, port: String, env: CoreEnv):
+    Eq (vevalOpt (Some(vInstOut(inst, port))) env) (Some (cirEval (eInstOut[t](inst, port)) env)) = rfl
+
 // ---------- 13. main: emitPreserves (structural induction on e) ----------
 // Statement: if emitE e = Some v (captured by the printability premise
 // isSome (emitE e) = true), then the VExpr denotation of the emitted tree
@@ -536,30 +982,30 @@ def emitPreserves[t: HType](e: TExpr t, env: CoreEnv, h: Eq (optIsSome (emitE e)
         case eResize(a, w2) => emitStepResize a w2 env (emitPreserves a env (optSomeOne (mVResize w2) (emitE a) h))
         case eMux(c, a, b) => emitStepMux c a b env (emitPreserves c env (optSomeTripleL mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves a env (optSomeTripleM mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves b env (optSomeTripleR mVMux (emitE c) (emitE a) (emitE b) h))
         case eUIntLit(_, _) => absurd (falseNotTrue h)
-        case eSIntLit(_, _) => absurd (falseNotTrue h)
-        case eEq(_, _) => absurd (falseNotTrue h)
-        case eNeq(_, _) => absurd (falseNotTrue h)
-        case eUCmp(_, _, _) => absurd (falseNotTrue h)
-        case eShl(_, _) => absurd (falseNotTrue h)
-        case eShr(_, _) => absurd (falseNotTrue h)
-        case eShlVar(_, _) => absurd (falseNotTrue h)
-        case eShrVar(_, _) => absurd (falseNotTrue h)
-        case eSIntShl(_, _) => absurd (falseNotTrue h)
-        case eSIntShr(_, _) => absurd (falseNotTrue h)
-        case eSIntShlVar(_, _) => absurd (falseNotTrue h)
-        case eSIntShrVar(_, _) => absurd (falseNotTrue h)
-        case eSIntNot(_) => absurd (falseNotTrue h)
-        case eSIntNeg(_) => absurd (falseNotTrue h)
-        case eSIntBin(_, _, _) => absurd (falseNotTrue h)
-        case eSIntCmp(_, _, _) => absurd (falseNotTrue h)
-        case eSIntResize(_, _) => absurd (falseNotTrue h)
-        case eBitsToSInt(_) => absurd (falseNotTrue h)
-        case eSIntToBits(_) => absurd (falseNotTrue h)
-        case eUDiv(_, _) => absurd (falseNotTrue h)
-        case eURem(_, _) => absurd (falseNotTrue h)
-        case eSIntDiv(_, _) => absurd (falseNotTrue h)
-        case eSIntRem(_, _) => absurd (falseNotTrue h)
-        case eInstOut(_, _) => absurd (falseNotTrue h)
+        case eSIntLit(w, bits) => rfl
+        case eEq(a, b) => emitStepEq a b env (emitPreserves a env (optSomePairL mkVEq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVEq (emitE a) (emitE b) h))
+        case eNeq(a, b) => emitStepNeq a b env (emitPreserves a env (optSomePairL mkVNeq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVNeq (emitE a) (emitE b) h))
+        case eUCmp(op, a, b) => emitStepUCmp op a b env (emitPreserves a env (optSomePairL (mkVUCmp op) (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR (mkVUCmp op) (emitE a) (emitE b) h))
+        case eShl(a, n) => emitStepShl a n env (emitPreserves a env (optSomeOne (mVShl n) (emitE a) h))
+        case eShr(a, n) => emitStepShr a n env (emitPreserves a env (optSomeOne (mVShr n) (emitE a) h))
+        case eShlVar(a, amount) => emitStepShlVar a amount env (emitPreserves a env (optSomePairL mVShlVar (emitE a) (emitE amount) h)) (emitPreserves amount env (optSomePairR mVShlVar (emitE a) (emitE amount) h))
+        case eShrVar(a, amount) => emitStepShrVar a amount env (emitPreserves a env (optSomePairL mVShrVar (emitE a) (emitE amount) h)) (emitPreserves amount env (optSomePairR mVShrVar (emitE a) (emitE amount) h))
+        case eSIntShl(a, n) => emitStepSIntShl a n env (emitPreserves a env (optSomeOne (mVSIntShl n) (emitE a) h))
+        case eSIntShr(a, n) => emitStepSIntShr a n env (emitPreserves a env (optSomeOne (mVSIntShr n) (emitE a) h))
+        case eSIntShlVar(a, amount) => emitStepSIntShlVar a amount env (emitPreserves a env (optSomePairL mVSIntShlVar (emitE a) (emitE amount) h)) (emitPreserves amount env (optSomePairR mVSIntShlVar (emitE a) (emitE amount) h))
+        case eSIntShrVar(a, amount) => emitStepSIntShrVar a amount env (emitPreserves a env (optSomePairL mVSIntShrVar (emitE a) (emitE amount) h)) (emitPreserves amount env (optSomePairR mVSIntShrVar (emitE a) (emitE amount) h))
+        case eSIntNot(a) => emitStepSIntNot a env (emitPreserves a env (optSomeOne mVSIntNot (emitE a) h))
+        case eSIntNeg(a) => emitStepSIntNeg a env (emitPreserves a env (optSomeOne mVSIntNeg (emitE a) h))
+        case eSIntBin(op, a, b) => emitStepSIntBin op a b env (emitPreserves a env (optSomePairL (mVSIntBin op) (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR (mVSIntBin op) (emitE a) (emitE b) h))
+        case eSIntCmp(op, a, b) => emitStepSIntCmp op a b env (emitPreserves a env (optSomePairL (mVSIntCmp op) (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR (mVSIntCmp op) (emitE a) (emitE b) h))
+        case eSIntResize(a, w2) => emitStepSIntResize a w2 env (emitPreserves a env (optSomeOne (mVSIntResize w2) (emitE a) h))
+        case eBitsToSInt(a) => emitStepBitsToSInt a env (emitPreserves a env (optSomeOne mVBitsToSInt (emitE a) h))
+        case eSIntToBits(a) => emitStepSIntToBits a env (emitPreserves a env (optSomeOne mVSIntToBits (emitE a) h))
+        case eUDiv(a, b) => emitStepUDiv a b env (emitPreserves a env (optSomePairL mVUDiv (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mVUDiv (emitE a) (emitE b) h))
+        case eURem(a, b) => emitStepURem a b env (emitPreserves a env (optSomePairL mVURem (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mVURem (emitE a) (emitE b) h))
+        case eSIntDiv(a, b) => emitStepSIntDiv a b env (emitPreserves a env (optSomePairL mVSIntDiv (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mVSIntDiv (emitE a) (emitE b) h))
+        case eSIntRem(a, b) => emitStepSIntRem a b env (emitPreserves a env (optSomePairL mVSIntRem (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mVSIntRem (emitE a) (emitE b) h))
+        case eInstOut(inst, port) => emitStepInstOut inst port env
     }
 
 // ---------- 14. end-to-end instances (closed, rfl) ----------
@@ -628,6 +1074,135 @@ def exAddClosed: TExpr (hBits 4) =
 def exAddClosed_correct:
     Eq (vevalOpt (emitE exAddClosed) envZero) (Some (vBits(4, bitsAdd (natToBits[4] 13) (natToBits[4] 11)))) = rfl
 
+// ---------- 14b. end-to-end instances for the extended subset ----------
+// Same discipline as 14: parametric raw 4-bit vectors, so the statement is the
+// emitted tree's denotation written with the same helper cirEval uses.
+
+def exEq(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eEq(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool (hvalEq (vBits(4, a)) (vBits(4, b))))) = rfl
+
+def exNeq(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eNeq(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool ((hvalEq (vBits(4, a)) (vBits(4, b))).not))) = rfl
+
+def exUCmpLt(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUCmp[4](ucLt, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool (ucmpBits ucLt a b))) = rfl
+
+def exUCmpLe(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUCmp[4](ucLe, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool (ucmpBits ucLe a b))) = rfl
+
+def exUCmpGt(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUCmp[4](ucGt, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool (ucmpBits ucGt a b))) = rfl
+
+def exUCmpGe(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUCmp[4](ucGe, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBool (ucmpBits ucGe a b))) = rfl
+
+def exSIntLit3:
+    Eq (vevalOpt (emitE (eSIntLit(4, natToBits[4] 3))) envZero) (Some (vSInt(4, natToBits[4] 3))) = rfl
+
+def exBitsToSInt(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eBitsToSInt(eBitsLit(4, a)))) envZero) (Some (vSInt(4, a))) = rfl
+
+def exSIntToBits(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntToBits(eSIntLit(4, a)))) envZero) (Some (vBits(4, a))) = rfl
+
+def exSIntNot(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntNot(eSIntLit(4, a)))) envZero) (Some (vSInt(4, bitsNot a))) = rfl
+
+def exSIntNeg(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntNeg(eSIntLit(4, a)))) envZero) (Some (vSInt(4, snegBits a))) = rfl
+
+def exSIntBinAdd(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbAdd, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, bitsAdd a b))) = rfl
+
+def exSIntBinSub(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbSub, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, bitsSub a b))) = rfl
+
+def exSIntBinMul(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbMul, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, natToBits[4] ((bitsToNat a) * (bitsToNat b))))) = rfl
+
+def exSIntBinAnd(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbAnd, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, bitsAnd a b))) = rfl
+
+def exSIntBinOr(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbOr, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, bitsOr a b))) = rfl
+
+def exSIntBinXor(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbXor, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, bitsXor a b))) = rfl
+
+def exSIntCmpLt(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntCmp[4](scLt, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vBool (scmpBool scLt a b))) = rfl
+
+def exSIntCmpLe(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntCmp[4](scLe, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vBool (scmpBool scLe a b))) = rfl
+
+def exSIntCmpGt(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntCmp[4](scGt, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vBool (scmpBool scGt a b))) = rfl
+
+def exSIntCmpGe(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntCmp[4](scGe, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vBool (scmpBool scGe a b))) = rfl
+
+def exSIntResize(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntResize(eSIntLit(4, a), 8))) envZero) (Some (vSInt(8, resizeSBits a 8))) = rfl
+
+def exShl(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eShl(eBitsLit(4, a), 2))) envZero) (Some (vBits(4, shiftLeftBits a 2))) = rfl
+
+def exShr(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eShr(eBitsLit(4, a), 2))) envZero) (Some (vBits(4, shiftRightBits a 2))) = rfl
+
+def exSIntShl(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntShl(eSIntLit(4, a), 2))) envZero) (Some (vSInt(4, shiftLeftBits a 2))) = rfl
+
+def exSIntShr(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntShr(eSIntLit(4, a), 2))) envZero) (Some (vSInt(4, shiftRightArithBits a 2))) = rfl
+
+def exShlVar(a: Vec[Boolean] 4, s: Vec[Boolean] 2):
+    Eq (vevalOpt (emitE (eShlVar(eBitsLit(4, a), eBitsLit(2, s)))) envZero) (Some (vBits(4, shiftLeftBitsVar a s))) = rfl
+
+def exShrVar(a: Vec[Boolean] 4, s: Vec[Boolean] 2):
+    Eq (vevalOpt (emitE (eShrVar(eBitsLit(4, a), eBitsLit(2, s)))) envZero) (Some (vBits(4, shiftRightBitsVar a s))) = rfl
+
+def exSIntShlVar(a: Vec[Boolean] 4, s: Vec[Boolean] 2):
+    Eq (vevalOpt (emitE (eSIntShlVar(eSIntLit(4, a), eBitsLit(2, s)))) envZero) (Some (vSInt(4, shiftLeftBitsVar a s))) = rfl
+
+def exSIntShrVar(a: Vec[Boolean] 4, s: Vec[Boolean] 2):
+    Eq (vevalOpt (emitE (eSIntShrVar(eSIntLit(4, a), eBitsLit(2, s)))) envZero) (Some (vSInt(4, shiftRightArithBitsVar a s))) = rfl
+
+def exUDiv(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUDiv(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, udivBits a b))) = rfl
+
+def exURem(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eURem(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, uremBits a b))) = rfl
+
+def exSIntDiv(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntDiv(eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, sdivBits a b))) = rfl
+
+def exSIntRem(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntRem(eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (vSInt(4, sremBits a b))) = rfl
+
+// eInstOut copies cirEval's `inst_port` lookup: with envZero the value is the
+// kind's zero, but the name term stays in the proof value.
+def exInstOut:
+    Eq (vevalOpt (emitE (eInstOut[hBits 4]("u", "y"))) envZero) (Some (zeroVal (hBits 4))) = rfl
+
+def exThmInstOut:
+    Eq (vevalOpt (emitE (eInstOut[hBits 4]("u", "y"))) envZero) (Some (cirEval (eInstOut[hBits 4]("u", "y")) envZero)) = emitPreserves (eInstOut[hBits 4]("u", "y")) envZero rfl
+
+// The general theorem instantiated at the extended constructors (closed env):
+// the proof term is `emitPreserves` itself, so these check the induction's
+// new arms end to end, not just the per-node lemma.
+def exThmEq(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eEq(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (cirEval (eEq(eBitsLit(4, a), eBitsLit(4, b))) envZero)) = emitPreserves (eEq(eBitsLit(4, a), eBitsLit(4, b))) envZero rfl
+
+def exThmSIntBin(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSIntBin[4](sbAdd, eSIntLit(4, a), eSIntLit(4, b)))) envZero) (Some (cirEval (eSIntBin[4](sbAdd, eSIntLit(4, a), eSIntLit(4, b))) envZero)) = emitPreserves (eSIntBin[4](sbAdd, eSIntLit(4, a), eSIntLit(4, b))) envZero rfl
+
+def exThmShlVar(a: Vec[Boolean] 4, s: Vec[Boolean] 2):
+    Eq (vevalOpt (emitE (eShlVar(eBitsLit(4, a), eBitsLit(2, s)))) envZero) (Some (cirEval (eShlVar(eBitsLit(4, a), eBitsLit(2, s))) envZero)) = emitPreserves (eShlVar(eBitsLit(4, a), eBitsLit(2, s))) envZero rfl
+
+def exThmUDiv(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUDiv(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (cirEval (eUDiv(eBitsLit(4, a), eBitsLit(4, b))) envZero)) = emitPreserves (eUDiv(eBitsLit(4, a), eBitsLit(4, b))) envZero rfl
+
 println("printer subset proof ok")
 println(exAdd (natToBits[4] 13) (natToBits[4] 11))
 println(exSub (natToBits[4] 13) (natToBits[4] 11))
@@ -644,3 +1219,59 @@ println(optIsSome (emitE exAddClosed))
 println(bitsToNat (bitsAdd (natToBits[4] 13) (natToBits[4] 11)))
 println(emitE (eSIntNeg(eSIntLit(4, natToBits[4] 3))))
 println(emitE (eUDiv(eBitsLit(4, natToBits[4] 3), eBitsLit(4, natToBits[4] 2))))
+println(exEq (natToBits[4] 13) (natToBits[4] 11))
+println(exNeq (natToBits[4] 13) (natToBits[4] 11))
+println(exUCmpLt (natToBits[4] 13) (natToBits[4] 11))
+println(exUCmpLe (natToBits[4] 13) (natToBits[4] 11))
+println(exUCmpGt (natToBits[4] 13) (natToBits[4] 11))
+println(exUCmpGe (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntLit3)
+println(exBitsToSInt (natToBits[4] 13))
+println(exSIntToBits (natToBits[4] 13))
+println(exSIntNot (natToBits[4] 13))
+println(exSIntNeg (natToBits[4] 13))
+println(exSIntBinAdd (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntBinSub (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntBinMul (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntBinAnd (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntBinOr (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntBinXor (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntCmpLt (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntCmpLe (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntCmpGt (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntCmpGe (natToBits[4] 13) (natToBits[4] 11))
+println(exSIntResize (natToBits[4] 13))
+println(exShl (natToBits[4] 13))
+println(exShr (natToBits[4] 13))
+println(exSIntShl (natToBits[4] 13))
+println(exSIntShr (natToBits[4] 13))
+println(exShlVar (natToBits[4] 13) (natToBits[2] 1))
+println(exShrVar (natToBits[4] 13) (natToBits[2] 1))
+println(exSIntShlVar (natToBits[4] 13) (natToBits[2] 1))
+println(exSIntShrVar (natToBits[4] 13) (natToBits[2] 1))
+println(exUDiv (natToBits[4] 13) (natToBits[4] 2))
+println(exURem (natToBits[4] 13) (natToBits[4] 2))
+println(exSIntDiv (natToBits[4] 13) (natToBits[4] 2))
+println(exSIntRem (natToBits[4] 13) (natToBits[4] 2))
+println(exThmEq (natToBits[4] 13) (natToBits[4] 11))
+println(exThmSIntBin (natToBits[4] 13) (natToBits[4] 11))
+println(exThmShlVar (natToBits[4] 13) (natToBits[2] 1))
+println(exThmUDiv (natToBits[4] 13) (natToBits[4] 2))
+println(exInstOut)
+println(exThmInstOut)
+println(optIsSome (emitE (eSIntLit(4, natToBits[4] 3))))
+println(emitE (eUIntLit(4, natToBits[4] 3)))
+println(emitE (eInstOut[hBits 4]("u", "y")))
+println(emitE (eEq(eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11))))
+println(emitE (eUCmp[4](ucLt, eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11))))
+println(emitE (eSIntBin[4](sbAdd, eSIntLit(4, natToBits[4] 13), eSIntLit(4, natToBits[4] 11))))
+println(emitE (eSIntCmp[4](scLt, eSIntLit(4, natToBits[4] 13), eSIntLit(4, natToBits[4] 11))))
+println(emitE (eBitsToSInt(eBitsLit(4, natToBits[4] 13))))
+println(emitE (eSIntToBits(eSIntLit(4, natToBits[4] 13))))
+println(emitE (eSIntResize(eSIntLit(4, natToBits[4] 13), 8)))
+println(emitE (eShlVar(eBitsLit(4, natToBits[4] 13), eBitsLit(2, natToBits[2] 1))))
+println(emitE (eSIntShlVar(eSIntLit(4, natToBits[4] 13), eBitsLit(2, natToBits[2] 1))))
+println(emitE (eSIntDiv(eSIntLit(4, natToBits[4] 13), eSIntLit(4, natToBits[4] 2))))
+println(emitE (eSIntRem(eSIntLit(4, natToBits[4] 13), eSIntLit(4, natToBits[4] 2))))
+println(bitsToNat (udivBits (natToBits[4] 13) (natToBits[4] 2)))
+println(bitsToNat (uremBits (natToBits[4] 13) (natToBits[4] 2)))
