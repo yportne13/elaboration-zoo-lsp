@@ -1,0 +1,646 @@
+// ============================================================
+// HDL printer subset proof: VExpr + emitE + veval
+//
+// Goal (docs/hdl-printer-core-design.md 2.2-2.4, 3, 4.1): prove that
+// the core-first printer's expression emission preserves the denotation
+// for the hBits+hBool operator subset that coreVL supports.
+//
+// The printer emits one assign per compound node (ANF): each node's
+// operands are already-sealed atoms (wires), and the assignment context
+// width equals the node width.  This file models that contract with a
+// typed Verilog-subset AST (VExpr, NOT String), an emitter
+// `emitE : TExpr t -> Option[VExpr t]`, and a sealed evaluator
+// `veval : VExpr t -> CoreEnv -> HVal t` that evaluates every operand to
+// an HVal *before* applying the node's operator.
+//
+// Proof shape:
+//   L-c  : Eq (veval (v<op> operands) env) <core helper on operand values>
+//          (all definitional, proved with rfl);
+//   link : emitE (e<op> ...) is optMap(Map) of the operand emissions, and
+//          the Option-level semantics of the same rule;
+//   main : emitPreserves, structural induction on e with the printability
+//          premise Eq (optIsSome (emitE e)) true, stating
+//          Eq (vevalOpt (emitE e) env) (Some (cirEval e env)).
+// Unsupported TExpr constructors emit None; their induction arm is closed
+// by 0 = 1 absurdity (no trusted, no axiom, no weakening).
+// ============================================================
+
+// ---------- 1. HVal projection + sealed node semantics ----------
+// A node's operands are values (atoms) here: this is the ANF sealing.
+
+def vValBits[w: Nat](v: HVal (hBits w)): Vec[Boolean] w = match v {
+    case vBits(_, bits) => bits
+}
+
+def vValBool(v: HVal hBool): Boolean = match v {
+    case vBool(b) => b
+}
+
+def vValNot(v: HVal hBool): HVal hBool = match v {
+    case vBool(b) => vBool(b.not)
+}
+
+def vValAnd(a: HVal hBool, b: HVal hBool): HVal hBool = match a {
+    case vBool(x) => match b {
+        case vBool(y) => vBool(x && y)
+    }
+}
+
+def vValOr(a: HVal hBool, b: HVal hBool): HVal hBool = match a {
+    case vBool(x) => match b {
+        case vBool(y) => vBool(x || y)
+    }
+}
+
+def vValXor(a: HVal hBool, b: HVal hBool): HVal hBool = match a {
+    case vBool(x) => match b {
+        case vBool(y) => vBool(x ^ y)
+    }
+}
+
+// hBits -> hBits: unsigned NOT is the prelude's unotVal.
+def vValUNot[w: Nat](v: HVal (hBits w)): HVal (hBits w) = unotVal v
+
+// hBits * hBits -> hBits: bitwise binary operator is the prelude's ubinVal.
+def vValUBin[w: Nat](op: UBinOp, a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) =
+    ubinVal op a b
+
+// hBits -> hBool: Verilog a[idx]; core's bitsBitAt is the same total read.
+def vValBitSel[w: Nat](idx: Nat, v: HVal (hBits w)): HVal hBool = match v {
+    case vBits(_, bits) => vBool(bitsBitAt bits idx)
+}
+
+// hBits -> hBits((hi-lo)+1): Verilog a[hi:lo]; core's bitsSlice.
+def vValSlice[w: Nat](hi: Nat, lo: Nat, v: HVal (hBits w)): HVal (hBits ((hi - lo) + 1)) = match v {
+    case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
+}
+
+// hBool -> hBits 1: {a}, the prelude's word1Val.
+def vValWord1(b: HVal hBool): HVal (hBits 1) = word1Val b
+
+// hBits l * hBits r -> hBits (l+r): {a,b} (a high); prelude concatVal.
+def vValConcat[l: Nat, r: Nat](a: HVal (hBits l), b: HVal (hBits r)): HVal (hBits (l + r)) =
+    concatVal a b
+
+// hBits w -> hBits w2: explicit zero-extension/truncation, never a bare
+// passthrough: resizeUBits is exactly what cirEval's eResize arm uses.
+def vValResize[w: Nat](w2: Nat, v: HVal (hBits w)): HVal (hBits w2) = match v {
+    case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
+}
+
+// hBool * t * t -> t: c ? a : b, same shape as cirEval's eMux arm.
+def vValMux[t: HType](c: HVal hBool, a: HVal t, b: HVal t): HVal t = match c {
+    case vBool(cc) => match cc {
+        case true => a
+        case false => b
+    }
+}
+
+// ---------- 2. VExpr: typed Verilog-subset expression ----------
+// Not String: every node carries its result HType, so the denotation is
+// type-indexed and the ANF sealed semantics is expressible.
+
+enum VExpr(t: HType) {
+    vBoolLit(b: Boolean) -> VExpr hBool
+    vBitsLit(w: Nat, bits: Vec[Boolean] w) -> VExpr (hBits w)
+    vVar[t: HType](name: String) -> VExpr t
+    vNot(a: VExpr hBool) -> VExpr hBool
+    vAnd(a: VExpr hBool, b: VExpr hBool) -> VExpr hBool
+    vOr(a: VExpr hBool, b: VExpr hBool) -> VExpr hBool
+    vXor(a: VExpr hBool, b: VExpr hBool) -> VExpr hBool
+    vUNot[w: Nat](a: VExpr (hBits w)) -> VExpr (hBits w)
+    vUBin[w: Nat](op: UBinOp, a: VExpr (hBits w), b: VExpr (hBits w)) -> VExpr (hBits w)
+    vBitSel[w: Nat](a: VExpr (hBits w), idx: Nat) -> VExpr hBool
+    vSlice[w: Nat](a: VExpr (hBits w), hi: Nat, lo: Nat) -> VExpr (hBits ((hi - lo) + 1))
+    vWord1(a: VExpr hBool) -> VExpr (hBits 1)
+    vConcat[l: Nat, r: Nat](a: VExpr (hBits l), b: VExpr (hBits r)) -> VExpr (hBits (l + r))
+    vResize[w: Nat](a: VExpr (hBits w), w2: Nat) -> VExpr (hBits w2)
+    vMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t) -> VExpr t
+}
+
+// ---------- 3. sealed evaluator ----------
+// Every operand is evaluated to an HVal (an atom) before the node's
+// operator is applied, so no Verilog context width can leak in.
+
+def veval[t: HType](e: VExpr t, env: CoreEnv): HVal t = match e {
+    case vBoolLit(b) => vBool(b)
+    case vBitsLit(w, bits) => vBits(w, bits)
+    case vVar(name) => env t name
+    case vNot(a) => vValNot (veval a env)
+    case vAnd(a, b) => vValAnd (veval a env) (veval b env)
+    case vOr(a, b) => vValOr (veval a env) (veval b env)
+    case vXor(a, b) => vValXor (veval a env) (veval b env)
+    case vUNot(a) => vValUNot (veval a env)
+    case vUBin(op, a, b) => vValUBin op (veval a env) (veval b env)
+    case vBitSel(a, idx) => vValBitSel idx (veval a env)
+    case vSlice(a, hi, lo) => vValSlice hi lo (veval a env)
+    case vWord1(a) => vValWord1 (veval a env)
+    case vConcat(a, b) => vValConcat (veval a env) (veval b env)
+    case vResize(a, w2) => vValResize w2 (veval a env)
+    case vMux(c, a, b) => vValMux (veval c env) (veval a env) (veval b env)
+}
+
+// ---------- 4. Option plumbing + Boolean absurdity ----------
+
+def optIsSome[A](o: Option[A]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+def optMapOne[A, B](f: A -> B, o: Option[A]): Option[B] = match o {
+    case Some(x) => Some(f(x))
+    case None => None
+}
+
+def optPairMap[A, B, C](f: A -> B -> C, oa: Option[A], ob: Option[B]): Option[C] = match oa {
+    case Some(a) => match ob {
+        case Some(b) => Some(f(a, b))
+            case None => None
+    }
+    case None => None
+}
+
+def optTripleMap[A, B, C, D](f: A -> B -> C -> D, oa: Option[A], ob: Option[B], oc: Option[C]): Option[D] = match oa {
+    case Some(a) => match ob {
+        case Some(b) => match oc {
+            case Some(c) => Some(f(a, b, c))
+            case None => None
+        }
+        case None => None
+    }
+    case None => None
+}
+
+// 0 = 1 is absurd: a Boolean-indexed motive that computes to Void on true.
+def boolIsFalseType(b: Boolean): Type 0 = match b {
+    case true => Void
+    case false => Unit
+}
+def falseNotTrue(h: Eq false true): Void = subst[Boolean, boolIsFalseType] h unit
+
+// ---------- 5. emitE: the printer's expression emitter ----------
+// None = outside the committed subset (coreVL's honest fallback contract).
+
+def mkVNot(a: VExpr hBool): VExpr hBool = vNot a
+def mkVAnd(a: VExpr hBool, b: VExpr hBool): VExpr hBool = vAnd a b
+def mkVOr(a: VExpr hBool, b: VExpr hBool): VExpr hBool = vOr a b
+def mkVXor(a: VExpr hBool, b: VExpr hBool): VExpr hBool = vXor a b
+def mkVUNot[w: Nat](a: VExpr (hBits w)): VExpr (hBits w) = vUNot a
+def mkVUBin[w: Nat](op: UBinOp, a: VExpr (hBits w), b: VExpr (hBits w)): VExpr (hBits w) = vUBin op a b
+def mVBitSel[w: Nat](idx: Nat, a: VExpr (hBits w)): VExpr hBool = vBitSel a idx
+def mVSlice[w: Nat](hi: Nat, lo: Nat, a: VExpr (hBits w)): VExpr (hBits ((hi - lo) + 1)) = vSlice a hi lo
+def mVWord1(a: VExpr hBool): VExpr (hBits 1) = vWord1 a
+def mVConcat[l: Nat, r: Nat](a: VExpr (hBits l), b: VExpr (hBits r)): VExpr (hBits (l + r)) = vConcat a b
+def mVResize[w: Nat](w2: Nat, a: VExpr (hBits w)): VExpr (hBits w2) = vResize a w2
+def mVMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t): VExpr t = vMux c a b
+
+def emitE[t: HType](e: TExpr t): Option[VExpr t] = match e {
+    case eBool(b) => Some(vBoolLit b)
+    case eBitsLit(w, bits) => Some(vBitsLit(w, bits))
+    case eVar(name) => Some(vVar name)
+    case eNot(a) => optMapOne mkVNot (emitE a)
+    case eAnd(a, b) => optPairMap mkVAnd (emitE a) (emitE b)
+    case eOr(a, b) => optPairMap mkVOr (emitE a) (emitE b)
+    case eXor(a, b) => optPairMap mkVXor (emitE a) (emitE b)
+    case eUNot(a) => optMapOne mkVUNot (emitE a)
+    case eUBin(op, a, b) => optPairMap (mkVUBin op) (emitE a) (emitE b)
+    case eBitSel(a, idx) => optMapOne (mVBitSel idx) (emitE a)
+    case eSlice(a, hi, lo) => optMapOne (mVSlice hi lo) (emitE a)
+    case eWord1(a) => optMapOne mVWord1 (emitE a)
+    case eConcat(a, b) => optPairMap mVConcat (emitE a) (emitE b)
+    case eResize(a, w2) => optMapOne (mVResize w2) (emitE a)
+    case eMux(c, a, b) => optTripleMap mVMux (emitE c) (emitE a) (emitE b)
+    case _ => None
+}
+
+def vevalOpt[t: HType](o: Option[VExpr t], env: CoreEnv): Option[HVal t] =
+    optMapOne (v => veval v env) o
+
+// ---------- 6. L-c: the sealed node rules (definitional, rfl) ----------
+// Left side = VExpr denotation of the node applied to already-evaluated
+// operands; right side = the core helper cirEval uses for that node.
+
+def L_eNot(a: VExpr hBool, env: CoreEnv):
+    Eq (veval (vNot a) env) (vValNot (veval a env)) = rfl
+
+def L_eAnd(a: VExpr hBool, b: VExpr hBool, env: CoreEnv):
+    Eq (veval (vAnd a b) env) (vValAnd (veval a env) (veval b env)) = rfl
+
+def L_eOr(a: VExpr hBool, b: VExpr hBool, env: CoreEnv):
+    Eq (veval (vOr a b) env) (vValOr (veval a env) (veval b env)) = rfl
+
+def L_eXor(a: VExpr hBool, b: VExpr hBool, env: CoreEnv):
+    Eq (veval (vXor a b) env) (vValXor (veval a env) (veval b env)) = rfl
+
+def L_eUNot[w: Nat](a: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vUNot a) env) (vValUNot (veval a env)) = rfl
+
+def L_eUBin[w: Nat](op: UBinOp, a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vUBin op a b) env) (ubinVal op (veval a env) (veval b env)) = rfl
+
+def L_eBitSel[w: Nat](idx: Nat, a: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vBitSel a idx) env) (vValBitSel idx (veval a env)) = rfl
+
+def L_eSlice[w: Nat](hi: Nat, lo: Nat, a: VExpr (hBits w), env: CoreEnv):
+    Eq (veval (vSlice a hi lo) env) (vValSlice hi lo (veval a env)) = rfl
+
+def L_eWord1(a: VExpr hBool, env: CoreEnv):
+    Eq (veval (vWord1 a) env) (vValWord1 (veval a env)) = rfl
+
+def L_eConcat[l: Nat, r: Nat](a: VExpr (hBits l), b: VExpr (hBits r), env: CoreEnv):
+    Eq (veval (vConcat a b) env) (vValConcat (veval a env) (veval b env)) = rfl
+
+def L_eResize[w: Nat](a: VExpr (hBits w), w2: Nat, env: CoreEnv):
+    Eq (veval (vResize a w2) env) (vValResize w2 (veval a env)) = rfl
+
+def L_eMux[t: HType](c: VExpr hBool, a: VExpr t, b: VExpr t, env: CoreEnv):
+    Eq (veval (vMux c a b) env) (vValMux (veval c env) (veval a env) (veval b env)) = rfl
+
+// ---------- 7. L-eUBin, six operators: bitsAdd/bitsSub/bitsOr/... ----------
+
+// The bit-level view of ubinVal: operands are already atoms (vBits).
+def ubinValBits[w: Nat](op: UBinOp, va: HVal (hBits w), vb: HVal (hBits w)):
+    Eq (vValBits (ubinVal op va vb)) (ubinBits op (vValBits va) (vValBits vb)) = match va {
+        case vBits(_, xa) => match vb {
+            case vBits(_, xb) => rfl
+        }
+    }
+
+def L_eUBinBits[w: Nat](op: UBinOp, a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin op a b) env)) (ubinBits op (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (cong (v => vValBits v) (L_eUBin op a b env)) (ubinValBits op (veval a env) (veval b env))
+
+def L_eUBin_ubAdd[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubAdd a b) env)) (bitsAdd (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (L_eUBinBits ubAdd a b env) rfl
+
+def L_eUBin_ubSub[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubSub a b) env)) (bitsSub (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (L_eUBinBits ubSub a b env) rfl
+
+def L_eUBin_ubMul[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubMul a b) env)) (natToBits[w] ((bitsToNat (vValBits (veval a env))) * (bitsToNat (vValBits (veval b env))))) =
+    trans (L_eUBinBits ubMul a b env) rfl
+
+def L_eUBin_ubAnd[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubAnd a b) env)) (bitsAnd (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (L_eUBinBits ubAnd a b env) rfl
+
+def L_eUBin_ubOr[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubOr a b) env)) (bitsOr (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (L_eUBinBits ubOr a b env) rfl
+
+def L_eUBin_ubXor[w: Nat](a: VExpr (hBits w), b: VExpr (hBits w), env: CoreEnv):
+    Eq (vValBits (veval (vUBin ubXor a b) env)) (bitsXor (vValBits (veval a env)) (vValBits (veval b env))) =
+    trans (L_eUBinBits ubXor a b env) rfl
+
+// ---------- 8. Option-level composition: the emitter's link rules ----------
+// `vevalOpt (optMap.. f opts) env` = the same map over the operands' values.
+// These are the "printing rule -> denotation" steps the induction uses;
+// the per-node hypothesis h is the L-c rule above (rfl in every instance).
+
+def vevalOptOneBool(f: VExpr hBool -> VExpr hBool, g: HVal hBool -> HVal hBool, oa: Option[VExpr hBool], env: CoreEnv,
+        h: (a: VExpr hBool) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneBits[w: Nat](f: VExpr (hBits w) -> VExpr (hBits w), g: HVal (hBits w) -> HVal (hBits w), oa: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneBitsToBool[w: Nat](f: VExpr (hBits w) -> VExpr hBool, g: HVal (hBits w) -> HVal hBool, oa: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneBitsToBits[w: Nat, w2: Nat](f: VExpr (hBits w) -> VExpr (hBits w2), g: HVal (hBits w) -> HVal (hBits w2), oa: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptOneBoolToBits(f: VExpr hBool -> VExpr (hBits 1), g: HVal hBool -> HVal (hBits 1), oa: Option[VExpr hBool], env: CoreEnv,
+        h: (a: VExpr hBool) -> Eq (veval (f a) env) (g (veval a env))):
+    Eq (vevalOpt (optMapOne f oa) env) (optMapOne g (vevalOpt oa env)) = match oa {
+        case Some(a) => cong (z => Some z) (h a)
+        case None => rfl
+    }
+
+def vevalOptPairBool(f: VExpr hBool -> VExpr hBool -> VExpr hBool, g: HVal hBool -> HVal hBool -> HVal hBool, oa: Option[VExpr hBool], ob: Option[VExpr hBool], env: CoreEnv,
+        h: (a: VExpr hBool) -> (b: VExpr hBool) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairBits[w: Nat](f: VExpr (hBits w) -> VExpr (hBits w) -> VExpr (hBits w), g: HVal (hBits w) -> HVal (hBits w) -> HVal (hBits w), oa: Option[VExpr (hBits w)], ob: Option[VExpr (hBits w)], env: CoreEnv,
+        h: (a: VExpr (hBits w)) -> (b: VExpr (hBits w)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptPairConcat[l: Nat, r: Nat](f: VExpr (hBits l) -> VExpr (hBits r) -> VExpr (hBits (l + r)), g: HVal (hBits l) -> HVal (hBits r) -> HVal (hBits (l + r)), oa: Option[VExpr (hBits l)], ob: Option[VExpr (hBits r)], env: CoreEnv,
+        h: (a: VExpr (hBits l)) -> (b: VExpr (hBits r)) -> Eq (veval (f a b) env) (g (veval a env) (veval b env))):
+    Eq (vevalOpt (optPairMap f oa ob) env) (optPairMap g (vevalOpt oa env) (vevalOpt ob env)) = match oa {
+        case Some(a) => match ob {
+            case Some(b) => cong (z => Some z) (h a b)
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+def vevalOptTripleMux[t: HType](f: VExpr hBool -> VExpr t -> VExpr t -> VExpr t, g: HVal hBool -> HVal t -> HVal t -> HVal t, oc: Option[VExpr hBool], oa: Option[VExpr t], ob: Option[VExpr t], env: CoreEnv,
+        h: (c: VExpr hBool) -> (a: VExpr t) -> (b: VExpr t) -> Eq (veval (f c a b) env) (g (veval c env) (veval a env) (veval b env))):
+    Eq (vevalOpt (optTripleMap f oc oa ob) env) (optTripleMap g (vevalOpt oc env) (vevalOpt oa env) (vevalOpt ob env)) = match oc {
+        case Some(c) => match oa {
+            case Some(a) => match ob {
+                case Some(b) => cong (z => Some z) (h c a b)
+                case None => rfl
+            }
+            case None => rfl
+        }
+        case None => rfl
+    }
+
+// ---------- 9. Option congruence (rewrite the operand value-equalities) ----------
+
+def optOneMapCong[A, B](f: A -> B, o1: Option[A], o2: Option[A], e: Eq o1 o2):
+    Eq (optMapOne f o1) (optMapOne f o2) = match e {
+        case refl(x) => rfl
+    }
+
+def optPairMapCong[A, B, C](f: A -> B -> C, oa1: Option[A], oa2: Option[A], ob1: Option[B], ob2: Option[B], e1: Eq oa1 oa2, e2: Eq ob1 ob2):
+    Eq (optPairMap f oa1 ob1) (optPairMap f oa2 ob2) = match e1 {
+        case refl(x) => match e2 {
+            case refl(y) => rfl
+        }
+    }
+
+def optTripleMapCong[A, B, C, D](f: A -> B -> C -> D, oa1: Option[A], oa2: Option[A], ob1: Option[B], ob2: Option[B], oc1: Option[C], oc2: Option[C], e1: Eq oa1 oa2, e2: Eq ob1 ob2, e3: Eq oc1 oc2):
+    Eq (optTripleMap f oa1 ob1 oc1) (optTripleMap f oa2 ob2 oc2) = match e1 {
+        case refl(x) => match e2 {
+            case refl(y) => match e3 {
+                case refl(z) => rfl
+            }
+        }
+    }
+
+// ---------- 10. printability propagates from a node to its operands ----------
+// `isSome (map f opts) = true` implies `isSome opt = true`; the None
+// branches where the parent cannot be Some are closed by 0 = 1.
+
+def optSomeOne[A, B](f: A -> B, o: Option[A], h: Eq (optIsSome (optMapOne f o)) true): Eq (optIsSome o) true = match o {
+    case Some(x) => rfl
+    case None => h
+}
+
+def optSomePairL[A, B, C](f: A -> B -> C, oa: Option[A], ob: Option[B], h: Eq (optIsSome (optPairMap f oa ob)) true): Eq (optIsSome oa) true = match oa {
+    case Some(a) => rfl
+    case None => h
+}
+
+def optSomePairR[A, B, C](f: A -> B -> C, oa: Option[A], ob: Option[B], h: Eq (optIsSome (optPairMap f oa ob)) true): Eq (optIsSome ob) true = match oa {
+    case Some(a) => match ob {
+        case Some(b) => rfl
+        case None => h
+    }
+    case None => absurd (falseNotTrue h)
+}
+
+def optSomeTripleL[A, B, C, D](f: A -> B -> C -> D, oa: Option[A], ob: Option[B], oc: Option[C], h: Eq (optIsSome (optTripleMap f oa ob oc)) true): Eq (optIsSome oa) true = match oa {
+    case Some(a) => rfl
+    case None => h
+}
+
+def optSomeTripleM[A, B, C, D](f: A -> B -> C -> D, oa: Option[A], ob: Option[B], oc: Option[C], h: Eq (optIsSome (optTripleMap f oa ob oc)) true): Eq (optIsSome ob) true = match oa {
+    case Some(a) => match ob {
+        case Some(b) => rfl
+        case None => h
+    }
+    case None => absurd (falseNotTrue h)
+}
+
+def optSomeTripleR[A, B, C, D](f: A -> B -> C -> D, oa: Option[A], ob: Option[B], oc: Option[C], h: Eq (optIsSome (optTripleMap f oa ob oc)) true): Eq (optIsSome oc) true = match oa {
+    case Some(a) => match ob {
+        case Some(b) => match oc {
+            case Some(c) => rfl
+            case None => h
+        }
+        case None => absurd (falseNotTrue h)
+    }
+    case None => absurd (falseNotTrue h)
+}
+
+// ---------- 11. wire/atom indirection ----------
+// ANF replaces a child tree by a fresh wire and the parent reads the wire as
+// an atom.  The lemma makes the required environment equation explicit:
+// if env maps the wire name to the child's value, the atom evaluation equals
+// the child tree's evaluation.
+def wireIndirection[t: HType](name: String, e: VExpr t, env: CoreEnv, h: Eq (env t name) (veval e env)):
+    Eq (veval (vVar name) env) (veval e env) = h
+
+// ---------- 12. per-node link lemmas (copied from the emitter's arms) ----------
+// Each lemma takes the operand TExprs, the environment, and the induction
+// hypothesis for each operand: Eq (vevalOpt (emitE operand) env)
+// (Some (cirEval operand env)).  It returns the same statement for the parent
+// node whose emission rule is exactly the optMap application shown below.
+// These are the printer's per-constructor rules: the L-c rule above, with
+// the operand denotations plugged in.
+
+def emitStepNot(a: TExpr hBool, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mkVNot (emitE a)) env) (Some (cirEval (eNot(a)) env)) =
+    trans (vevalOptOneBool mkVNot vValNot (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValNot z) ih) rfl)
+
+def emitStepAnd(a: TExpr hBool, b: TExpr hBool, env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mkVAnd (emitE a) (emitE b)) env) (Some (cirEval (eAnd(a, b)) env)) =
+    trans (vevalOptPairBool mkVAnd vValAnd (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValAnd (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepOr(a: TExpr hBool, b: TExpr hBool, env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mkVOr (emitE a) (emitE b)) env) (Some (cirEval (eOr(a, b)) env)) =
+    trans (vevalOptPairBool mkVOr vValOr (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValOr (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepXor(a: TExpr hBool, b: TExpr hBool, env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mkVXor (emitE a) (emitE b)) env) (Some (cirEval (eXor(a, b)) env)) =
+    trans (vevalOptPairBool mkVXor vValXor (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValXor (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepUNot[w: Nat](a: TExpr (hBits w), env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mkVUNot (emitE a)) env) (Some (cirEval (eUNot[w](a)) env)) =
+    trans (vevalOptOneBits mkVUNot vValUNot (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValUNot z) ih) rfl)
+
+def emitStepUBin[w: Nat](op: UBinOp, a: TExpr (hBits w), b: TExpr (hBits w), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap (mkVUBin op) (emitE a) (emitE b)) env) (Some (cirEval (eUBin[w](op, a, b)) env)) =
+    trans (vevalOptPairBits (mkVUBin op) (vValUBin op) (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong (vValUBin op) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepBitSel[w: Nat](a: TExpr (hBits w), idx: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVBitSel idx) (emitE a)) env) (Some (cirEval (eBitSel[w](a, idx)) env)) =
+    trans (vevalOptOneBitsToBool (mVBitSel idx) (vValBitSel idx) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValBitSel idx) z) ih) rfl)
+
+def emitStepSlice[w: Nat](a: TExpr (hBits w), hi: Nat, lo: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVSlice hi lo) (emitE a)) env) (Some (cirEval (eSlice[w](a, hi, lo)) env)) =
+    trans (vevalOptOneBitsToBits (mVSlice hi lo) (vValSlice hi lo) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValSlice hi lo) z) ih) rfl)
+
+def emitStepWord1(a: TExpr hBool, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne mVWord1 (emitE a)) env) (Some (cirEval (eWord1(a)) env)) =
+    trans (vevalOptOneBoolToBits mVWord1 vValWord1 (emitE a) env (x => rfl)) (trans (cong (z => optMapOne vValWord1 z) ih) rfl)
+
+def emitStepConcat[l: Nat, r: Nat](a: TExpr (hBits l), b: TExpr (hBits r), env: CoreEnv, ih1: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ih2: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optPairMap mVConcat (emitE a) (emitE b)) env) (Some (cirEval (eConcat[l, r](a, b)) env)) =
+    trans (vevalOptPairConcat mVConcat vValConcat (emitE a) (emitE b) env (x => y => rfl)) (trans (optPairMapCong vValConcat (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ih1 ih2) rfl)
+
+def emitStepResize[w: Nat](a: TExpr (hBits w), w2: Nat, env: CoreEnv, ih: Eq (vevalOpt (emitE a) env) (Some (cirEval a env))):
+    Eq (vevalOpt (optMapOne (mVResize w2) (emitE a)) env) (Some (cirEval (eResize[w](a, w2)) env)) =
+    trans (vevalOptOneBitsToBits (mVResize w2) (vValResize w2) (emitE a) env (x => rfl)) (trans (cong (z => optMapOne (vValResize w2) z) ih) rfl)
+
+def emitStepMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t, env: CoreEnv, ihc: Eq (vevalOpt (emitE c) env) (Some (cirEval c env)), iha: Eq (vevalOpt (emitE a) env) (Some (cirEval a env)), ihb: Eq (vevalOpt (emitE b) env) (Some (cirEval b env))):
+    Eq (vevalOpt (optTripleMap mVMux (emitE c) (emitE a) (emitE b)) env) (Some (cirEval (eMux(c, a, b)) env)) =
+    trans (vevalOptTripleMux mVMux vValMux (emitE c) (emitE a) (emitE b) env (x => y => z => rfl)) (trans (optTripleMapCong vValMux (vevalOpt (emitE c) env) (Some (cirEval c env)) (vevalOpt (emitE a) env) (Some (cirEval a env)) (vevalOpt (emitE b) env) (Some (cirEval b env)) ihc iha ihb) rfl)
+
+// ---------- 13. main: emitPreserves (structural induction on e) ----------
+// Statement: if emitE e = Some v (captured by the printability premise
+// isSome (emitE e) = true), then the VExpr denotation of the emitted tree
+// equals Some of the core denotation.  Each supported arm derives the operands'
+// printability, recurses on the operands, and applies the matching link lemma;
+// every unsupported arm emits None, so the premise is 0 = 1 and closes by
+// absurdity (no trusted, no axiom, no weakening).
+
+def emitPreserves[t: HType](e: TExpr t, env: CoreEnv, h: Eq (optIsSome (emitE e)) true):
+    Eq (vevalOpt (emitE e) env) (Some (cirEval e env)) = match e {
+        case eBool(b) => rfl
+        case eBitsLit(w, bits) => rfl
+        case eVar(name) => rfl
+        case eNot(a) => emitStepNot a env (emitPreserves a env (optSomeOne mkVNot (emitE a) h))
+        case eAnd(a, b) => emitStepAnd a b env (emitPreserves a env (optSomePairL mkVAnd (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVAnd (emitE a) (emitE b) h))
+        case eOr(a, b) => emitStepOr a b env (emitPreserves a env (optSomePairL mkVOr (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVOr (emitE a) (emitE b) h))
+        case eXor(a, b) => emitStepXor a b env (emitPreserves a env (optSomePairL mkVXor (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVXor (emitE a) (emitE b) h))
+        case eUNot(a) => emitStepUNot a env (emitPreserves a env (optSomeOne mkVUNot (emitE a) h))
+        case eUBin(op, a, b) => emitStepUBin op a b env (emitPreserves a env (optSomePairL (mkVUBin op) (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR (mkVUBin op) (emitE a) (emitE b) h))
+        case eBitSel(a, idx) => emitStepBitSel a idx env (emitPreserves a env (optSomeOne (mVBitSel idx) (emitE a) h))
+        case eSlice(a, hi, lo) => emitStepSlice a hi lo env (emitPreserves a env (optSomeOne (mVSlice hi lo) (emitE a) h))
+        case eWord1(a) => emitStepWord1 a env (emitPreserves a env (optSomeOne mVWord1 (emitE a) h))
+        case eConcat(a, b) => emitStepConcat a b env (emitPreserves a env (optSomePairL mVConcat (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mVConcat (emitE a) (emitE b) h))
+        case eResize(a, w2) => emitStepResize a w2 env (emitPreserves a env (optSomeOne (mVResize w2) (emitE a) h))
+        case eMux(c, a, b) => emitStepMux c a b env (emitPreserves c env (optSomeTripleL mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves a env (optSomeTripleM mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves b env (optSomeTripleR mVMux (emitE c) (emitE a) (emitE b) h))
+        case eUIntLit(_, _) => absurd (falseNotTrue h)
+        case eSIntLit(_, _) => absurd (falseNotTrue h)
+        case eEq(_, _) => absurd (falseNotTrue h)
+        case eNeq(_, _) => absurd (falseNotTrue h)
+        case eUCmp(_, _, _) => absurd (falseNotTrue h)
+        case eShl(_, _) => absurd (falseNotTrue h)
+        case eShr(_, _) => absurd (falseNotTrue h)
+        case eShlVar(_, _) => absurd (falseNotTrue h)
+        case eShrVar(_, _) => absurd (falseNotTrue h)
+        case eSIntShl(_, _) => absurd (falseNotTrue h)
+        case eSIntShr(_, _) => absurd (falseNotTrue h)
+        case eSIntShlVar(_, _) => absurd (falseNotTrue h)
+        case eSIntShrVar(_, _) => absurd (falseNotTrue h)
+        case eSIntNot(_) => absurd (falseNotTrue h)
+        case eSIntNeg(_) => absurd (falseNotTrue h)
+        case eSIntBin(_, _, _) => absurd (falseNotTrue h)
+        case eSIntCmp(_, _, _) => absurd (falseNotTrue h)
+        case eSIntResize(_, _) => absurd (falseNotTrue h)
+        case eBitsToSInt(_) => absurd (falseNotTrue h)
+        case eSIntToBits(_) => absurd (falseNotTrue h)
+        case eUDiv(_, _) => absurd (falseNotTrue h)
+        case eURem(_, _) => absurd (falseNotTrue h)
+        case eSIntDiv(_, _) => absurd (falseNotTrue h)
+        case eSIntRem(_, _) => absurd (falseNotTrue h)
+        case eInstOut(_, _) => absurd (falseNotTrue h)
+    }
+
+// ---------- 14. end-to-end instances (closed, rfl) ----------
+// Each states the whole emitted tree's denotation, not just one node.  The
+// range premises of eBitSel/eSlice (Printable, doc 2.4) are not needed for the
+// 2-state model level; they belong to the Verilog-text layer (doc 2.3 note).
+
+def envZero: CoreEnv = t => name => zeroVal t
+
+def exAdd(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubAdd, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, bitsAdd a b))) = rfl
+
+def exSub(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubSub, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, bitsSub a b))) = rfl
+
+def exMul(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubMul, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, natToBits[4] ((bitsToNat a) * (bitsToNat b))))) = rfl
+
+def exAnd(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubAnd, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, bitsAnd a b))) = rfl
+
+def exOr(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubOr, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, bitsOr a b))) = rfl
+
+def exXor(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eUBin[4](ubXor, eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(4, bitsXor a b))) = rfl
+
+def exResize(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eResize(eBitsLit(4, a), 8))) envZero) (Some (vBits(8, resizeUBits a 8))) = rfl
+
+def exConcat(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eConcat(eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vBits(8, concatBits a b))) = rfl
+
+def exMux(a: Vec[Boolean] 4, b: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eMux(eVar[hBool] "sel", eBitsLit(4, a), eBitsLit(4, b)))) envZero) (Some (vValMux (envZero hBool "sel") (vBits(4, a)) (vBits(4, b)))) = rfl
+
+def exBitSel(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eBitSel(eBitsLit(4, a), 2))) envZero) (Some (vBool(bitsBitAt a 2))) = rfl
+
+def exSlice(a: Vec[Boolean] 4):
+    Eq (vevalOpt (emitE (eSlice(eBitsLit(4, a), 3, 1))) envZero) (Some (vBits(3, bitsSlice a 3 1))) = rfl
+
+def exNot:
+    Eq (vevalOpt (emitE (eNot(eVar[hBool] "sel"))) envZero) (Some (vValNot (envZero hBool "sel"))) = rfl
+
+def exWord1:
+    Eq (vevalOpt (emitE (eWord1(eVar[hBool] "sel"))) envZero) (Some (vBits(1, word1Bits (vValBool (envZero hBool "sel"))))) = rfl
+
+// The design doc 2.2.1 wrapCtx example: a,b : hBits 4, y = eResize(eUBin ubAdd a b, 8).
+// The emitted tree is vResize (vUBin ubAdd (vVar "a") (vVar "b")) 8; the theorem
+// says its denotation is Some of the core denotation (no context widening).
+def exWrapCtx:
+    Eq (vevalOpt (emitE (eResize(eUBin[4](ubAdd, eVar[hBits 4] "a", eVar[hBits 4] "b"), 8))) envZero) (Some (cirEval (eResize(eUBin[4](ubAdd, eVar[hBits 4] "a", eVar[hBits 4] "b"), 8)) envZero)) = rfl
+
+// The general theorem instantiated at a few expressions (closed env).
+def exThmNot:
+    Eq (vevalOpt (emitE (eNot(eVar[hBool] "sel"))) envZero) (Some (cirEval (eNot(eVar[hBool] "sel")) envZero)) = emitPreserves (eNot(eVar[hBool] "sel")) envZero rfl
+
+def exThmMux:
+    Eq (vevalOpt (emitE (eMux(eVar[hBool] "sel", eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11)))) envZero) (Some (cirEval (eMux(eVar[hBool] "sel", eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11))) envZero)) = emitPreserves (eMux(eVar[hBool] "sel", eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11))) envZero rfl
+
+// The emitted tree of a closed subset expression + the numeric check 13 + 11 = 8 (mod 16).
+def exAddClosed: TExpr (hBits 4) =
+    eUBin[4](ubAdd, eBitsLit(4, natToBits[4] 13), eBitsLit(4, natToBits[4] 11))
+
+def exAddClosed_correct:
+    Eq (vevalOpt (emitE exAddClosed) envZero) (Some (vBits(4, bitsAdd (natToBits[4] 13) (natToBits[4] 11)))) = rfl
+
+println("printer subset proof ok")
+println(exAdd (natToBits[4] 13) (natToBits[4] 11))
+println(exSub (natToBits[4] 13) (natToBits[4] 11))
+println(exMul (natToBits[4] 13) (natToBits[4] 11))
+println(exResize (natToBits[4] 13))
+println(exConcat (natToBits[4] 13) (natToBits[4] 11))
+println(exMux (natToBits[4] 13) (natToBits[4] 11))
+println(exWrapCtx)
+println(exThmNot)
+println(exThmMux)
+println(exAddClosed_correct)
+println(emitE exAddClosed)
+println(optIsSome (emitE exAddClosed))
+println(bitsToNat (bitsAdd (natToBits[4] 13) (natToBits[4] 11)))
+println(emitE (eSIntNeg(eSIntLit(4, natToBits[4] 3))))
+println(emitE (eUDiv(eBitsLit(4, natToBits[4] 3), eBitsLit(4, natToBits[4] 2))))
