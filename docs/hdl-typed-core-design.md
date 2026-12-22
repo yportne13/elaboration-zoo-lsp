@@ -1727,7 +1727,17 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
   `assign cv4 = {cv2, cv3};` / `assign cv5 = (cv4[7:0]);` / `$unsigned(4'd5)`）、reg 段回退文本且无核心临时名、L13a 零 ERROR。
 - `hdl_l13a_examples_gate` 加入该示例 → **46 个示例**。
 
-### 38.4 已知限制 / 下一步
+### 38.4 SInt 进 slice（同轮补）
+
+- 新增臂：`eSIntLit`、`eBitsToSInt`/`eSIntToBits`、`eSIntNot`/`eSIntNeg`、`eSIntBin`(6)、`eSIntCmp`(4)、
+  `eSIntShl`/`eSIntShr`（常量）、`eSIntShlVar`/`eSIntShrVar`（变量）、`eSIntResize`（符号扩展/截断）。
+- signedness 纪律：SInt 信号/临时一律 `wire signed [w-1:0]`，所以 `+`/`<` 天然按有符号解释，**不加 `$signed`**；
+  跨 kind cast 用 `$unsigned(...)`（`eSIntToBits`）把有符号值显式降到无符号上下文。
+- `eSIntResize`：截断 `(a[w2-1:0])`；扩展 `{{k{a[src-1]}}, a}`（复制符号位，绝不靠赋值上下文）。
+- 实测（`cvSInt4`）：`assign cv2 = (sa + sb);`、`assign cv1 = (sa < sb);`、`assign cv0 = {{4{sa[3]}, sa}};`。
+- `eUDiv/eURem/eSIntDiv/eSIntRem` 仍未进 slice（除零 guard 与商余语义要单独一轮：Verilog `/0 = x` vs core 的 0）。
+
+### 38.5 已知限制 / 下一步
 
 - 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
   产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。

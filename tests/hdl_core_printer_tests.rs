@@ -49,6 +49,19 @@ fn core_printer_emits_anf_for_combinational_modules() {
 }
 
 #[test]
+fn core_printer_handles_signed_arith_compare_and_sign_extension() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // SInt wires are declared signed, so `+`/`<` come out signed with no casts.
+    assert!(out.contains("wire signed [3:0] cv2;"), "signed temp decl missing: {out}");
+    assert!(out.contains("assign cv2 = (sa + sb);"), "signed add missing: {out}");
+    assert!(out.contains("assign cv1 = (sa < sb);"), "signed compare missing: {out}");
+    // SInt.resize[8] from SInt[4] is a sign extension, printed as a replication
+    // of the sign bit (never a bare re-assignment).
+    assert!(out.contains("assign cv0 = {{4{sa[3]}, sa}};"), "sign extension missing: {out}");
+}
+
+#[test]
 fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");

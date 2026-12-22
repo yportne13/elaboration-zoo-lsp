@@ -724,7 +724,7 @@ def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: Stri
     }
 
 // ============================================================
-// Core -> Verilog printer (cvCat2(slice 1: Bool, hBits, ANF, no hierarchy))
+// Core -> Verilog printer (slice 1: Bool, hBits, SInt; ANF; no hierarchy)
 //
 // 每个复合节点先落一条与其类型同宽的临时 wire，再把该节点打印成一条
 // assign。这样每行的表达式宽度恒等于目标宽度，Verilog 的 context-
@@ -736,6 +736,12 @@ def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: Stri
 // Reference 不能在 prelude 定义里解析 String 的 `+` 重载（L13a 可以），
 // 所以字符串拼接一律走显式 helper（展开成 string_concat 链）。
 def cvCat2(a: String, b: String): String = string_concat a b
+/// List-flavoured concatenation: `cvCatL(lcons("a", lcons(x, lnil)))`. Arity-free,
+/// so long right-hand sides cannot drift out of sync with cvCatN's arity.
+def cvCatL(xs: List[String]): String = match xs {
+    case lnil => ""
+    case lcons(x, t) => string_concat x (cvCatL t)
+}
 def cvCat3(a: String, b: String, c: String): String = string_concat a (cvCat2 b c)
 def cvCat4(a: String, b: String, c: String, d: String): String = string_concat a (cvCat3 b c d)
 def cvCat5(a: String, b: String, c: String, d: String, e: String): String = string_concat a (cvCat4 b c d e)
@@ -802,6 +808,22 @@ def coreVUCmpOp(op: UCmpOp): String = match op {
     case ucLe => "<="
     case ucGt => ">"
     case ucGe => ">="
+}
+
+def coreVSBinOp(op: SBinOp): String = match op {
+    case sbAdd => "+"
+    case sbSub => "-"
+    case sbMul => "*"
+    case sbAnd => "&"
+    case sbOr => "|"
+    case sbXor => "^"
+}
+
+def coreVSCmpOp(op: SCmpOp): String = match op {
+    case scLt => "<"
+    case scLe => "<="
+    case scGt => ">"
+    case scGe => ">="
 }
 
 /// Emit one temporary wire for an already-rendered right-hand side.
@@ -936,6 +958,66 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
             case Some(r) => match coreVAnf amount (r._1) (r._3) {
                 case None => None
                 case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("($unsigned(", r._2, ") >> $unsigned(", q._2, "))")))
+            }
+        }
+        case eSIntLit(w, bits) => Some (Tuple3.mk(acc, (coreVLit w (bitsToNat bits)), k))
+        case eBitsToSInt(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (r._2))
+        }
+        case eSIntToBits(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("$unsigned(", lcons(r._2, lcons(")", lnil))))))
+        }
+        case eSIntNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(~", lcons(r._2, lcons(")", lnil))))))
+        }
+        case eSIntNeg(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("((-", lcons(r._2, lcons("))", lnil))))))
+        }
+        case eSIntShl(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" << ", lcons((nat_to_dec n), lcons(")", lnil))))))))
+        }
+        case eSIntShr(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" >>> ", lcons((nat_to_dec n), lcons(")", lnil))))))))
+        }
+        case eSIntBin(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" ", lcons((coreVSBinOp op), lcons(" ", lcons(q._2, lcons(")", lnil))))))))))
+            }
+        }
+        case eSIntCmp(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" ", lcons((coreVSCmpOp op), lcons(" ", lcons(q._2, lcons(")", lnil))))))))))
+            }
+        }
+        case eSIntShlVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" << $unsigned(", lcons(q._2, lcons("))", lnil))))))))
+            }
+        }
+        case eSIntShrVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" >>> $unsigned(", lcons(q._2, lcons("))", lnil))))))))
+            }
+        }
+        case eSIntResize(a, w2) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVNLe w2 (coreVWOf a) {
+                case true => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons("[", lcons((nat_to_dec (w2 - 1)), lcons(":0])", lnil))))))))
+                case false => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("{{", lcons((nat_to_dec (w2 - (coreVWOf a))), lcons("{", lcons(r._2, lcons("[", lcons((nat_to_dec ((coreVWOf a) - 1)), lcons("]}, ", lcons(r._2, lcons("}}", lnil))))))))))))
             }
         }
         case _ => None

@@ -26,7 +26,19 @@ module cvSlice4 {
     z := a.slice[3, 0] === 5
 }
 
-// 3. 时序：寄存器（不在 slice 1 → legacy 回退）
+// 3. 有符号：SInt 算术 / 比较 / 符号扩展 resize（→ 核心路径）
+module cvSInt4 {
+    input sa = SInt[4]
+    input sb = SInt[4]
+    output sum = SInt[4]
+    output lt = Bool
+    output ext = SInt[8]
+    sum := sa + sb
+    lt := sa < sb
+    ext := sa.resize[8]
+}
+
+// 4. 时序：寄存器（不在 slice 1 → legacy 回退）
 module cvReg4 {
     input d = UInt[4]
     output reg q = UInt[4]
@@ -37,5 +49,7 @@ println("=== core printer: cvMux4 ===")
 println(moduleTreeVLFromCore(cvMux4.create.tree))
 println("=== core printer: cvSlice4 ===")
 println(moduleTreeVLFromCore(cvSlice4.create.tree))
+println("=== core printer: cvSInt4 ===")
+println(moduleTreeVLFromCore(cvSInt4.create.tree))
 println("=== core printer: cvReg4 (legacy fallback) ===")
 println(moduleTreeVLFromCore(cvReg4.create.tree))
