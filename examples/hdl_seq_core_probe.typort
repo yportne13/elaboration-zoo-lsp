@@ -1,0 +1,256 @@
+// ============================================================
+// HDL 探针（S5 / SeqCore 设计前置）：当前 pipeline 对寄存器做什么
+//
+// task-13 的只读探针，不改产品代码。对每个 case 观测三件事：
+//   1. lowerTopTree(m) 是 Some 还是 None —— CombCore 的 lower gate 收不收；
+//      （reg case 另外用 rfl 证明 builder 状态 supported = false，
+//        即拒绝发生在 builder 的粘性 unsupported 位，而不是碰巧的校验失败）
+//   2. moduleTreeVL(m) 打出的 legacy Verilog 文本 —— 当前真实发射形态；
+//   3. rfl 证明 moduleTreeVLFromCore(m) 与 moduleTreeVL(m) 逐字相同 ——
+//      核心优先 printer 在 reg/mem module 上只能回退（没有 cv* 核心名泄漏）。
+//
+// 运行：
+//   target/debug/l13a.exe check examples/hdl_seq_core_probe.typort --full-prelude --json
+// 期望 verdict=Ok；stdout 是各 case 的标签 + Some/None + Verilog 文本。
+// 观测结果的中文摘要见 docs/hdl-seq-core-design.md §1.5。
+// ============================================================
+
+// --- 观测辅助 ---------------------------------------------------------------
+
+/// lowerTopTree 的结果标签（"Some" / "None"）。
+def seqProbeTag(o: Option[CombCore]): String = match o {
+    case Some(_) => "Some"
+    case None => "None"
+}
+
+/// 与 seqProbeTag 同判定的 Boolean 版，供 rfl 证明使用。
+def seqProbeIsSome(o: Option[CombCore]): Boolean = match o {
+    case Some(_) => true
+    case None => false
+}
+
+/// builder 状态的 supported 位（"拒绝发生在 builder" 的直接证据）。
+def seqProbeCtlOf(t: ModuleTree): CoreCtl = (headModuleDef(t.data)).core
+
+// --- 0. 组合对照：gate = Some，核心文本出现 cv* 临时 wire ----------------------
+
+module seqProbeComb {
+    input a = UInt[4]
+    input b = UInt[4]
+    output y = UInt[4]
+    y := a + b
+}
+def seqProbeCombBuilt: Option[CombCore] = lowerTopTree(seqProbeComb.create.tree)
+def seqProbeComb_lowers: Eq (seqProbeIsSome seqProbeCombBuilt) true = rfl
+def seqProbeCombCtl: CoreCtl = seqProbeCtlOf(seqProbeComb.create.tree)
+def seqProbeComb_supported: Eq seqProbeCombCtl.supported true = rfl
+println("=== 0. comb (a + b): lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeCombBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeComb.create.tree))
+println("--- core-first moduleTreeVLFromCore (ANF 临时 wire) ---")
+println(moduleTreeVLFromCore(seqProbeComb.create.tree))
+
+// --- 1. 无条件寄存器、无初值：None；legacy 无 reset 端口 -----------------------
+
+module seqProbeReg {
+    input a = UInt[4]
+    output reg r = UInt[4]
+    r := a
+}
+def seqProbeRegBuilt: Option[CombCore] = lowerTopTree(seqProbeReg.create.tree)
+def seqProbeReg_rejected: Eq (seqProbeIsSome seqProbeRegBuilt) false = rfl
+def seqProbeRegCtl: CoreCtl = seqProbeCtlOf(seqProbeReg.create.tree)
+def seqProbeReg_supportedFalse: Eq seqProbeRegCtl.supported false = rfl
+def seqProbeReg_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeReg.create.tree)) (moduleTreeVL(seqProbeReg.create.tree))) true = rfl
+println("=== 1. reg 无初值: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeRegBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeReg.create.tree))
+println("--- 核心优先 printer 的输出（= legacy 回退，无 cv* 名） ---")
+println(moduleTreeVLFromCore(seqProbeReg.create.tree))
+
+// --- 2. 带异步复位初值：None；legacy 生成 reset 分支 ---------------------------
+
+module seqProbeRegInit {
+    input a = UInt[4]
+    output reg r = UInt[4] init 3
+    r := a + 1
+}
+def seqProbeRegInitBuilt: Option[CombCore] = lowerTopTree(seqProbeRegInit.create.tree)
+def seqProbeRegInit_rejected: Eq (seqProbeIsSome seqProbeRegInitBuilt) false = rfl
+def seqProbeRegInitCtl: CoreCtl = seqProbeCtlOf(seqProbeRegInit.create.tree)
+def seqProbeRegInit_supportedFalse: Eq seqProbeRegInitCtl.supported false = rfl
+def seqProbeRegInit_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeRegInit.create.tree)) (moduleTreeVL(seqProbeRegInit.create.tree))) true = rfl
+println("=== 2. reg init 3: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeRegInitBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeRegInit.create.tree))
+
+// --- 3. when 驱动：None；legacy 打 if (en) 且无 else（hold 是隐式的） ------------
+
+module seqProbeRegWhen {
+    input a = UInt[4]
+    input en = Bool
+    output reg r = UInt[4]
+    when en {
+        r := a
+    }
+}
+def seqProbeRegWhenBuilt: Option[CombCore] = lowerTopTree(seqProbeRegWhen.create.tree)
+def seqProbeRegWhen_rejected: Eq (seqProbeIsSome seqProbeRegWhenBuilt) false = rfl
+def seqProbeRegWhenCtl: CoreCtl = seqProbeCtlOf(seqProbeRegWhen.create.tree)
+def seqProbeRegWhen_supportedFalse: Eq seqProbeRegWhenCtl.supported false = rfl
+def seqProbeRegWhen_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeRegWhen.create.tree)) (moduleTreeVL(seqProbeRegWhen.create.tree))) true = rfl
+println("=== 3. reg in when en: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeRegWhenBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeRegWhen.create.tree))
+
+// --- 4. when/otherwise：None；两条独立 if，条件是 flat 的 sel / !sel -------------
+
+module seqProbeIfElse {
+    input a = UInt[4]
+    input b = UInt[4]
+    input sel = Bool
+    output reg r = UInt[4] init 0
+    when sel {
+        r := a
+    } otherwise {
+        r := b
+    }
+}
+def seqProbeIfElseBuilt: Option[CombCore] = lowerTopTree(seqProbeIfElse.create.tree)
+def seqProbeIfElse_rejected: Eq (seqProbeIsSome seqProbeIfElseBuilt) false = rfl
+def seqProbeIfElseCtl: CoreCtl = seqProbeCtlOf(seqProbeIfElse.create.tree)
+def seqProbeIfElse_supportedFalse: Eq seqProbeIfElseCtl.supported false = rfl
+def seqProbeIfElse_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeIfElse.create.tree)) (moduleTreeVL(seqProbeIfElse.create.tree))) true = rfl
+println("=== 4. when sel / otherwise: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeIfElseBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeIfElse.create.tree))
+
+// --- 5. when/elsewhen：None；第二条 if 的条件已折成 sel && !en ------------------
+
+module seqProbeElseWhen {
+    input a = UInt[4]
+    input b = UInt[4]
+    input en = Bool
+    input sel = Bool
+    output reg r = UInt[4]
+    when en {
+        r := a
+    } elsewhen sel {
+        r := b
+    }
+}
+def seqProbeElseWhenBuilt: Option[CombCore] = lowerTopTree(seqProbeElseWhen.create.tree)
+def seqProbeElseWhen_rejected: Eq (seqProbeIsSome seqProbeElseWhenBuilt) false = rfl
+def seqProbeElseWhenCtl: CoreCtl = seqProbeCtlOf(seqProbeElseWhen.create.tree)
+def seqProbeElseWhen_supportedFalse: Eq seqProbeElseWhenCtl.supported false = rfl
+def seqProbeElseWhen_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeElseWhen.create.tree)) (moduleTreeVL(seqProbeElseWhen.create.tree))) true = rfl
+println("=== 5. when en / elsewhen sel: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeElseWhenBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeElseWhen.create.tree))
+
+// --- 6. 计数器：when 里读自己（次态方程需要 eVar r） -------------------------
+
+module seqProbeCounter {
+    input en = Bool
+    output reg r = UInt[4] init 0
+    when en {
+        when (r === 3) {
+            r := 0
+        } otherwise {
+            r := r + 1
+        }
+    }
+}
+def seqProbeCounterBuilt: Option[CombCore] = lowerTopTree(seqProbeCounter.create.tree)
+def seqProbeCounter_rejected: Eq (seqProbeIsSome seqProbeCounterBuilt) false = rfl
+def seqProbeCounterCtl: CoreCtl = seqProbeCtlOf(seqProbeCounter.create.tree)
+def seqProbeCounter_supportedFalse: Eq seqProbeCounterCtl.supported false = rfl
+def seqProbeCounter_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeCounter.create.tree)) (moduleTreeVL(seqProbeCounter.create.tree))) true = rfl
+println("=== 6. counter (when en { when r === 3 ... }): lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeCounterBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeCounter.create.tree))
+
+// --- 7. 额外时钟域：None；该 Cd 无初值 ⇒ legacy 只加 clk2、不加 rst2 ----------
+
+def seqProbeOutCd: ClockDomain = ClockDomain.mk "clk2" "rst2" Async RisingEdge ActiveHigh
+module seqProbeCross {
+    input a = UInt[4]
+    output y = UInt[4]
+    let synced = bufferCCUIntCd(a, 1, seqProbeOutCd)
+    y := synced
+}
+def seqProbeCrossBuilt: Option[CombCore] = lowerTopTree(seqProbeCross.create.tree)
+def seqProbeCross_rejected: Eq (seqProbeIsSome seqProbeCrossBuilt) false = rfl
+def seqProbeCrossCtl: CoreCtl = seqProbeCtlOf(seqProbeCross.create.tree)
+def seqProbeCross_supportedFalse: Eq seqProbeCrossCtl.supported false = rfl
+def seqProbeCross_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeCross.create.tree)) (moduleTreeVL(seqProbeCross.create.tree))) true = rfl
+println("=== 7. extra clock domain reg: lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeCrossBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeCross.create.tree))
+
+// --- 8. regNext 工厂的隐式寄存器：None ---------------------------------------
+
+module seqProbeRegNext {
+    input a = UInt[4]
+    output q = UInt[4]
+    let d = regNext(a)
+    q := d
+}
+def seqProbeRegNextBuilt: Option[CombCore] = lowerTopTree(seqProbeRegNext.create.tree)
+def seqProbeRegNext_rejected: Eq (seqProbeIsSome seqProbeRegNextBuilt) false = rfl
+def seqProbeRegNextCtl: CoreCtl = seqProbeCtlOf(seqProbeRegNext.create.tree)
+def seqProbeRegNext_supportedFalse: Eq seqProbeRegNextCtl.supported false = rfl
+def seqProbeRegNext_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeRegNext.create.tree)) (moduleTreeVL(seqProbeRegNext.create.tree))) true = rfl
+println("=== 8. regNext (let d = regNext a): lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeRegNextBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeRegNext.create.tree))
+
+// --- 9. 部分寄存器写：legacy 是 regAssign(bitsel/partsel) ⇒ 次态要“只改一段” ---
+
+module seqProbePart {
+    input x = Bool
+    input y = UInt[2]
+    output reg r = UInt[4] init 0
+    r[0] := x
+    r.slice[2, 1] := y
+}
+def seqProbePartBuilt: Option[CombCore] = lowerTopTree(seqProbePart.create.tree)
+def seqProbePart_rejected: Eq (seqProbeIsSome seqProbePartBuilt) false = rfl
+def seqProbePartCtl: CoreCtl = seqProbeCtlOf(seqProbePart.create.tree)
+def seqProbePart_supportedFalse: Eq seqProbePartCtl.supported false = rfl
+def seqProbePart_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbePart.create.tree)) (moduleTreeVL(seqProbePart.create.tree))) true = rfl
+println("=== 9. partial reg write (r[0] / r.slice[2,1]): lowerTopTree / supported ===")
+println(seqProbeTag(seqProbePartBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbePart.create.tree))
+
+// --- 10. 内存（createMem/memWrite，切片外）：None -----------------------------
+
+module seqProbeMem {
+    input addr = UInt[2]
+    input d = UInt[4]
+    input en = Bool
+    output out = UInt[4]
+    let ram = memUInt(4, 4)
+    ram.write(addr, d, en)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+def seqProbeMemBuilt: Option[CombCore] = lowerTopTree(seqProbeMem.create.tree)
+def seqProbeMem_rejected: Eq (seqProbeIsSome seqProbeMemBuilt) false = rfl
+def seqProbeMemCtl: CoreCtl = seqProbeCtlOf(seqProbeMem.create.tree)
+def seqProbeMem_supportedFalse: Eq seqProbeMemCtl.supported false = rfl
+def seqProbeMem_fallsBack: Eq (str_eq (moduleTreeVLFromCore(seqProbeMem.create.tree)) (moduleTreeVL(seqProbeMem.create.tree))) true = rfl
+println("=== 10. mem (write + async read): lowerTopTree / supported ===")
+println(seqProbeTag(seqProbeMemBuilt))
+println("--- legacy moduleTreeVL ---")
+println(moduleTreeVL(seqProbeMem.create.tree))

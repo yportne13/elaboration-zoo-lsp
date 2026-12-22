@@ -43,6 +43,7 @@ fn l13a_accepts_all_typed_core_and_hdl_examples() {
         root.join("examples/hdl_divmod_allwidths.typort"),
         root.join("examples/hdl_ripple_adder.typort"),
         root.join("examples/hdl_core_printer.typort"),
+        root.join("examples/hdl_seq_core_probe.typort"),
     ];
     let hdl_dir = root.join("examples/hdl");
     let mut hdl_files: Vec<_> = std::fs::read_dir(&hdl_dir)
@@ -72,6 +73,6 @@ fn l13a_accepts_all_typed_core_and_hdl_examples() {
             failures.push(format!("{}: {errs:?}", path.file_name().unwrap().to_string_lossy()));
         }
     }
-    assert!(paths.len() >= 46, "expected >= 46 examples, got {}", paths.len());
+    assert!(paths.len() >= 47, "expected >= 47 examples, got {}", paths.len());
     assert!(failures.is_empty(), "L13a rejected examples:\n{}", failures.join("\n"));
 }
