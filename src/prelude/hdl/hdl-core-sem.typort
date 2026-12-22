@@ -649,8 +649,29 @@ def coreOut[t: HType](core: CombCore, env: (t: HType) -> String -> HVal t, name:
     }
 
 /// Public child environment from a tuple returned by coreInstFind (for contract composition).
+/// NOTE (2026-12-22): this is an inlined copy of `coreInstEnvWith ... evalFn`: the Reference
+/// engine (L13_namespace) stack-overflows checking the 4-argument lambda against
+/// `CoreExprEval`, while `coreEvalQuery`'s same lambda and this 2-arg lambda form are fine.
+/// The branches below are byte-for-byte the dIn logic of coreInstEnvWith (evalFn inlined
+/// to coreEvalQuery); semantics identical, only the presentation changed.
 def coreInstEnv(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, List[CoreConn]]): CoreEnv =
-    coreInstEnvWith parent env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))
+    t => name => match coreFindSig(ci._2.sigs, name) {
+        case None => env t name
+        case Some(sig) => match sig.dir {
+            case dIn => match coreConnFind(ci._3, name) {
+                case None => zeroVal t
+                case Some(conn) => match hTypeDecEq sig.ty t {
+                    case yes(h) => castHVal[sig.ty, t] h (match coreBoxAt[sig.ty] conn.value {
+                        case Some(e) => coreEvalQuery parent env (qExpr e)
+                        case None => zeroVal sig.ty
+                    })
+                    case no(_) => zeroVal t
+                }
+            }
+            case dOut => env t name
+            case dInternal => env t name
+        }
+    }
 
 def coreInstEnvByName(parent: CombCore, env: CoreEnv, inst: String): CoreEnv =
     match coreInstFind(parent.insts, inst) {
