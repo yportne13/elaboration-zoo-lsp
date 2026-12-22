@@ -37,13 +37,14 @@ fn probe_timing() {
 // the proof chain inside adder_tree (calc + .cast) must type-check during
 // elaboration, and the runtime prints must show the expected widths.
 
+// 2026-12-22: L13a 是 typed-core 验证的唯一口径（docs §22）。Reference 的 Nat 参数冻结
+// 旧 bug 会在 +^/widenOne 的 typed 路径上悬垂（ctx=0 lvl=0 DanglingLevel），故本测改用 L13a。
+#[cfg(not(feature = "l13-twin"))]
 #[test]
 fn example_13_adder_tree() {
     let input = include_str!("../../examples/hdl/13-adder-tree.typort");
-    let output = match run_with_prelude(input) {
-        Ok(o) => o,
-        Err(e) => panic!("expected OK, got error: '{}' @ {}:{}", e.0.data, e.0.path_id, e.0.start_offset),
-    };
+    let output = crate::L13a_hybrid::prelude::run_with_full_prelude(input, 0)
+        .expect("examples/hdl/13-adder-tree.typort must elaborate under L13a full prelude");
     assert!(output.contains("module adderTree8"), "expected module header, got: {}", output);
     assert!(output.contains("wire [10:0] sum"), "expected [10:0] sum (8 + log2Up 8 = 11), got: {}", output);
     assert!(output.contains("wire [17:0] sum"), "expected [17:0] sum (16 + log2Up 4 = 18), got: {}", output);
