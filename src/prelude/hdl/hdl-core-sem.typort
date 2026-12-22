@@ -1094,7 +1094,17 @@ def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
 }
 
 /// Verilog text for one validated combinational core (hierarchy not yet in the slice).
-// ---- slice 2a: one level of hierarchy, simple (variable) connections ----
+// ---- slice 2b: one level of hierarchy; instance inputs may be expressions ----
+//
+// An instance input connection is no longer restricted to a bare wire name:
+// its value is a parent-side `CoreBox`, recovered at the port's HType
+// (`coreBoxAt`) and rendered through the parent's ANF (`coreVAnf`). The temp
+// wires it needs are printed right before the instance line, and the parent's
+// temp counter is threaded through all instances so names stay unique. An
+// expression outside the ANF subset still makes the WHOLE design return None
+// (fall back to the legacy printer, never guess).
+// Output connections stay name-only: `.port(...)` on an output is a Verilog
+// lvalue, so an expression there would be illegal.
 
 def coreVConnOperand[t: HType](x: TExpr t): Option[String] = match x {
     case eVar(n) => Some n
@@ -1110,43 +1120,47 @@ def coreVConnSep(first: Boolean): String = match first {
 def coreVConnArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, operand: String, first: Boolean): String =
     cvCatL(lcons((coreVConnSep first), lcons(".", lcons(sg.name, lcons("(", lcons(cvCatL(lcons(operand, lcons(")", lnil))), lnil))))))
 
-/// One `.port(operand)` argument: an output port is driven into the parent-side
-/// `<inst>_<port>` wire unless an explicit connection names another net; an
-/// input port is skipped when unconnected (as the legacy printer does).
-def coreVOneArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, first: Boolean): Option[String] = match sg.dir {
-    case dInternal => Some ""
+/// One `.port(operand)` argument plus the parent-side ANF lines its operand
+/// needed: (ANF lines, argument text, next temp). An output port is driven into
+/// the parent-side `<inst>_<port>` wire unless an explicit connection names
+/// another net; an input port is skipped when unconnected (as the legacy
+/// printer does). Any operand outside the ANF subset makes the whole design
+/// return None.
+def coreVOneArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, first: Boolean, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] = match sg.dir {
+    case dInternal => Some (Tuple3.mk(acc, "", k))
     case dOut => match coreConnFind(ci._3, sg.name) {
-        case None => Some (coreVConnArg inst ci sg (cvCat3(inst, "_", sg.name)) first)
+        case None => Some (Tuple3.mk(acc, (coreVConnArg inst ci sg (cvCat3(inst, "_", sg.name)) first), k))
         case Some(conn) => match coreBoxAt[sg.ty] conn.value {
             case None => None
             case Some(x) => match coreVConnOperand[sg.ty] x {
                 case None => None
-                case Some(o) => Some (coreVConnArg inst ci sg o first)
+                case Some(o) => Some (Tuple3.mk(acc, (coreVConnArg inst ci sg o first), k))
             }
         }
     }
     case dIn => match coreConnFind(ci._3, sg.name) {
-        case None => Some ""
+        case None => Some (Tuple3.mk(acc, "", k))
         case Some(conn) => match coreBoxAt[sg.ty] conn.value {
             case None => None
-            case Some(x) => match coreVConnOperand[sg.ty] x {
+            case Some(x) => match coreVAnf[sg.ty] x acc k {
                 case None => None
-                case Some(o) => Some (coreVConnArg inst ci sg o first)
+                case Some(r) => Some (Tuple3.mk(r._1, (coreVConnArg inst ci sg r._2 first), r._3))
             }
         }
     }
 }
 
-/// `args` text for one instance, walking the child's port list.
-def coreVArgs(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sigs: List[CoreSig], first: Boolean): Option[String] = match sigs {
-    case lnil => Some ""
-    case lcons(sg, rest) => match coreVOneArg inst ci sg first {
+/// `.port(...)` argument list of one instance, threading the parent ANF
+/// accumulator and temp counter: (ANF lines, argument text, next temp).
+def coreVArgs(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sigs: List[CoreSig], first: Boolean, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] = match sigs {
+    case lnil => Some (Tuple3.mk(acc, "", k))
+    case lcons(sg, rest) => match coreVOneArg inst ci sg first acc k {
         case None => None
-        case Some(a) => match str_eq(a, "") {
-            case true => coreVArgs inst ci rest first
-            case false => match coreVArgs inst ci rest false {
+        case Some(a) => match str_eq(a._2, "") {
+            case true => coreVArgs inst ci rest first a._1 a._3
+            case false => match coreVArgs inst ci rest false a._1 a._3 {
                 case None => None
-                case Some(t) => Some (cvCatL(lcons(a, lcons(t, lnil))))
+                case Some(t) => Some (Tuple3.mk(t._1, (cvCatL(lcons(a._2, lcons(t._2, lnil)))), t._3))
             }
         }
     }
@@ -1169,20 +1183,32 @@ def coreVInstWiresAll(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc
     case lcons(ci, rest) => coreVInstWiresAll rest (coreVInstWires ci._1 ci._3 ci._2.sigs acc)
 }
 
-def coreVInstLines(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): Option[String] = match insts {
-    case lnil => Some acc
-    case lcons(ci, rest) => match coreVArgs ci._1 ci ci._2.sigs true {
+/// Instance lines plus the parent-side ANF lines that render their input
+/// operands: (ANF lines, instance lines, next temp). The temp counter is
+/// threaded through every instance so the temp names stay unique.
+def coreVInstLines(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String, lines: String, k: Nat): Option[Tuple3[String, String, Nat]] = match insts {
+    case lnil => Some (Tuple3.mk(acc, lines, k))
+    case lcons(ci, rest) => match coreVArgs ci._1 ci ci._2.sigs true acc k {
         case None => None
-        case Some(args) => coreVInstLines rest (cvCatL(lcons(acc, lcons("  ", lcons(ci._2.name, lcons(" ", lcons(ci._1, lcons(" (", lcons(cvCatL(lcons(args, lcons(");\n", lnil))), lnil)))))))))
+        case Some(args) =>
+            let head = cvCat3("  ", ci._2.name, cvCat3(" ", ci._1, " ("));
+            let txt = cvCat2(head, cvCat2(args._2, ");\n"));
+            coreVInstLines rest args._1 (cvCat2 lines txt) args._3
     }
 }
 
 /// Parent module text for one validated combinational core (instances included).
+/// Parent-side assigns (including the ANF lines for instance-input operands) are
+/// emitted before the instance lines, so every temporary is introduced right
+/// before the text that uses it.
 def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
     case None => None
-    case Some(r) => match coreVInstLines core.insts "" {
+    case Some(r) => match coreVInstLines core.insts "" "" (r._2) {
         case None => None
-        case Some(lines) => Some (cvCatL(lcons("module ", lcons(core.name, lcons(" (\n", lcons(cvCatL(lcons(coreVPorts core.sigs true "", lcons("\n);\n", lnil))), lcons(cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons(lines, lcons(r._1, lcons("endmodule\n", lnil)))))), lnil)))))))
+        case Some(il) =>
+            let ports = cvCat2(coreVPorts core.sigs true "", "\n);\n");
+            let body = cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons(r._1, lcons(il._1, lcons(il._2, lcons("endmodule\n", lnil)))))));
+            Some (cvCat4("module ", core.name, " (\n", cvCat2(ports, body)))
     }
 }
 

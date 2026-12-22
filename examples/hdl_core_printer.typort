@@ -108,6 +108,41 @@ module cvParamTop {
     o16 := u16.o
 }
 
+// 4d. 实例输入是表达式：父模块先走 ANF 生成临时线，再接到实例端口
+//     （u.a := a + b / u.b := sel.mux(a, b) / u.en := t ^ sel 都不是裸 wire 名）。
+module cvTopExpr {
+    input a = UInt[4]
+    input b = UInt[4]
+    input sel = Bool
+    input flag = Bool
+    output t = Bool
+    output y = UInt[4]
+    t := sel && flag
+    let u = cvChild.create
+    u.a := a + b
+    u.b := sel.mux(a, b)
+    u.en := t ^ sel
+    y := u.sum
+}
+
+// 4e. 两个实例的表达式输入：父模块临时线编号跨实例递增（cv0、cv1 不重名）。
+module cvTop2Expr {
+    input a = UInt[4]
+    input b = UInt[4]
+    output y = UInt[4]
+    output z = UInt[4]
+    let p = cvChild.create
+    p.a := a + b
+    p.b := a
+    p.en := true
+    let q = cvChild.create
+    q.a := b + a
+    q.b := b
+    q.en := false
+    y := p.sum
+    z := q.sum
+}
+
 // 5. 除法 / 取余：核心把除零定义成 0，Verilog 会出 x —— 打印时加除零 guard。
 module cvDivU4 {
     input a = UInt[4]
@@ -145,6 +180,10 @@ println("=== core printer: cvTop3 (three levels, deduped child) ===")
 println(moduleTreeVLFromCore(cvTop3.create.tree))
 println("=== core printer: cvParamTop (same name, two widths -> legacy fallback) ===")
 println(moduleTreeVLFromCore(cvParamTop.create.tree))
+println("=== core printer: cvTopExpr (expression-valued instance inputs) ===")
+println(moduleTreeVLFromCore(cvTopExpr.create.tree))
+println("=== core printer: cvTop2Expr (temp counter threaded across instances) ===")
+println(moduleTreeVLFromCore(cvTop2Expr.create.tree))
 println("=== core printer: cvDivU4 (guarded division) ===")
 println(moduleTreeVLFromCore(cvDivU4.create.tree))
 println("=== core printer: cvDivS4 (guarded signed division) ===")

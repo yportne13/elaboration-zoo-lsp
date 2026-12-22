@@ -74,6 +74,65 @@ fn core_printer_emits_hierarchy_with_child_module() {
 }
 
 #[test]
+fn core_printer_renders_expression_instance_inputs_through_parent_anf() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvTopExpr (expression-valued instance inputs) ===")
+        .nth(1)
+        .expect("expression-instance section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    // The parent's own def temp (cv0) is followed by one ANF temp per
+    // expression-valued input; the counter keeps climbing (cv1..cv3).
+    assert!(section.contains("assign cv0 = (sel && flag);"), "parent def temp missing: {section}");
+    assert!(section.contains("assign t = cv0;"), "parent def target missing: {section}");
+    assert!(section.contains("assign cv1 = (t ^ sel);"), "xor temp missing: {section}");
+    assert!(section.contains("assign cv2 = (sel ? a : b);"), "mux temp missing: {section}");
+    assert!(
+        section.contains("assign cv3 = ($unsigned(a) + $unsigned(b));"),
+        "add temp missing: {section}"
+    );
+    // The instance takes the rendered temp wires, not the raw expressions.
+    let call = "cvChild u (.sum(u_sum), .en(cv1), .b(cv2), .a(cv3));";
+    assert!(section.contains(call), "instance line missing: {section}");
+    // Each input temp is introduced before the instance line that consumes it.
+    let add_at = section.find("assign cv3 = ($unsigned(a) + $unsigned(b));").unwrap();
+    let call_at = section.find(call).unwrap();
+    assert!(add_at < call_at, "temp must be declared before its use: {section}");
+    assert!(section.contains("assign y = u_sum;"), "instance readback missing: {section}");
+    // The whole design went through the core path (no legacy fallback).
+    assert!(section.contains("module cvTopExpr ("), "core module header missing: {section}");
+}
+
+#[test]
+fn core_printer_threads_the_temp_counter_across_instances() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvTop2Expr (temp counter threaded across instances) ===")
+        .nth(1)
+        .expect("two-expression-instances section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    let parent = section
+        .split("module cvTop2Expr (")
+        .nth(1)
+        .expect("cvTop2Expr module body missing");
+    // Two instances whose inputs are expressions: the second instance's temp is
+    // cv1, not a second cv0 (reusing it would silently short the two sums).
+    assert!(parent.contains("assign cv0 = ($unsigned(a) + $unsigned(b));"), "first sum missing: {parent}");
+    assert!(parent.contains("assign cv1 = ($unsigned(b) + $unsigned(a));"), "second sum missing: {parent}");
+    assert!(parent.contains("cvChild p (.sum(p_sum), .en(1'b1), .b(a), .a(cv0));"), "first instance line missing: {parent}");
+    assert!(parent.contains("cvChild q (.sum(q_sum), .en(1'b0), .b(b), .a(cv1));"), "second instance line missing: {parent}");
+    // Exactly one declaration per temp name in the parent module.
+    assert_eq!(parent.matches("wire [3:0] cv0;").count(), 1, "duplicate cv0 declaration: {parent}");
+    assert_eq!(parent.matches("wire [3:0] cv1;").count(), 1, "duplicate cv1 declaration: {parent}");
+}
+
+#[test]
 fn core_printer_guards_division_against_a_zero_divisor() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
