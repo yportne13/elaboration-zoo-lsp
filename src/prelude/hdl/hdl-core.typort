@@ -1601,9 +1601,27 @@ def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
 def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
     subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
 
+
+/// Merge converted mux branches: `Some` only when both sides converted.
+/// Kept as a separate flat helper because inlining it would nest four
+/// match levels inside an already nested arm (the prelude parser loses
+/// brace tracking past ~5 levels).
+def muxOf[t: HType](c: TExpr hBool, tv: Option[TExpr t], fv: Option[TExpr t]): Option[TExpr t] =
+    match tv {
+        case None => None
+        case Some(a) => match fv {
+            case None => None
+            case Some(b) => Some (eMux c a b)
+        }
+    }
+
 def toCoreBool(e: Expr): Option[TExpr hBool] =
     match e {
         case tcore(box) => coreBoxAt[hBool] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBool] x (toCoreBool tv) (toCoreBool fv)
+        }
         case create(name) => Some (coreVar[hBool] name)
         case createIn(name) => Some (coreVar[hBool] name)
         case createOut(name) => Some (coreVar[hBool] name)
@@ -1618,6 +1636,10 @@ def toCoreBool(e: Expr): Option[TExpr hBool] =
 def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
     match e {
         case tcore(box) => coreBoxAt[hBits w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBits w] x (toCoreBits[w] tv) (toCoreBits[w] fv)
+        }
         case literal(v) => Some (eBitsLit w (natToBits[w] v))
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarBits[w, w2] n h)
@@ -1642,6 +1664,10 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
 def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
     match e {
         case tcore(box) => coreBoxAt[hUInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hUInt w] x (toCoreUInt[w] tv) (toCoreUInt[w] fv)
+        }
         case literal(v) => Some (eUIntLit w (natToBits[w] v))
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarUInt[w, w2] n h)
@@ -1665,6 +1691,10 @@ def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
 def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
     match e {
         case tcore(box) => coreBoxAt[hSInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hSInt w] x (toCoreSInt[w] tv) (toCoreSInt[w] fv)
+        }
         case literal(v) => Some (eSIntLit w (natToBits[w] v))
         case createSIntWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarSInt[w, w2] n h)
@@ -1695,6 +1725,10 @@ def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
 def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
     match e {
         case tcore(box) => coreBoxAt[hBits w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBits w] x (toCoreBitsOp[w] tv) (toCoreBitsOp[w] fv)
+        }
         case literal(v) => Some (eBitsLit w (natToBits[w] v))
         case createWidth(n, _) => Some (coreVar[hBits w] n)
         case createInWidth(n, _) => Some (coreVar[hBits w] n)
@@ -1707,6 +1741,10 @@ def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
 def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
     match e {
         case tcore(box) => coreBoxAt[hSInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hSInt w] x (toCoreSIntOp[w] tv) (toCoreSIntOp[w] fv)
+        }
         case literal(v) => Some (eSIntLit w (natToBits[w] v))
         case createSIntWidth(n, _) => Some (coreVar[hSInt w] n)
         case createSIntInWidth(n, _) => Some (coreVar[hSInt w] n)

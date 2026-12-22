@@ -1643,3 +1643,49 @@ commit `27963395`（`L13a: fix typeclass Nat-param freeze via closed meta types 
 
 - `hdl_l13a_examples_gate` 加 `hdl_print_fix` / `hdl_divmod_allwidths` / `hdl_ripple_adder` → **45 个示例**（`a77cd742`）；
 - 全套：**21 个 L13a suite、47 passed**（原 18 suite 39 条 + 新 3 suite 8 条）。
+
+---
+
+## 37. 打印前的前置：legacy `Expr.mux` 进 core（2026-12-22）
+
+### 37.1 为什么先做这个
+
+printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针（`target/probe_lower_cover*.typort`，不入库）测覆盖率，
+发现唯一非时序的盲点就是 `Bool.mux`：
+
+| 模块形态 | lowering（修前） |
+|---|---|
+| `a + b` / `a < b` / `a === 3` / 字面量 | SOME |
+| slice / resize / `##` / 常量/变量移位 | SOME |
+| UInt `/`、SInt `*` `/` | SOME |
+| `when / elsewhen / otherwise` | SOME |
+| **`sel.mux(a, b)`** | **NONE** |
+| 含 reg / mem | NONE（S5 未做，预期） |
+
+根因：`Bool.mux` 返回 `MuxExpr[T]`，`Into[UInt[w]] for MuxExpr` 构造的是 **legacy** `Expr.mux`
+(`hdl-ops.typort:456-468`)；而 `toCoreBool/toCoreBits/toCoreUInt/toCoreSInt` 没有 `mux` 臂 → 整个 module
+`supported=false`。`when` 之所以 SOME，是因为 builder 直接折成 `eMux`，不走 `Expr.mux`。
+`.mux` 出现在 `01-basics` / `05-bool` / `09-hierarchy` 和 hdl042 等核心例子，所以这条不补，printer 切片对真实模块的覆盖率会很低。
+
+### 37.2 改动
+
+- `hdl-core.typort`：四个基础转换器（`toCoreBool/Bits/UInt/SInt`）与两个算子操作数转换器（`toCoreBitsOp/SIntOp`）
+  各加 `case mux(c, tv, fv)` 臂：条件走 `toCoreBool`、两臂走同型转换，合成 `eMux`；
+- 新增扁平 helper `muxOf[t]`（两个 `Option` 合并成 `Some (eMux …)`）——内联会把 match 嵌套推到 4 层，
+  prelude parser 在 ~5 层会丢 brace tracking（hdl-check-graph 注释里同款既有教训）；
+- `examples/hdl_shift_proof.typort` 的 legacy-fallback 钉子改用 legacy `Expr.binary`（`legacyAddUInt`）做不可转换操作数：
+  原来拿 `Expr.mux` 当“不可转换”的例子，mux 进 core 后那个 module 现在 lowering = Some（本来更好，但钉子要换素材）；
+  `tests/hdl_shift_proof_tests.rs` 的 `((sel ? a : b) << 1)` 断言同步改为 `((a + b) << 1)`。
+
+### 37.3 修后覆盖率（同探针）
+
+`pUInt`(UInt 算术+mux+比较) SOME、`pSlice` SOME、`pSInt` SOME、`pWhen` SOME、`pTop`(层次实例) SOME、`pReg` NONE。
+即**组合子集里 `.mux` 这条已不再是盲点**；剩下的 NONE 全是时序（reg/mem），属 S5 范围。
+
+### 37.4 已知限制 / 下一步
+
+- **逐文件语料覆盖率还拿不到**：想用 `get_global_default("ModuleRegistry", …).defs` 在 Typort 里遍历，
+  但 registry 的 `.defs : Vec[ModuleDef] num` 的 `num` 是全局计数器的中性投影，match 会卡住（40s 超时；单次 match 也卡，
+  不是我的递归写法问题）。要么补一个引擎侧 Vee 索引归约/`#[trusted]` walker，要么在 Rust 侧加覆盖率报告。
+- 显式 `UInt.mk(None, Expr.binary(...))` 这类 legacy 节点仍正确地保持 fallback（`shiftLegacy8` 钉子靠它）。
+- 验证：`hdl_l13a_examples_gate` 45 示例通过、`hdl_typed_core_tests` 5/5、`hdl_shift_proof_tests` 3/3。
