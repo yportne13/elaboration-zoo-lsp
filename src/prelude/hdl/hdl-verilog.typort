@@ -218,7 +218,14 @@ def exprVL_proc(e: Expr): String = match e {
                 }
         }
     case assign(lhs, rhs) =>
-        "      " + exprVL_proc(lhs) + " = " + exprVL_proc(rhs) + ";"
+        let lstr = match lhs {
+            case tcore(box) => match coreBoxViewName box {
+                case Some(n) => n
+                case None => exprVL_proc(lhs)
+            }
+            case _ => exprVL_proc(lhs)
+        };
+        "      " + lstr + " = " + exprVL_proc(rhs) + ";"
     case regAssign(lhs, rhs) =>
         "      " + exprVL_proc(lhs) + " <= " + exprVL_proc(rhs) + ";"
     case regAssignCd(lhs, rhs, _) =>
@@ -355,9 +362,23 @@ def exprVL(e: Expr): String = match e {
                 }
         }
     case assign(lhs, rhs) =>
-        "  assign " + exprVL(lhs) + " = " + exprVL(rhs) + ";"
+        let lstr = match lhs {
+            case tcore(box) => match coreBoxViewName box {
+                case Some(n) => n
+                case None => exprVL(lhs)
+            }
+            case _ => exprVL(lhs)
+        };
+        "  assign " + lstr + " = " + exprVL(rhs) + ";"
     case regAssign(lhs, rhs) =>
-        "    " + exprVL(lhs) + " <= " + exprVL(rhs) + ";"
+        let lstr = match lhs {
+            case tcore(box) => match coreBoxViewName box {
+                case Some(n) => n
+                case None => exprVL(lhs)
+            }
+            case _ => exprVL(lhs)
+        };
+        "    " + lstr + " <= " + exprVL(rhs) + ";"
     case regAssignCd(lhs, rhs, _) =>
         "    " + exprVL(lhs) + " <= " + exprVL(rhs) + ";"
     case when(cond, body, elseBody) =>

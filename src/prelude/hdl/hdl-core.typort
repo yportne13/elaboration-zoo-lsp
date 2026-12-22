@@ -1106,6 +1106,19 @@ def coreBoxVL(box: CoreBox): String = cirVL box.expr
 def coreBoxKey(box: CoreBox): String = cirKey box.expr
 def coreBoxReads(box: CoreBox): List[String] = cirReads box.expr lnil
 
+/// If a typed-core expression is only a signedness view over a named signal
+/// (e.g. `w.asSInt` -> eBitsToSInt(eVar "w")), the underlying signal name.
+/// Such a view can be the target of `:=`; its Verilog lvalue is the wire name
+/// (a cast expression is not a valid Verilog lvalue).
+def tExprViewName[t: HType](e: TExpr t): Option[String] = match e {
+    case eVar(name) => Some name
+    case eBitsToSInt(a) => tExprViewName a
+    case eSIntToBits(a) => tExprViewName a
+    case _ => None
+}
+
+def coreBoxViewName(box: CoreBox): Option[String] = tExprViewName box.expr
+
 /// Wrap a typed core expression for storage in Expr.tcore.
 def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
 
