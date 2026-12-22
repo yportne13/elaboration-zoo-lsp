@@ -806,7 +806,7 @@ def cirVL[t: HType](e: TExpr t): String =
         }
         case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
         case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
-        case eSIntLit(w, bits) => nat_to_dec w + "'sd" + nat_to_dec (bitsToNat bits)
+        case eSIntLit(w, bits) => string_concat (nat_to_dec w) (string_concat "'sd" (nat_to_dec (bitsToNat bits)))
         case eVar(name) => name
         case eNot(a) => "!" + (cirVL a)
         case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
