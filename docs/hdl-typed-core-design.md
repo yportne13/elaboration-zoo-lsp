@@ -1789,3 +1789,64 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
 - 保持性定理（§3）仍未证：本切片是「更不可能出错的打印」而非「已证明的打印」，
   printer 继续标信任基，Verilator 差分测试仍是对外证据。
 - 端口顺序来自 `core.sigs`（与源码相反）；新路径文本与旧路径不可逐字比较。
+
+---
+
+## 39. 核心打印的收口与 SeqCore 落地（2026-12-23，4 个 subagent 分批）
+
+### 39.1 实例输入走父侧 ANF（`9d814b0c`）
+
+- 实例输入连接不再限于裸 `eVar`/`eInstOut`：值是父 core 的 `CoreBox`，在端口 `HType` 上 `coreBoxAt` 取出后
+  走父侧 `coreVAnf`，临时 wire 紧贴在实例行前打印，计数器跨实例串行。
+- `coreVL` 的输出顺序变为「父 assign → 实例入参 ANF → 实例行」，仍合法 Verilog。
+- 输出端口连接仍是裸 net（`.port(...)` 在输出侧是 lvalue）；兄弟实例输出仍被 lowering 提前拒绝（既有约束）。
+- 验证：`cvTopExpr`（`u.a := a + b`、`u.en := t ^ sel`）与 `cvTop2Expr`（两个实例、各自表达式）；
+  core printer 套件 10 测；另用 verilator lint（`--lint-only -Wno-fatal`，iverilog 在本机坏）确认零诊断。
+
+### 39.2 SeqCore 设计与 Seq-0 实现（`81d976f3` / `38176ee1`）
+
+- 设计 `docs/hdl-seq-core-design.md`（948 行）：现状盘点（14 个寄存器声明构造子、`regAssign(Cd)`、ClockDomain、
+  `coreRecordStmt` 的拒绝点逐 arm 列表）、`SeqReg/SeqNext/SeqCore`、when→次态 `foldl` + **显式 hold fallback**、
+  `bitsWrite` 部分写、语义 `seqStep/seqReset/seqOut`、`ValidSeqCore` V1–V12、**canonical 打印形态**
+  （复位三目**留在 always 事件体内**，body ANF 在外）、`step/trace` 定理草图与 S1–S8 引理、21 条风险、S5-P1..P6 分期。
+- 探针 `examples/hdl_seq_core_probe.typort`：11 个 case，每个 reg/mem case 三条 rfl —— `lowerTopTree = None`、
+  builder `supported = false`、`moduleTreeVLFromCore` **逐字等于** legacy 文本。
+- 实现 `src/prelude/hdl/hdl-seq-core.typort`（859 行 / 91 decl，追加在 `hdl-core-sem` 之后，两引擎 prelude 表同步）：
+  `SeqReg/SeqReset/SeqNext/SeqCore`、`lowerSeqCore(md): Option[SeqCore]`（纯读 `md.expr`，组合语句回放同一 `coreRecordStmt`，
+  V3 引用放宽到 sigs ∪ reg 名）、`seqVL`、`moduleTreeVLFromSeqCore`（SeqCore → 现有 core 打印 → legacy）。
+- canonical 输出（`examples/hdl_seq_core.typort`）：
+  ```
+  wire [3:0] cv0;
+  assign cv0 = ($unsigned(r) + $unsigned(4'd1));
+  always @(posedge clk or posedge reset) begin
+    r <= (reset ? 4'd3 : cv0);
+  end
+  ```
+- Seq-0 边界（刻意）：单 Async/RisingEdge/ActiveHigh 域、hBits 寄存器且**每个都有 literal 初值**、每寄存器一条
+  无条件全宽 `regAssign`、无 when/部分写/SInt/Bool/无初值/mem/assert/instance/inout/compat。
+- 已知输入形状 gap：typed 转换器不接受 `create*Reg*` 叶子，自指体 `r := r + 1` 曾只能靠 `seqStateUInt` 手工喂 `eVar`；
+  这一轮单独修（见 §39.4）。
+- Reference 兼容坑（已修）：infix 运算符在 Reference 下比 juxtaposition 结合更紧，`… && seqCombOK S` 被解析成
+  `(… && seqCombOK) S` → `expected Boolean find (S') → Boolean`；改成 `&& (seqCombOK S)` 即可。
+
+### 39.3 printer 保持性证明扩到 39/40 构造子（`cb327126` / `bc9bb077`）
+
+- `examples/hdl_printer_subset_proof.typort`：`VExpr(t)`（39 个构造子，含 `vInstOut`）、`emitE : TExpr t -> Option (VExpr t)`、
+  ANF-sealed `veval`（每个操作数先求成 `HVal`）、24 条 L-c 规则 + 10 条 Option 级链接引理 + 23 条 `emitStep` 引理，
+  主定理 `emitPreserves`：`Eq (isSome (emitE e)) true -> Eq (vevalOpt (emitE e) env) (Some (cirEval e env))`，
+  **对任意 `CoreEnv`**、对全部 40 构造子做结构归纳（15→39 个已证臂，剩下的 `eUIntLit` 走 `None` 与荒谬性）。
+- 关键发现：`cirEval` 的 arm 本身是 match（所有 shift）时，sealed helper 必须**逐字复制该 arm 的 binder 名与结果构造**，
+  否则中性操作数下最终 `rfl` 会在两份语法不同的正规形上卡住（约 26 KB 的 can't unify）。已写进进度文档 §7。
+- `eInstOut` 也被证了：`cirEval` 里 `env t (inst + "_" + port)` 与 `string_concat (string_concat inst "_") port` 定义等价。
+- 仍未证/未建模（进度文档 §4）：`coreVAnf` 的压平 pass 与 String 渲染层（`render`/parse）；2-state（无 x/z）；
+  `eBitSel/eSlice` 的越界前提；`$unsigned`/`$signed` 与除零 guard 属文本层不变量；`eUIntLit` 仍是唯一 `None`。
+- gate：`examples/hdl_printer_subset_proof.typort` 与 `examples/hdl_seq_core.typort` 均已加入 → **49 个示例**。
+
+### 39.4 这一轮之后的判断
+
+- 组合打印 + 层次 + div/rem + SInt 已覆盖；Seq-0 让「带初值的单域寄存器」进核心打印。
+- **默认 printer 仍不切换**：含 when/部分写/无初值/SInt 寄存器、mem、多域的模块仍回退；
+  且保持性证明只到表达式层（模块层/text 层未证）。切换只有在 SeqCore 覆盖到绝大多数真实模块、
+  并且我们把「未覆盖 → 回退」做成显式诊断之后才值得做。
+- 下一批：寄存器叶子进 typed 转换器（`r := r + 1` 自然化）、Seq-1（when 折叠 + hold fallback）、
+  Seq-2（部分写/SInt 寄存器）、以及把表达式层证明扩到模块层（DAG 唯一解引理）。
