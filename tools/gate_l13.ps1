@@ -1,3 +1,5 @@
+# 2026-12-22: L13 twin (bump_spine_iter) 不再维护 —— parity / twin 件套已从默认门禁移除；
+# twin 测试用 `l13-twin` feature 门封存（默认不编译）。默认套件：lib + hdl042。
 # tools/gate_l13.ps1 -- Windows-native mirror of tools/gate_l13.sh
 #
 # WHY THIS FILE EXISTS
@@ -110,7 +112,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Label = "gate",
-    [string[]]$Suites = @("lib", "parity", "twin", "hdl042"),
+    [string[]]$Suites = @("lib", "hdl042"),
     [switch]$SkipTwin,
     [switch]$Full,
     [string]$CargoTargetDir = "",
@@ -209,7 +211,7 @@ foreach ($entry in @($Suites)) {
         if ($part.Trim() -ne "") { $suiteNames += $part.Trim() }
     }
 }
-if ($suiteNames.Count -eq 0) { $suiteNames = @("lib", "parity", "twin", "hdl042") }
+if ($suiteNames.Count -eq 0) { $suiteNames = @("lib", "hdl042") }
 
 $table = @()
 $table += [pscustomobject]@{ Name = "lib";     Argv = @("test", "--lib", "L13_namespace::") + $CargoArgs }
@@ -219,8 +221,6 @@ $table += [pscustomobject]@{ Name = "lib";     Argv = @("test", "--lib", "L13_na
 # tests, and the gate correctly reports NO-TESTS -- i.e. the default gate has been
 # red since 2026-11-23. Parity IS the ref<->twin suite, so it must always turn the
 # feature on.
-$table += [pscustomobject]@{ Name = "parity";  Argv = @("test", "--test", "l13_fast_parity", "--features", "l13-twin") + $CargoArgs + $skipArgs }
-$table += [pscustomobject]@{ Name = "twin";    Argv = @("test", "--test", "twin_engine_tests") + $CargoArgs }
 $table += [pscustomobject]@{ Name = "hdl042";  Argv = @("test", "--test", "hdl042_engine_tests") + $CargoArgs }
 # P4 (2026-11-24, docs/compare-l07-l13-shared/UPGRADE-L13-PLAN.md): the ref<->twin
 # default gate therefore certifies a suite that ran nothing. This suite restores
@@ -234,7 +234,7 @@ if ($SkipTwin -and ($selected | Where-Object { $_.Name -eq "twin" })) {
     $selected = @($selected | Where-Object { $_.Name -ne "twin" })
 }
 if ($selected.Count -eq 0) {
-    Write-Host "!! no suite selected; known suites: lib parity twin hdl042"
+    Write-Host "!! no suite selected; known suites: lib hdl042"
     exit 2
 }
 

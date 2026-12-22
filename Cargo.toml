@@ -236,6 +236,9 @@ l10-twin = []
 l11-twin = []
 l12-twin = []
 # L13 孪生封印（2026-11-23，与 L07-L12 一致）：ref↔孪生逐字节 parity 不再作默认门禁。
+# 2026-12-22：L13 twin 不再维护——twin 测试（twin_engine_tests、l13_twin_examples_gate、
+# bump_spine_iter 的 in-crate test module）已 cfg 到本 feature（默认不编译），
+# tools/gate_l13.{sh,ps1} 不再跑 parity / twin 件套。手动复核：cargo test --features l13-twin。
 l13-twin = []
 # L13a 层（L12 血统 + L13 表面/prelude 回移植）已随 lib 默认编译，并自
 # 2026-12-18 起为 LSP 默认引擎（Engine::L13a；TYPORT_LSP_ENGINE 可显式选

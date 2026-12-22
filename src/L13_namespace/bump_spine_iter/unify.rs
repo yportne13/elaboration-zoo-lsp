@@ -159,7 +159,7 @@ pub(super) fn declb_of<'a>(bump: &'a Bump, decl: &Decls<'a>) -> Rc<Decls<'a>> {
     built
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-twin"))]
 mod declb_cache_tests {
     use super::*;
     use bumpalo::Bump;

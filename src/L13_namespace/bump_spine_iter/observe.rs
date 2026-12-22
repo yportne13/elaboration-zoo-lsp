@@ -216,7 +216,7 @@ impl Machine {
 // 观察面（LSP 接线阶段 1）测试
 // --------------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-twin"))]
 mod observation_tests {
     use super::*;
 

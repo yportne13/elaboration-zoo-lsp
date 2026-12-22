@@ -629,7 +629,7 @@ pub(super) fn quote_nat_chain<'a>(bump: &'a Bump, nat_tm: &'a Tm<'a>, k: u64) ->
     inner
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-twin"))]
 mod task29_unchecked_redex_parity {
     //! task-29 回归钉：**卡住 prim 应用里「prim 从未检查的那个实参」中的 redex
     //! 必须被 quote 归一化**。`nat_add`/`nat_mul` 只看第 2 个实参；当它是裸

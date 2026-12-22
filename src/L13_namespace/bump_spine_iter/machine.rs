@@ -5450,7 +5450,7 @@ pub(super) enum DeclOut<'a> {
 }
 
 // ── 第一/二组表归还档回归测试（mem-l13-opt §3.3 收口，perf-l13-round §3.1.3）──
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-twin"))]
 mod clear_round_reclaim_tests {
     //! 到阈值的表在 [`Machine::clear_round`] 后归还桶数组（长会话 RSS 不再
     //! 滞留峰值容量）；阈值下的表保容量（稳态复用不回退，分配计数零变化）。

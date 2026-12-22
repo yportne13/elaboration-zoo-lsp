@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   test:
-    name: L13 gate (lib + parity + twin LSP)
+    name: L13 gate (lib + hdl042)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -46,7 +46,7 @@ jobs:
         run: bash tools/gate_l13.sh
 
   # Full-suite job: the L13 gate only exercises --lib L13_namespace:: +
-  # l13_fast_parity + twin_engine_tests + hdl042_engine_tests.  The remaining
+  # hdl042_engine_tests (L13 twin retired 2026-12-22).  The remaining
   # targets (parser/HDL/emit/L02-L12 integration tests, unit tests) never ran
   # on CI before this job.  `cargo test` also builds every test target and
   # example, so the old `cargo check --examples --tests` guard is subsumed here.

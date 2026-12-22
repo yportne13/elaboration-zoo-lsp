@@ -1,3 +1,4 @@
+#![cfg(feature = "l13-twin")]
 // Twin-engine LSP wiring tests (stage 3a/4 of docs/lsp-twin-wiring-2026-09.md).
 //
 // The `Engine::Twin` path replays the prelude + a file through the bump
