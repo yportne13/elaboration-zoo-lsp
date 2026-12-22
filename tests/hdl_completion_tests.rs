@@ -57,7 +57,7 @@ println(moduleTreeVL(mulTop35.create.tree))
     assert!(out.contains("input wire signed [3:0] a,"), "{out}");
     assert!(out.contains("input wire signed [3:0] b,"), "{out}");
     assert!(out.contains("output wire signed [7:0] p"), "{out}");
-    assert!(out.contains("assign p = (a * b);"), "{out}");
+    assert!(out.contains("assign p = ($signed(a) * $signed(b));"), "{out}");
     // Width rule is w1 + w2, not max(w1, w2): 3 x 5 -> 8.
     assert!(out.contains("input wire signed [2:0] a,"), "{out}");
     assert!(out.contains("input wire signed [4:0] b,"), "{out}");

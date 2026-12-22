@@ -50,7 +50,7 @@ fn emit_arith_shift_wraps_lhs_in_signed() {
 "#;
     let v = emit_verilog(&[(Url::parse("file:///shift_signed.typort").unwrap(), src.to_string())], "shiftSigned").unwrap();
     assert!(
-        v.contains("($signed(b) >>> 1)"),
+        v.contains("($signed(s) >>> 1)"),
         "expected $signed-wrapped arithmetic shift, got:\n{}",
         &v[..v.len().min(600)]
     );

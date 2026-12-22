@@ -30,9 +30,21 @@ fn byte_offset(src: &str, needle: &str) -> usize {
 /// Byte span of the `macro_rules <name>` name token in the prelude macros
 /// file, used as the expected goto target.
 fn prelude_macro_def_span(macros_src: &str, name: &str) -> (usize, usize) {
-    let def = macros_src.find(&format!("macro_rules {name}")).expect("macro def in prelude");
-    let start = def + "macro_rules ".len();
-    (start, start + name.len())
+    // 2026-12-22: `macro_rules module` 也匹配到 `macro_rules module_inline_body` 的前缀；
+    // 按 token 边界找真正的 `macro_rules <name>`。
+    let needle = format!("macro_rules {name}");
+    let mut from = 0;
+    loop {
+        let rel = macros_src[from..].find(&needle).expect("macro def in prelude");
+        let def = from + rel;
+        let after = macros_src[def + needle.len()..].chars().next();
+        let boundary = after.map(|c| !(c.is_alphanumeric() || c == '_')).unwrap_or(true);
+        if boundary {
+            let start = def + "macro_rules ".len();
+            return (start, start + name.len());
+        }
+        from = def + needle.len();
+    }
 }
 
 /// Location (uri + byte range) that `goto_macro_definition` returns for the

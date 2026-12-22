@@ -142,10 +142,10 @@ def zac_calc(n: Nat): Eq (0 + n) (n + 0) =
     }
 
 // --- dep: Vec indexed type ---
-def zeros[n: Nat]: Vec[Nat] n =
+def myZeros[n: Nat]: Vec[Nat] n =
     match n {
         case zero => nil
-        case succ(m) => cons(0, zeros[m])
+        case succ(m) => cons(0, myZeros[m])
     }
 
 println(p1(7))
