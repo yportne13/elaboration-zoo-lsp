@@ -38,7 +38,27 @@ module cvSInt4 {
     ext := sa.resize[8]
 }
 
-// 4. 时序：寄存器（不在 slice 1 → legacy 回退）
+// 4. 层次：一个实例（depth-1 支持；子模块也走核心路径）
+module cvChild {
+    input a = UInt[4]
+    input b = UInt[4]
+    input en = Bool
+    output sum = UInt[4]
+    sum := en.mux(a + b, a)
+}
+module cvTop {
+    input a = UInt[4]
+    input b = UInt[4]
+    input en = Bool
+    output y = UInt[4]
+    let u = cvChild.create
+    u.a := a
+    u.b := b
+    u.en := en
+    y := u.sum
+}
+
+// 5. 时序：寄存器（不在 slice 1 → legacy 回退）
 module cvReg4 {
     input d = UInt[4]
     output reg q = UInt[4]
@@ -51,5 +71,7 @@ println("=== core printer: cvSlice4 ===")
 println(moduleTreeVLFromCore(cvSlice4.create.tree))
 println("=== core printer: cvSInt4 ===")
 println(moduleTreeVLFromCore(cvSInt4.create.tree))
+println("=== core printer: cvTop (hierarchy, child via core path) ===")
+println(moduleTreeVLFromCore(cvTop.create.tree))
 println("=== core printer: cvReg4 (legacy fallback) ===")
 println(moduleTreeVLFromCore(cvReg4.create.tree))

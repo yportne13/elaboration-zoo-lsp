@@ -1737,7 +1737,17 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
 - 实测（`cvSInt4`）：`assign cv2 = (sa + sb);`、`assign cv1 = (sa < sb);`、`assign cv0 = {{4{sa[3]}, sa}};`。
 - `eUDiv/eURem/eSIntDiv/eSIntRem` 仍未进 slice（除零 guard 与商余语义要单独一轮：Verilog `/0 = x` vs core 的 0）。
 
-### 38.5 已知限制 / 下一步
+### 38.5 层次（depth-1）进 slice（同轮补）
+
+- `coreVAnf` 加 `eInstOut(inst, port)` 臂 → 打印 `<inst>_<port>`（与父侧 net 同名）。
+- `coreVL` 不再对 `insts` 非空直接返回 `None`：父模块额外打印
+  ① 未被显式连接的子输出对应的父侧 net（`coreVInstWires`）、② 实例行（`coreVInstArgs`，
+  输入端口按连接打印、输出端口默认接 `<inst>_<port>`、无连接的输入端口省略）。
+- `coreVChildMods` 递归发射子模块文本（子模块本身也走核心路径）；**depth-1**：子模块若还有实例则整体回退 legacy。
+- 连接操作数保守：只有 `eVar` 与嵌套 `eInstOut` 能打印，其它表达式 → 整体回退（不猜）。
+- 实测（`cvTop`）：子模块 `cvChild` 用 ANF 打印，父模块 `wire [3:0] u_sum; cvChild u (.sum(u_sum), .en(en), .b(b), .a(a)); assign y = u_sum;`。
+
+### 38.6 已知限制 / 下一步
 
 - 文本会变（多临时 wire、`$unsigned`、显式 resize），且**只有核心路径的 module 变**；
   产品输出目前仍是旧 `moduleTreeVL`，本次只提供并行 API（切默认输出要单独一轮 + 全部 golden 重写）。

@@ -62,6 +62,18 @@ fn core_printer_handles_signed_arith_compare_and_sign_extension() {
 }
 
 #[test]
+fn core_printer_emits_hierarchy_with_child_module() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    // The child is printed through the core path too (it has the ANF temps),
+    // and the parent drives the child output into a `<inst>_<port>` net.
+    assert!(out.contains("assign cv1 = (en ? cv0 : a);"), "child mux temp missing: {out}");
+    assert!(out.contains("wire [3:0] u_sum;"), "instance output net missing: {out}");
+    assert!(out.contains("cvChild u (.sum(u_sum), .en(en), .b(b), .a(a));"), "instance line missing: {out}");
+    assert!(out.contains("assign y = u_sum;"), "instance readback missing: {out}");
+}
+
+#[test]
 fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");

@@ -1020,6 +1020,7 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
                 case false => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("{{", lcons((nat_to_dec (w2 - (coreVWOf a))), lcons("{", lcons(r._2, lcons("[", lcons((nat_to_dec ((coreVWOf a) - 1)), lcons("]}, ", lcons(r._2, lcons("}}", lnil))))))))))))
             }
         }
+        case eInstOut(inst, port) => Some (Tuple3.mk(acc, (cvCat3(inst, "_", port)), k))
         case _ => None
     }
 
@@ -1054,21 +1055,118 @@ def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
 }
 
 /// Verilog text for one validated combinational core (hierarchy not yet in the slice).
-def coreVL(core: CombCore): Option[String] = match core.insts {
-    case lcons(_, _) => None
-    case lnil => match coreVDefs core.defs "" zero {
-        case None => None
-        case Some(r) => Some (cvCat9("module ", core.name, " (\n", (coreVPorts core.sigs true ""), "\n);\n", (coreVInners core.sigs ""), "", (r._1), "endmodule\n"))
+// ---- slice 2a: one level of hierarchy, simple (variable) connections ----
+
+def coreVConnOperand[t: HType](x: TExpr t): Option[String] = match x {
+    case eVar(n) => Some n
+    case eInstOut(i, p) => Some (cvCat3(i, "_", p))
+    case _ => None
+}
+
+def coreVConnSep(first: Boolean): String = match first {
+    case true => ""
+    case false => ", "
+}
+
+def coreVConnArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, operand: String, first: Boolean): String =
+    cvCatL(lcons((coreVConnSep first), lcons(".", lcons(sg.name, lcons("(", lcons(cvCatL(lcons(operand, lcons(")", lnil))), lnil))))))
+
+/// One `.port(operand)` argument: an output port is driven into the parent-side
+/// `<inst>_<port>` wire unless an explicit connection names another net; an
+/// input port is skipped when unconnected (as the legacy printer does).
+def coreVOneArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, first: Boolean): Option[String] = match sg.dir {
+    case dInternal => Some ""
+    case dOut => match coreConnFind(ci._3, sg.name) {
+        case None => Some (coreVConnArg inst ci sg (cvCat3(inst, "_", sg.name)) first)
+        case Some(conn) => match coreBoxAt[sg.ty] conn.value {
+            case None => None
+            case Some(x) => match coreVConnOperand[sg.ty] x {
+                case None => None
+                case Some(o) => Some (coreVConnArg inst ci sg o first)
+            }
+        }
+    }
+    case dIn => match coreConnFind(ci._3, sg.name) {
+        case None => Some ""
+        case Some(conn) => match coreBoxAt[sg.ty] conn.value {
+            case None => None
+            case Some(x) => match coreVConnOperand[sg.ty] x {
+                case None => None
+                case Some(o) => Some (coreVConnArg inst ci sg o first)
+            }
+        }
     }
 }
 
-/// Core-first module printer: uses the typed core when the module lowers AND
-/// the core is inside the slice-1 subset, otherwise falls back to the legacy
-/// `moduleTreeVL` (same text as before, so the two printers can coexist).
+/// `args` text for one instance, walking the child's port list.
+def coreVArgs(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sigs: List[CoreSig], first: Boolean): Option[String] = match sigs {
+    case lnil => Some ""
+    case lcons(sg, rest) => match coreVOneArg inst ci sg first {
+        case None => None
+        case Some(a) => match str_eq(a, "") {
+            case true => coreVArgs inst ci rest first
+            case false => match coreVArgs inst ci rest false {
+                case None => None
+                case Some(t) => Some (cvCatL(lcons(a, lcons(t, lnil))))
+            }
+        }
+    }
+}
+
+/// Parent-side wires for child outputs that are not explicitly connected.
+def coreVInstWires(inst: String, conns: List[CoreConn], sigs: List[CoreSig], acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(sg, t) => match sg.dir {
+        case dOut => match coreConnFind(conns, sg.name) {
+            case None => coreVInstWires inst conns t (cvCatL(lcons(acc, lcons((coreVDeclWire (cvCat3(inst, "_", sg.name)) sg.ty), lnil))))
+            case Some(_) => coreVInstWires inst conns t acc
+        }
+        case _ => coreVInstWires inst conns t acc
+    }
+}
+
+def coreVInstWiresAll(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): String = match insts {
+    case lnil => acc
+    case lcons(ci, rest) => coreVInstWiresAll rest (coreVInstWires ci._1 ci._3 ci._2.sigs acc)
+}
+
+def coreVInstLines(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): Option[String] = match insts {
+    case lnil => Some acc
+    case lcons(ci, rest) => match coreVArgs ci._1 ci ci._2.sigs true {
+        case None => None
+        case Some(args) => coreVInstLines rest (cvCatL(lcons(acc, lcons("  ", lcons(ci._2.name, lcons(" ", lcons(ci._1, lcons(" (", lcons(cvCatL(lcons(args, lcons(");\n", lnil))), lnil)))))))))
+    }
+}
+
+/// Parent module text for one validated combinational core (instances included).
+def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
+    case None => None
+    case Some(r) => match coreVInstLines core.insts "" {
+        case None => None
+        case Some(lines) => Some (cvCatL(lcons("module ", lcons(core.name, lcons(" (\n", lcons(cvCatL(lcons(coreVPorts core.sigs true "", lcons("\n);\n", lnil))), lcons(cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons(lines, lcons(r._1, lcons("endmodule\n", lnil)))))), lnil)))))))
+    }
+}
+
+/// Child module texts for every instance (depth-1 slice: a child that itself
+/// has instances makes the design fall back to the legacy printer).
+def coreVChildMods(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): Option[String] = match insts {
+    case lnil => Some acc
+    case lcons(ci, rest) => match ci._2.insts {
+        case lcons(_, _) => None
+        case lnil => match coreVL ci._2 {
+            case None => None
+            case Some(m) => coreVChildMods rest (cvCatL(lcons(acc, lcons(m, lnil))))
+        }
+    }
+}
+
 def moduleTreeVLFromCore(t: ModuleTree): String = match lowerCombCore (headModuleDef t.data) {
     case None => moduleTreeVL t
-    case Some(c) => match coreVL c {
+    case Some(c) => match coreVChildMods c.insts "" {
         case None => moduleTreeVL t
-        case Some(s) => s
+        case Some(children) => match coreVL c {
+            case None => moduleTreeVL t
+            case Some(m) => cvCatL(lcons(children, lcons(m, lnil)))
+        }
     }
 }
