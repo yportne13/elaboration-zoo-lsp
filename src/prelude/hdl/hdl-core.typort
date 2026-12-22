@@ -1106,18 +1106,43 @@ def coreBoxVL(box: CoreBox): String = cirVL box.expr
 def coreBoxKey(box: CoreBox): String = cirKey box.expr
 def coreBoxReads(box: CoreBox): List[String] = cirReads box.expr lnil
 
-/// If a typed-core expression is only a signedness view over a named signal
-/// (e.g. `w.asSInt` -> eBitsToSInt(eVar "w")), the underlying signal name.
-/// Such a view can be the target of `:=`; its Verilog lvalue is the wire name
-/// (a cast expression is not a valid Verilog lvalue).
+/// If a typed-core expression is only an LVALUE-PRESERVING VIEW over a named
+/// signal, the underlying signal name. Such a view can be the target of `:=`
+/// and its Verilog lvalue is the signal name itself (a cast expression is not a
+/// valid Verilog lvalue):
+///   - `w.asSInt` -> eBitsToSInt(eVar "w") / `.asBits` -> eSIntToBits(eVar "w")
+///     (the signedness view renders as `$signed(w)`, never as an lvalue);
+///   - a Bool viewed as a 1-bit vector -> eWord1(eVar "b") (cirVL renders the
+///     variable);
+///   - `.resize[n]` -> eResize(eVar "w", n) (cirVL renders the variable too).
+/// Deliberately NO `eBitSel` / `eSlice` arm: those are selects, not views, and
+/// their lvalue rendering MUST keep the bracket suffix (`t[3:0]`). Reg-ness
+/// detection uses `tExprBaseName` below, which is this helper PLUS the selects.
 def tExprViewName[t: HType](e: TExpr t): Option[String] = match e {
     case eVar(name) => Some name
     case eBitsToSInt(a) => tExprViewName a
     case eSIntToBits(a) => tExprViewName a
+    case eWord1(a) => tExprViewName a
+    case eResize(a, _) => tExprViewName a
     case _ => None
 }
 
 def coreBoxViewName(box: CoreBox): Option[String] = tExprViewName box.expr
+
+/// The BASE signal name behind a typed-core LVALUE shape: the view helper above
+/// (`eVar` and the lvalue-preserving casts/views) PLUS the selects, whose Verilog
+/// rendering still denotes that storage location (`t[3:0]` / `t[0]` are writes to
+/// the storage named `t`). Used ONLY for reg-ness detection: `isRegExpr`'s tcore
+/// arm looks this name up in the current module's register declarations. NOT
+/// for rendering — lvalue rendering uses `tExprViewName` (through `lvalueVL` in
+/// hdl-verilog), which stays select-free so `t[3:0]` keeps its bracket suffix.
+def tExprBaseName[t: HType](e: TExpr t): Option[String] = match e {
+    case eBitSel(a, _) => tExprBaseName a
+    case eSlice(a, _, _) => tExprBaseName a
+    case _ => tExprViewName e
+}
+
+def coreBoxBaseName(box: CoreBox): Option[String] = tExprBaseName box.expr
 
 /// Wrap a typed core expression for storage in Expr.tcore.
 def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
@@ -2122,11 +2147,71 @@ def tcoreSIntShiftRightVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
         case None => binary(a, ">>>", amount)
     }
 
-/// Check if an Expr is a register signal (createReg/createRegWidth/createRegWidthInit etc.)
-/// output-reg ports (createOutReg/createOutRegWidth/... ) count too: `x := v` on
-/// them must produce a clocked regAssign, and the Verilog port line declares
-/// them `output reg` (see hdl-verilog.typort).
-def isRegExpr(e: Expr): Boolean = match e {
+// ---------- register-target classification ----------
+//
+// `:=` (pickAssign) must know whether its LHS is a register: a register load is
+// a clocked `regAssign`; a wire is a continuous `assign` (inside a Verilog-compat
+// `always @(*)` the reg is instead driven by a blocking assign in the merged
+// comb block, HDV002 — see hdl-verilog.typort). Legacy shapes answer syntactically
+// because their declaration node IS the register; a typed-core LVALUE shape
+// (`tcore`) carries no declaration, so its BASE signal name (`tExprBaseName`) is
+// looked up in the module's register declarations (`isRegExpr`) or in a list the
+// consumer already has (`isRegExprIn`, hdl-verilog's codegen).
+
+/// Membership test for a Verilog name in a `List[String]` (via `str_eq`). Lives
+/// here because both `isRegExprIn` (hdl-verilog) and `isRegExpr` need it.
+def strInList(s: String, ls: List[String]): Boolean = match ls {
+    case lnil => false
+    case lcons(h, tail) => match str_eq(s, h) {
+        case true => true
+        case false => strInList(s, tail)
+    }
+}
+
+/// The declaration name of every register-declaration constructor: the ten
+/// forms `isRegDeclLeaf` knows plus the four explicit-clock-domain `*Cd` forms
+/// (hdl-seq-core's `seqRegDeclName` mirrors exactly this fourteen-entry list;
+/// keep them in sync).
+/// NOTE: the `*Cd` forms live in this DECLARATION table only — `isRegDeclLeaf`
+/// deliberately keeps the historical ten arms, because a Cd register `:=`
+/// would need its OWN clock domain and the clocked-assign path always targets the
+/// module default domain.
+def regDeclName(e: Expr): Option[String] = match e {
+    case createReg(n) => Some n
+    case createRegWidth(n, _) => Some n
+    case createRegWidthInit(n, _, _) => Some n
+    case createRegWidthCd(n, _, _) => Some n
+    case createRegWidthInitCd(n, _, _, _) => Some n
+    case createSIntRegWidth(n, _) => Some n
+    case createSIntRegWidthInit(n, _, _) => Some n
+    case createSIntRegWidthCd(n, _, _) => Some n
+    case createSIntRegWidthInitCd(n, _, _, _) => Some n
+    case createOutReg(n) => Some n
+    case createOutRegWidth(n, _) => Some n
+    case createOutRegWidthInit(n, _, _) => Some n
+    case createSIntOutRegWidth(n, _) => Some n
+    case createSIntOutRegWidthInit(n, _, _) => Some n
+    case _ => None
+}
+
+/// Every register-declaration name recorded in a `ModuleDef.expr` vector
+/// (declarations are PREPENDED, so the list is newest-first; consumers only test
+/// membership).
+def regDeclNames[ne: Nat](es: Vec[Expr] ne): List[String] = match es {
+    case nil => lnil
+    case cons(e, tail) => match regDeclName e {
+        case Some(n) => lcons n (regDeclNames tail)
+        case None => regDeclNames tail
+    }
+}
+
+/// Is the Expr a register target BY ITS DECLARATION SHAPE? The ten
+/// `createReg*`/`createOutReg*`/`createSInt*Reg*` constructors, through bit/part
+/// selects. output-reg ports count too: `x := v` on them must produce a clocked
+/// regAssign, and the Verilog port line declares them `output reg` (see
+/// hdl-verilog.typort). The syntactic half of `isRegExpr`; a typed-core lvalue is
+/// not a declaration shape (see `tExprBaseName`).
+def isRegDeclLeaf(e: Expr): Boolean = match e {
     case createReg(_) => true
     case createRegWidth(_, _) => true
     case createRegWidthInit(_, _, _) => true
@@ -2138,14 +2223,30 @@ def isRegExpr(e: Expr): Boolean = match e {
     case createSIntOutRegWidth(_, _) => true
     case createSIntOutRegWidthInit(_, _, _) => true
     case mux(_, _, _) => false
-    case bitsel(e, _) => isRegExpr(e)
-    case partsel(e, _, _) => isRegExpr(e)
+    case bitsel(x, _) => isRegDeclLeaf(x)
+    case partsel(x, _, _) => isRegDeclLeaf(x)
     case instance(_, _) => false
     case subSignal(_, _) => false
     case createMem(_, _, _) => false
     case memRead(_, _) => false
     case memWrite(_, _, _, _) => false
     case _ => false
+}
+
+/// Table-parameterised register-target test: declaration shapes as in
+/// `isRegDeclLeaf`, plus a typed-core LVALUE whose BASE name (`tExprBaseName`) is
+/// in `regs`. hdl-verilog's codegen passes the DEF being printed's own register
+/// declarations here — it must not read the elaboration-time ModuleTree global,
+/// which by print time belongs to whatever module (if any) is being built, not
+/// to the def being rendered.
+def isRegExprIn(regs: List[String], e: Expr): Boolean = match e {
+    case tcore(box) => match coreBoxBaseName box {
+        case Some(n) => strInList(n, regs)
+        case None => false
+    }
+    case bitsel(x, _) => isRegExprIn(regs, x)
+    case partsel(x, _, _) => isRegExprIn(regs, x)
+    case _ => isRegDeclLeaf e
 }
 
 /// Is the Expr a factory-created signal — a wire (`create`/`createWidth`), a
@@ -2941,6 +3042,37 @@ def mkInstancePorts(instName: String, moduleName: String, ports: String): Unit =
 def headModuleDef[v: Nat](data: Vec[ModuleDef] v): ModuleDef = match data {
     case nil => ModuleDef.mk("", defaultClockDomain, 0, nil, emptyCoreCtl)
     case cons(first, _) => first
+}
+
+/// The register declarations of the module currently under construction — the
+/// `ModuleTree` head. Read-only on purpose (`get_global_default`, NOT the
+/// ensure-exists `change_mutable_default` form): `pickAssign`'s arm lets are
+/// evaluated at declaration-check time, and a write there would corrupt the
+/// design-level ModuleTree. With no module in progress the tree is empty and no
+/// name is found.
+def currentModuleRegNames(): List[String] =
+    let t = get_global_default("ModuleTree", ModuleTree.mk(0, nil));
+    let md = headModuleDef(t.data);
+    regDeclNames md.expr
+
+/// Is the Expr a register target?  Declaration shapes answer syntactically
+/// (`isRegDeclLeaf`); a typed-core LVALUE shape (`r.slice[3,0]`, `r[0]`,
+/// `r.asSInt`) recovers its BASE signal name (`tExprBaseName`) and asks whether
+/// the current module declared it as a register. That is what keeps `r.slice[3,0]
+/// := x` a REGISTER LOAD instead of a continuous `assign` to a reg (illegal
+/// Verilog; IEEE 1364 allows only nets on a continuous-assign LHS). Called at
+/// elaboration time (`pickAssign` / `driveExpr`), so the ModuleTree head IS the
+/// module being built; hdl-verilog's codegen uses `isRegExprIn` with the printed
+/// def's own list instead (`tExprViewName` renders lvalues, `tExprBaseName`
+/// classifies them).
+def isRegExpr(e: Expr): Boolean = match e {
+    case tcore(box) => match coreBoxBaseName box {
+        case Some(n) => strInList(n, currentModuleRegNames())
+        case None => false
+    }
+    case bitsel(x, _) => isRegExpr(x)
+    case partsel(x, _, _) => isRegExpr(x)
+    case _ => isRegDeclLeaf e
 }
 
 // ---------- Design-wide module registry ----------

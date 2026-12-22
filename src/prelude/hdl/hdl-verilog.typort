@@ -158,6 +158,20 @@ def memWriteLineRaw(memStr: String, addrStr: String, dataStr: String, enableStr:
         case false => "    if (" + enableStr + ") begin\n      " + memStr + "[" + addrStr + "] <= " + dataStr + ";\n    end"
     }
 
+/// The Verilog LVALUE for an assignment target: a typed-core CAST VIEW
+/// (`eBitsToSInt` / `eSIntToBits`) is not a legal Verilog lvalue, so it renders
+/// as its base signal name (`coreBoxViewName`); every other shape keeps the
+/// ordinary rendering (a bit/part select keeps its bracket suffix, `r[3:0]`).
+/// `plain` is the already-rendered ordinary form; eager evaluation is fine
+/// because rendering is total and side-effect free.
+def lvalueVL(e: Expr, plain: String): String = match e {
+    case tcore(box) => match coreBoxViewName box {
+        case Some(n) => n
+        case None => plain
+    }
+    case _ => plain
+}
+
 // Emit an expression in "procedural" context (inside always block):
 // assign becomes blocking assignment, block/when recurse procedurally.
 // Self-contained (no forward ref to exprVL).
@@ -218,18 +232,11 @@ def exprVL_proc(e: Expr): String = match e {
                 }
         }
     case assign(lhs, rhs) =>
-        let lstr = match lhs {
-            case tcore(box) => match coreBoxViewName box {
-                case Some(n) => n
-                case None => exprVL_proc(lhs)
-            }
-            case _ => exprVL_proc(lhs)
-        };
-        "      " + lstr + " = " + exprVL_proc(rhs) + ";"
+        "      " + lvalueVL(lhs, exprVL_proc(lhs)) + " = " + exprVL_proc(rhs) + ";"
     case regAssign(lhs, rhs) =>
-        "      " + exprVL_proc(lhs) + " <= " + exprVL_proc(rhs) + ";"
+        "      " + lvalueVL(lhs, exprVL_proc(lhs)) + " <= " + exprVL_proc(rhs) + ";"
     case regAssignCd(lhs, rhs, _) =>
-        "      " + exprVL_proc(lhs) + " <= " + exprVL_proc(rhs) + ";"
+        "      " + lvalueVL(lhs, exprVL_proc(lhs)) + " <= " + exprVL_proc(rhs) + ";"
     case when(cond, body, elseBody) =>
         "    if (" + exprVL_proc(cond) + ") begin\n" + exprVL_proc(body) + "\n    end" + (
             match elseBody {
@@ -362,25 +369,11 @@ def exprVL(e: Expr): String = match e {
                 }
         }
     case assign(lhs, rhs) =>
-        let lstr = match lhs {
-            case tcore(box) => match coreBoxViewName box {
-                case Some(n) => n
-                case None => exprVL(lhs)
-            }
-            case _ => exprVL(lhs)
-        };
-        "  assign " + lstr + " = " + exprVL(rhs) + ";"
+        "  assign " + lvalueVL(lhs, exprVL(lhs)) + " = " + exprVL(rhs) + ";"
     case regAssign(lhs, rhs) =>
-        let lstr = match lhs {
-            case tcore(box) => match coreBoxViewName box {
-                case Some(n) => n
-                case None => exprVL(lhs)
-            }
-            case _ => exprVL(lhs)
-        };
-        "    " + lstr + " <= " + exprVL(rhs) + ";"
+        "    " + lvalueVL(lhs, exprVL(lhs)) + " <= " + exprVL(rhs) + ";"
     case regAssignCd(lhs, rhs, _) =>
-        "    " + exprVL(lhs) + " <= " + exprVL(rhs) + ";"
+        "    " + lvalueVL(lhs, exprVL(lhs)) + " <= " + exprVL(rhs) + ";"
     case when(cond, body, elseBody) =>
         "    if (" + emitCondStr(cond) + ") begin\n" + exprVL_proc(body) + "\n    end" + (
             match elseBody {
@@ -476,18 +469,6 @@ def hasPorts[ne: Nat](es: Vec[Expr] ne): Boolean = match es {
         case createSIntOutRegWidthInit(_, _, _) => true
         case _ => hasPorts tail
     }
-}
-
-// Check if a string is in a list
-/// Membership test for a `String` in a `List[String]`.
-def strInList(s: String, ls: List[String]): Boolean = match ls {
-    case lnil => false
-    case lcons(h, tail) =>
-        let eq = str_eq(h, s);
-        match eq {
-            case true => true
-            case false => strInList(s, tail)
-        }
 }
 
 // Helper: generate output port wire/reg keyword
@@ -1222,13 +1203,29 @@ def getAssignRhsStr(e: Expr): String = match e {
 // Helper: assign 的 LHS 是否 reg/outreg（含其位选/片选）。compat 的
 // always @(*) 内 reg 赋值经 pickAssign（HDV002 分支）落成普通 assign
 // 节点——此处判别后路由进合并 always 块做阻塞赋值。
-/// Is an assign's LHS a reg / `output reg` (including its bit / part
-/// selects)?  Verilog-compat `always @(*)` reg assignments arrive as plain
-/// `assign` nodes through `pickAssign` (the HDV002 branch), and this predicate
-/// routes them into the merged always block as blocking assignments.
-def assignLhsIsReg(e: Expr): Boolean = match e {
-    case assign(lhs, _) => isRegExpr(lhs)
+/// Is an assign's LHS a reg / `output reg` (including its bit / part selects)?
+/// Verilog-compat `always @(*)` reg assignments arrive as plain `assign` nodes
+/// through `pickAssign` (the HDV002 branch), and this predicate routes them into
+/// the merged always block as blocking assignments.  `regSigs` is the DEF being
+/// printed's own register-declaration list (computed from `md.expr` at emission):
+/// codegen must NOT consult the elaboration-time ModuleTree global — by print
+/// time it belongs to whatever module (if any) is being built — and a tcore
+/// lvalue over a reg has no declaration node of its own, so the printed def's
+/// declaration list is the only correct source for its reg-ness.
+def assignLhsIsReg(regSigs: List[String], e: Expr): Boolean = match e {
+    case assign(lhs, _) => isRegExprIn(regSigs, lhs)
     case _ => false
+}
+
+/// The rendered Verilog LVALUE of an `assign`'s LHS: a typed-core cast view
+/// (`eBitsToSInt` / `eSIntToBits`) is not a legal Verilog lvalue, so it renders
+/// as its base signal name (`coreBoxViewName`); every other shape keeps the
+/// ordinary rendering (`r[3:0]` for a slice / bit select).  Used only where an
+/// assign is re-emitted as a blocking assignment inside the merged `always @(*)`
+/// block — the continuous-assign renderer already applies the same substitution.
+def getAssignLhsLValue(e: Expr): String = match e {
+    case assign(lhs, _) => lvalueVL(lhs, exprVL(lhs))
+    case _ => ""
 }
 
 // Helper: check if a single assign expr should be emitted as a continuous assign
@@ -1246,7 +1243,7 @@ def assignLhsIsReg(e: Expr): Boolean = match e {
 /// not a reg-LHS — IEEE 1364 allows only nets on a continuous-assign LHS, and
 /// iverilog rejects `reg y` driven by a continuous assignment (review 2026-09-29
 /// P0-1).
-def assignLineCheck(e: Expr, whenSigs: List[String]): List[String] =
+def assignLineCheck(e: Expr, whenSigs: List[String], regSigs: List[String]): List[String] =
     let lhsName = getAssignLhsName(e);
     let isWhen = strInList(lhsName, whenSigs);
     match isWhen {
@@ -1259,7 +1256,7 @@ def assignLineCheck(e: Expr, whenSigs: List[String]): List[String] =
                     let rhsSub = isSubSignalRhs(e);
                     match rhsSub {
                         case true => lnil
-                        case false => match assignLhsIsReg(e) {
+                        case false => match assignLhsIsReg(regSigs, e) {
                             case true => lnil
                             case false => lcons (exprVL(e)) lnil
                         }
@@ -1272,54 +1269,54 @@ def assignLineCheck(e: Expr, whenSigs: List[String]): List[String] =
 /// declaration / regAssign / when / instance / assert / blackbox-marker node.
 /// The explicit skip arms exist because the catch-all would otherwise emit
 /// asserts and parameter markers as continuous assigns.
-def collectAssignLinesFiltered[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): List[String] = match es {
+def collectAssignLinesFiltered[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String], regSigs: List[String]): List[String] = match es {
     case nil => lnil
     case cons(e, tail) => match e {
-        case assign(_, _) => list_append(assignLineCheck(e, whenSigs), collectAssignLinesFiltered(tail, whenSigs))
-        case create(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createIn(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createOut(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createInOut(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createInWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createInOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createReg(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createRegWidthCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createRegWidthInitCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntRegWidthCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntRegWidthInitCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createOutReg(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case createOutRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createOutRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntInWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntInOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntOutRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createSIntOutRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case regAssign(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case regAssignCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case literal(_) => collectAssignLinesFiltered(tail, whenSigs)
-        case when(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case instance(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case instanceWithPorts(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case subSignal(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case createMem(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case memRead(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case memWrite(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs)
+        case assign(_, _) => list_append(assignLineCheck(e, whenSigs, regSigs), collectAssignLinesFiltered(tail, whenSigs, regSigs))
+        case create(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createIn(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createOut(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createInOut(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createInWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createInOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createReg(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createRegWidthCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createRegWidthInitCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntRegWidthCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntRegWidthInitCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createOutReg(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createOutRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createOutRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntInWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntInOutWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntOutRegWidth(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createSIntOutRegWidthInit(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case regAssign(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case regAssignCd(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case literal(_) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case when(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case instance(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case instanceWithPorts(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case subSignal(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case createMem(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case memRead(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case memWrite(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
         // Explicit skip arms (design doc §1.3-6/§3.3): without these the
         // catch-all below would emit assert statements as continuous assigns.
-        case assertExpr(_, _, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case assertExprCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs)
+        case assertExpr(_, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case assertExprCd(_, _, _, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
         // blackbox parameter marker: pure emission channel, never a continuous
         // assign (same catch-all hazard as the asserts above)
-        case bbMarkerExpr(_, _) => collectAssignLinesFiltered(tail, whenSigs)
-        case _ => lcons (exprVL(e)) (collectAssignLinesFiltered(tail, whenSigs))
+        case bbMarkerExpr(_, _) => collectAssignLinesFiltered(tail, whenSigs, regSigs)
+        case _ => lcons (exprVL(e)) (collectAssignLinesFiltered(tail, whenSigs, regSigs))
     }
 }
 
@@ -1373,36 +1370,36 @@ def emitWhenLine(e: Expr): String =
 /// Each assignment carries its FULL enable condition, so independent whens stay
 /// independent and nested whens are folded into the condition — a later bare
 /// `x := v` is last-wins by source order; use `otherwise` for else semantics.
-def collectAlwaysBodyLines[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): List[String] = match es {
+def collectAlwaysBodyLines[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String], regSigs: List[String]): List[String] = match es {
     case nil => lnil
     case cons(e, tail) => match e {
         case when(_, _, _) =>
             let has_clk = hasRegAssign(e);
             let has_asrt = hasAnyAssert(e);
             match has_clk {
-                case true => collectAlwaysBodyLines(tail, whenSigs)
+                case true => collectAlwaysBodyLines(tail, whenSigs, regSigs)
                 case false => match has_asrt {
                     // assert-only when nodes emit nothing here (assertsVL owns
                     // them) — skip the element entirely so a lone assert-when
                     // does not produce an empty `always @(*)` block.
-                    case true => collectAlwaysBodyLines(tail, whenSigs)
-                    case false => lcons (emitWhenLine(e)) (collectAlwaysBodyLines(tail, whenSigs))
+                    case true => collectAlwaysBodyLines(tail, whenSigs, regSigs)
+                    case false => lcons (emitWhenLine(e)) (collectAlwaysBodyLines(tail, whenSigs, regSigs))
                 }
             }
         case assign(_, _) =>
             let lhsName = getAssignLhsName(e);
             let isWhen = strInList(lhsName, whenSigs);
             match isWhen {
-                case true => lcons ("    " + lhsName + " = " + getAssignRhsStr(e) + ";") (collectAlwaysBodyLines(tail, whenSigs))
-                case false => match assignLhsIsReg(e) {
+                case true => lcons ("    " + lhsName + " = " + getAssignRhsStr(e) + ";") (collectAlwaysBodyLines(tail, whenSigs, regSigs))
+                case false => match assignLhsIsReg(regSigs, e) {
                     // P0-1：compat always @(*) 内的 reg 赋值（pickAssign 的
                     // HDV002 分支产出的裸 assign）——阻塞赋值收进本合并块。
                     // 阻塞赋值的 reg 左值允许位选/片选（`y[3:0] = v;` 合法）。
-                    case true => lcons ("    " + lhsName + " = " + getAssignRhsStr(e) + ";") (collectAlwaysBodyLines(tail, whenSigs))
-                    case false => collectAlwaysBodyLines(tail, whenSigs)
+                    case true => lcons ("    " + getAssignLhsLValue(e) + " = " + getAssignRhsStr(e) + ";") (collectAlwaysBodyLines(tail, whenSigs, regSigs))
+                    case false => collectAlwaysBodyLines(tail, whenSigs, regSigs)
                 }
             }
-        case _ => collectAlwaysBodyLines(tail, whenSigs)
+        case _ => collectAlwaysBodyLines(tail, whenSigs, regSigs)
     }
 }
 
@@ -1410,8 +1407,8 @@ def collectAlwaysBodyLines[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): L
 // assignment becomes an independent if (or blocking default) in source order.
 /// Wrap the collected body lines as `always @(*) begin ... end` ("" when
 /// there is nothing to drive).
-def buildMergedAlwaysBlock[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): String =
-    let lines = list_reverse(collectAlwaysBodyLines(es, whenSigs));
+def buildMergedAlwaysBlock[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String], regSigs: List[String]): String =
+    let lines = list_reverse(collectAlwaysBodyLines(es, whenSigs, regSigs));
     match lines {
         case lnil => ""
         case _ => "  always @(*) begin\n" + joinLines(lines) + "\n  end\n"
@@ -1419,13 +1416,13 @@ def buildMergedAlwaysBlock[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): S
 
 /// The combinational always-block section text for a module's expr
 /// list.
-def alwaysVL[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): String =
-    buildMergedAlwaysBlock(es, whenSigs)
+def alwaysVL[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String], regSigs: List[String]): String =
+    buildMergedAlwaysBlock(es, whenSigs, regSigs)
 
 /// The continuous-assign section text (all filtered assign lines plus a
 /// trailing newline; "" when empty).
-def assignsVL[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String]): String =
-    let ls = list_reverse(collectAssignLinesFiltered(es, whenSigs));
+def assignsVL[ne: Nat](es: Vec[Expr] ne, whenSigs: List[String], regSigs: List[String]): String =
+    let ls = list_reverse(collectAssignLinesFiltered(es, whenSigs, regSigs));
     match ls {
         case lnil => ""
         case _ => joinLines(ls) + "\n"
@@ -2025,14 +2022,18 @@ def extraCdPortsVL[ne: Nat](es: Vec[Expr] ne, cds: List[ClockDomain], acc: Strin
 /// `module <name> (<ports>); ... endmodule`.
 def moduleDefVLPlain(md: ModuleDef): String =
     let whenSigs = list_reverse(collectWhenDrivenSigs md.expr);
+    // The def's OWN register declarations: the reg-ness of a typed-core lvalue
+    // LHS (`r.slice[3,0]` / `r[0]` / `r.asSInt`) can only come from here (the
+    // elaboration-time ModuleTree global is not this def at print time).
+    let regSigs = regDeclNames md.expr;
     let port_names = collectPortNames md.expr;
     let port_decls = portsVL(md.expr, whenSigs);
     let port_lines = list_reverse(collectPortLines(md.expr, whenSigs));
     let wire_decls = wiresVL(md.expr, port_names, whenSigs);
     let reg_decls = regsVL(md.expr, port_names);
     let mem_decls = memsVL(md.expr);
-    let assigns = assignsVL(md.expr, whenSigs);
-    let always = alwaysVL(md.expr, whenSigs);
+    let assigns = assignsVL(md.expr, whenSigs, regSigs);
+    let always = alwaysVL(md.expr, whenSigs, regSigs);
     // (P) round-4: `has_seq` decides whether the MAIN clock port is synthesized,
     // so it must answer "does the MAIN domain emit a clocked block?" — not "does
     // the module emit any block?".  `clockedVL` concatenates the main block AND
