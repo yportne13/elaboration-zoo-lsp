@@ -724,7 +724,7 @@ def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: Stri
     }
 
 // ============================================================
-// Core -> Verilog printer (slice 1: Bool + hBits, ANF, no hierarchy)
+// Core -> Verilog printer (cvCat2(slice 1: Bool, hBits, ANF, no hierarchy))
 //
 // 每个复合节点先落一条与其类型同宽的临时 wire，再把该节点打印成一条
 // assign。这样每行的表达式宽度恒等于目标宽度，Verilog 的 context-
@@ -732,6 +732,18 @@ def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: Stri
 // 字面量一律带宽度；eResize 显式补零/截断，不依赖赋值上下文。
 // 未覆盖的构造子返回 None，由调用方回退到 legacy 打印（绝不猜）。
 // ============================================================
+
+// Reference 不能在 prelude 定义里解析 String 的 `+` 重载（L13a 可以），
+// 所以字符串拼接一律走显式 helper（展开成 string_concat 链）。
+def cvCat2(a: String, b: String): String = string_concat a b
+def cvCat3(a: String, b: String, c: String): String = string_concat a (cvCat2 b c)
+def cvCat4(a: String, b: String, c: String, d: String): String = string_concat a (cvCat3 b c d)
+def cvCat5(a: String, b: String, c: String, d: String, e: String): String = string_concat a (cvCat4 b c d e)
+def cvCat6(a: String, b: String, c: String, d: String, e: String, f: String): String = string_concat a (cvCat5 b c d e f)
+def cvCat7(a: String, b: String, c: String, d: String, e: String, f: String, g: String): String = string_concat a (cvCat6 b c d e f g)
+def cvCat8(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String): String = string_concat a (cvCat7 b c d e f g h)
+def cvCat9(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: String): String = string_concat a (cvCat8 b c d e f g h i)
+def cvCat10(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: String, j: String): String = string_concat a (cvCat9 b c d e f g h i j)
 
 def coreVBoolLit(b: Boolean): String = match b {
     case true => "1'b1"
@@ -747,20 +759,20 @@ def coreVWidth(t: HType): Nat = match t {
 
 /// Decimal `w`-bit literal: the bit pattern is what the core carries, so an
 /// unsigned sized decimal is exact for every kind (no signed literal needed).
-def coreVLit(w: Nat, v: Nat): String = nat_to_dec w + "'d" + nat_to_dec v
+def coreVLit(w: Nat, v: Nat): String = cvCat3(nat_to_dec w, "'d", nat_to_dec v)
 
 /// Width of the scrutinee's core type, recovered from the expression so the
 /// arms do not have to name the implicit index variable directly.
 def coreVWOf[t: HType](e: TExpr t): Nat = coreVWidth t
 
-def coreVRange(w: Nat): String = "[" + nat_to_dec (w - 1) + ":0]"
+def coreVRange(w: Nat): String = cvCat3("[", nat_to_dec (w - 1), ":0]")
 
 /// `wire`/port declaration text for one signal or temporary.
 def coreVDeclWire(nm: String, t: HType): String = match t {
-    case hBool => "  wire " + nm + ";\n"
-    case hSInt(w) => "  wire signed " + (coreVRange w) + " " + nm + ";\n"
-    case hBits(w) => "  wire " + (coreVRange w) + " " + nm + ";\n"
-    case hUInt(w) => "  wire " + (coreVRange w) + " " + nm + ";\n"
+    case hBool => cvCat3("  wire ", nm, ";\n")
+    case hSInt(w) => cvCat5("  wire signed ", (coreVRange w), " ", nm, ";\n")
+    case hBits(w) => cvCat5("  wire ", (coreVRange w), " ", nm, ";\n")
+    case hUInt(w) => cvCat5("  wire ", (coreVRange w), " ", nm, ";\n")
 }
 
 def coreVPortDir(d: SigDir): String = match d {
@@ -770,10 +782,10 @@ def coreVPortDir(d: SigDir): String = match d {
 }
 
 def coreVDeclSig(s: CoreSig): String = match s.ty {
-    case hBool => (coreVPortDir s.dir) + s.name + ""
-    case hSInt(w) => (coreVPortDir s.dir) + "signed " + (coreVRange w) + " " + s.name + ""
-    case hBits(w) => (coreVPortDir s.dir) + (coreVRange w) + " " + s.name + ""
-    case hUInt(w) => (coreVPortDir s.dir) + (coreVRange w) + " " + s.name + ""
+    case hBool => cvCat3((coreVPortDir s.dir), s.name, "")
+    case hSInt(w) => cvCat6((coreVPortDir s.dir), "signed ", (coreVRange w), " ", s.name, "")
+    case hBits(w) => cvCat5((coreVPortDir s.dir), (coreVRange w), " ", s.name, "")
+    case hUInt(w) => cvCat5((coreVPortDir s.dir), (coreVRange w), " ", s.name, "")
 }
 
 def coreVUBinOp(op: UBinOp): String = match op {
@@ -794,8 +806,8 @@ def coreVUCmpOp(op: UCmpOp): String = match op {
 
 /// Emit one temporary wire for an already-rendered right-hand side.
 def coreVTemp(acc: String, k: Nat, t: HType, rhs: String): Tuple3[String, String, Nat] =
-    let nm = "cv" + nat_to_dec k;
-    let acc2 = acc + (coreVDeclWire nm t) + "  assign " + nm + " = " + rhs + ";\n";
+    let nm = cvCat2("cv", nat_to_dec k);
+    let acc2 = cvCat7(acc, (coreVDeclWire nm t), "  assign ", nm, " = ", rhs, ";\n");
     Tuple3.mk(acc2, nm, succ k)
 
 /// x <= y on ground-ish Nats (nat_sub saturates, so x - y == 0 iff x <= y).
@@ -813,27 +825,27 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
         case eVar(name) => Some (Tuple3.mk(acc, name, k))
         case eNot(a) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 hBool ("(!" + r._2 + ")"))
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat3("(!", r._2, ")")))
         }
         case eAnd(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " && " + q._2 + ")"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " && ", q._2, ")")))
             }
         }
         case eOr(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " || " + q._2 + ")"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " || ", q._2, ")")))
             }
         }
         case eXor(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("(" + r._2 + " ^ " + q._2 + ")"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " ^ ", q._2, ")")))
             }
         }
         case eMux(c, a, b) => match coreVAnf c acc k {
@@ -842,88 +854,88 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
                 case None => None
                 case Some(ra) => match coreVAnf b (ra._1) (ra._3) {
                     case None => None
-                    case Some(rb) => Some (coreVTemp rb._1 rb._3 t ("(" + rc._2 + " ? " + ra._2 + " : " + rb._2 + ")"))
+                    case Some(rb) => Some (coreVTemp rb._1 rb._3 t (cvCat7("(", rc._2, " ? ", ra._2, " : ", rb._2, ")")))
                 }
             }
         }
         case eUNot(a) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 t ("(~" + r._2 + ")"))
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat3("(~", r._2, ")")))
         }
         case eUBin(op, a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") " + (coreVUBinOp op) + " $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat7("($unsigned(", r._2, ") ", (coreVUBinOp op), " $unsigned(", q._2, "))")))
             }
         }
         case eUCmp(op, a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") " + (coreVUCmpOp op) + " $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat7("($unsigned(", r._2, ") ", (coreVUCmpOp op), " $unsigned(", q._2, "))")))
             }
         }
         case eEq(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") == $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("($unsigned(", r._2, ") == $unsigned(", q._2, "))")))
             }
         }
         case eNeq(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 hBool ("($unsigned(" + r._2 + ") != $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("($unsigned(", r._2, ") != $unsigned(", q._2, "))")))
             }
         }
         case eBitSel(a, idx) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 hBool ("(" + r._2 + "[" + nat_to_dec idx + "])"))
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat5("(", r._2, "[", nat_to_dec idx, "])")))
         }
         case eSlice(a, hi, lo) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 t ("(" + r._2 + "[" + nat_to_dec hi + ":" + nat_to_dec lo + "])"))
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat7("(", r._2, "[", nat_to_dec hi, ":", nat_to_dec lo, "])")))
         }
         case eWord1(a) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 t ("(" + r._2 + ")"))
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat3("(", r._2, ")")))
         }
         case eConcat(a, b) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf b (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 t ("{" + r._2 + ", " + q._2 + "}"))
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("{", r._2, ", ", q._2, "}")))
             }
         }
         case eResize(a, w2) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVNLe w2 (coreVWOf a) {
-                case true => Some (coreVTemp r._1 r._3 t ("(" + r._2 + "[" + nat_to_dec (w2 - 1) + ":0])"))
-                case false => Some (coreVTemp r._1 r._3 t ("{{" + nat_to_dec (w2 - (coreVWOf a)) + "{1'b0}}, " + r._2 + "}"))
+                case true => Some (coreVTemp r._1 r._3 t (cvCat5("(", r._2, "[", nat_to_dec (w2 - 1), ":0])")))
+                case false => Some (coreVTemp r._1 r._3 t (cvCat5("{{", nat_to_dec (w2 - (coreVWOf a)), "{1'b0}}, ", r._2, "}")))
             }
         }
         case eShl(a, n) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 t ("($unsigned(" + r._2 + ") << " + nat_to_dec n + ")"))
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat5("($unsigned(", r._2, ") << ", nat_to_dec n, ")")))
         }
         case eShr(a, n) => match coreVAnf a acc k {
             case None => None
-            case Some(r) => Some (coreVTemp r._1 r._3 t ("($unsigned(" + r._2 + ") >> " + nat_to_dec n + ")"))
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat5("($unsigned(", r._2, ") >> ", nat_to_dec n, ")")))
         }
         case eShlVar(a, amount) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf amount (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") << $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("($unsigned(", r._2, ") << $unsigned(", q._2, "))")))
             }
         }
         case eShrVar(a, amount) => match coreVAnf a acc k {
             case None => None
             case Some(r) => match coreVAnf amount (r._1) (r._3) {
                 case None => None
-                case Some(q) => Some (coreVTemp q._1 q._3 t ("($unsigned(" + r._2 + ") >> $unsigned(" + q._2 + "))"))
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("($unsigned(", r._2, ") >> $unsigned(", q._2, "))")))
             }
         }
         case _ => None
@@ -934,7 +946,7 @@ def coreVDefs(defs: List[CoreDef], acc: String, k: Nat): Option[Tuple2[String, N
     case lnil => Some (Tuple2.mk(acc, k))
     case lcons(d, rest) => match coreVAnf d.rhs acc k {
         case None => None
-        case Some(r) => coreVDefs rest (r._1 + "  assign " + d.target + " = " + r._2 + ";\n") (r._3)
+        case Some(r) => coreVDefs rest (cvCat6(r._1, "  assign ", d.target, " = ", r._2, ";\n")) (r._3)
     }
 }
 
@@ -947,14 +959,14 @@ def coreVPorts(sigs: List[CoreSig], first: Boolean, acc: String): String = match
     case lnil => acc
     case lcons(s, t) => match s.dir {
         case dInternal => coreVPorts t first acc
-        case _ => coreVPorts t false (acc + (coreVPortSep first) + (coreVDeclSig s))
+        case _ => coreVPorts t false (cvCat3(acc, (coreVPortSep first), (coreVDeclSig s)))
     }
 }
 
 def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
     case lnil => acc
     case lcons(s, t) => match s.dir {
-        case dInternal => coreVInners t (acc + (coreVDeclSig s) + ";\n")
+        case dInternal => coreVInners t (cvCat3(acc, (coreVDeclSig s), ";\n"))
         case _ => coreVInners t acc
     }
 }
@@ -964,7 +976,7 @@ def coreVL(core: CombCore): Option[String] = match core.insts {
     case lcons(_, _) => None
     case lnil => match coreVDefs core.defs "" zero {
         case None => None
-        case Some(r) => Some ("module " + core.name + " (\n" + (coreVPorts core.sigs true "") + "\n);\n" + (coreVInners core.sigs "") + "" + (r._1) + "endmodule\n")
+        case Some(r) => Some (cvCat9("module ", core.name, " (\n", (coreVPorts core.sigs true ""), "\n);\n", (coreVInners core.sigs ""), "", (r._1), "endmodule\n"))
     }
 }
 

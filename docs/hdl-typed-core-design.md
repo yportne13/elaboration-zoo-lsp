@@ -1708,6 +1708,8 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
   `eResize` 显式打印：`w2 <= 源宽` → `(a[w2-1:0])`，`w2 > 源宽` → `{{k{1'b0}}, a}`（k = w2 - 源宽），
   不再依赖赋值上下文补零；`eShl/eShr/eShlVar/eShrVar` 一律 `$unsigned(...)`；`eUCmp/eEq/eNeq/eUBin` 两侧 `$unsigned`。
 - 未覆盖构造子返回 `None` → 整个 module 回退 legacy（**绝不猜**）。
+- **字符串拼接一律用 `cvCatN` helper（`string_concat` 链）**：Reference 引擎在 prelude 定义里解析不了 `String` 的 `+` 重载
+  （报 `expected Nat/String` 型错误），L13a 可以；这个差异在 2026-12-22 当场撞到过两次（eSIntLit 与本次 printer block）。
 
 ### 38.2 slice 1 支持范围
 
