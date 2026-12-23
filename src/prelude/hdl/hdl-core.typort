@@ -1296,6 +1296,10 @@ def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
 enum SigDir {
     dIn
     dOut
+    /// Bidirectional port declared with `inout`. This slice only accepts a
+    /// declaration that the module never drives: a drive of an inout port
+    /// (assignment LHS) stays outside the core and falls back to legacy.
+    dInOut
     dInternal
 }
 
@@ -2658,6 +2662,19 @@ def coreSigFind(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs
     }
 }
 
+/// An assignment target for the typed core: the named declared signal, but NOT
+/// an inout port. This slice prints inout declarations and reads; driving one
+/// from inside the module is outside the subset and must fall back (supported
+/// = false), never be emitted as a plain continuous assign.
+def coreSigAssignable(sigs: List[CoreSig], name: String): Option[CoreSig] =
+    match coreSigFind sigs name {
+        case None => None
+        case Some(s) => match s.dir {
+            case dInOut => None
+            case _ => Some s
+        }
+    }
+
 def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigFind c.sigs name {
@@ -2707,6 +2724,7 @@ def coreRecordConn(c: CoreCtl, inst: String, port: String, rhs: Expr): CoreCtl =
                     }
                 }
                 case dOut => coreUnsupported c
+                case dInOut => coreUnsupported c
                 case dInternal => coreUnsupported c
             }
         }
@@ -2725,6 +2743,7 @@ def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match r
                     case no(_) => None
                 }
                 case dIn => None
+                case dInOut => None
                 case dInternal => None
             }
         }
@@ -2746,7 +2765,7 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
                 case subSignal(inst, port) => coreRecordConn c inst port rhs
                 case _ => match coreAssignLhsName lhs {
                     case None => coreUnsupported c
-                    case Some(n) => match coreSigFind c.sigs n {
+                    case Some(n) => match coreSigAssignable c.sigs n {
                         case None => coreUnsupported c
                         case Some(sig) => match toCore[sig.ty] rhs {
                             case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
@@ -2770,8 +2789,12 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
             case createSIntWidth(n, w) => coreAddSig c n (hSInt w) dInternal
             case createSIntInWidth(n, w) => coreAddSig c n (hSInt w) dIn
             case createSIntOutWidth(n, w) => coreAddSig c n (hSInt w) dOut
-            case createInOutWidth(_, _) => coreUnsupported c
-            case createSIntInOutWidth(_, _) => coreUnsupported c
+            // Declaration-only inout ports: they join the sig list with dInOut
+            // and must never be a def target (checked in coreDefsWellFormed and
+            // kept out of the assignment path by coreSigAssignable).
+            case createInOut(n) => coreAddSig c n hBool dInOut
+            case createInOutWidth(n, w) => coreAddSig c n (hBits w) dInOut
+            case createSIntInOutWidth(n, w) => coreAddSig c n (hSInt w) dInOut
             // pure expressions may reach createSignalExpr's early-return arms
             case literal(_) => c
             case sizedLiteral(_, _) => c

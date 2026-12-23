@@ -242,6 +242,126 @@ fn core_printer_falls_back_to_legacy_for_sequential_modules() {
     assert!(!fallback.contains("cv0"), "fallback leaked core temps: {fallback}");
 }
 
+/// A declaration-only inout port lowers through the core: the comb core accepts
+/// it (no def required), the port header prints `inout wire`, and reads stay
+/// ordinary `eVar` atoms.
+#[test]
+fn core_printer_lowers_a_declaration_only_inout_module() {
+    let src = r#"
+module cvInOutProbe {
+    input a = UInt[8]
+    inout io = UInt[8]
+    inout bi = Bool
+    inout si = SInt[8]
+    output y = UInt[8]
+    output fb = Bool
+    output sy = SInt[8]
+    y := io
+    fb := bi
+    sy := si
+}
+def boolToStrInout(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def lowerOkInout(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("INOUT_LOWER|")
+println(boolToStrInout(lowerOkInout(cvInOutProbe.create.tree)))
+println("INOUT_TEXT|")
+println(moduleTreeVLFromCore(cvInOutProbe.create.tree))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("declaration-only inout probe must elaborate");
+    let flag = out
+        .split("INOUT_LOWER|")
+        .nth(1)
+        .expect("lowering flag missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    assert_eq!(flag, "1", "declaration-only inout must lower through the comb core: {out}");
+    let text = out.split("INOUT_TEXT|").nth(1).expect("printed text missing");
+    assert!(text.contains("module cvInOutProbe ("), "core module header missing: {text}");
+    assert!(text.contains("  inout wire [7:0] io,"), "UInt inout port text missing: {text}");
+    assert!(text.contains("  inout wire bi,"), "Bool inout port text missing: {text}");
+    assert!(text.contains("  inout wire signed [7:0] si,"), "SInt inout port text missing: {text}");
+    // An inout is a port, never an internal wire declaration.
+    assert!(!text.contains("wire [7:0] io;"), "inout leaked into an internal wire decl: {text}");
+    assert!(!text.contains("wire bi;"), "Bool inout leaked into an internal wire decl: {text}");
+    // Reads are plain atoms, so each output equation is a single assign.
+    assert!(text.contains("assign y = io;"), "inout read missing: {text}");
+    assert!(text.contains("assign fb = bi;"), "Bool inout read missing: {text}");
+    assert!(text.contains("assign sy = si;"), "SInt inout read missing: {text}");
+}
+
+/// Driving an inout from inside the module stays outside the core slice: the
+/// builder must flip supported=false (lowerCombCore None) and the printer falls
+/// back to the legacy text instead of emitting a guessed continuous assign.
+#[test]
+fn core_printer_falls_back_when_the_module_drives_its_inout() {
+    let src = r#"
+module cvInOutDriveProbe {
+    input a = UInt[8]
+    inout io = UInt[8]
+    output y = UInt[8]
+    io := a
+    y := io
+}
+def boolToStrInoutDrive(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def lowerOkInoutDrive(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("INOUT_DRIVE_LOWER|")
+println(boolToStrInoutDrive(lowerOkInoutDrive(cvInOutDriveProbe.create.tree)))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("inout-drive probe must elaborate");
+    let flag = out
+        .split("INOUT_DRIVE_LOWER|")
+        .nth(1)
+        .expect("lowering flag missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    assert_eq!(flag, "0", "an inout drive must keep supported=false (fallback): {out}");
+}
+
+/// The example file itself must print its declaration-only inout module through
+/// the core path: the section carries the `inout wire` port header and the
+/// plain-atom assign statements.
+#[test]
+fn core_printer_example_prints_declaration_only_inout_ports() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvInOut8 (declaration-only inout ports) ===")
+        .nth(1)
+        .expect("cvInOut8 section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    assert!(section.contains("module cvInOut8 ("), "core module header missing: {section}");
+    // io is the last port of this module (no trailing comma).
+    assert!(section.contains("  inout wire [7:0] io\n"), "UInt inout port text missing: {section}");
+    assert!(section.contains("  inout wire bi,"), "Bool inout port text missing: {section}");
+    assert!(section.contains("  inout wire signed [7:0] si,"), "SInt inout port text missing: {section}");
+    assert!(!section.contains("wire [7:0] io;"), "inout leaked into an internal wire decl: {section}");
+    assert!(section.contains("assign y = io;"), "inout read missing: {section}");
+    assert!(section.contains("assign fb = bi;"), "Bool inout read missing: {section}");
+    assert!(section.contains("assign sy = si;"), "SInt inout read missing: {section}");
+}
+
 #[test]
 fn core_printer_example_has_no_errors_on_l13a() {
     fn backend() -> Arc<Backend<CapturingClient>> {

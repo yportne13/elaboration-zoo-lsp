@@ -155,6 +155,7 @@ def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e
                     case no(_) => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
                 }
                 case dIn => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                case dInOut => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
                 case dInternal => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
             }
         }
@@ -194,6 +195,12 @@ def coreSigsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = matc
             case zero => coreSigsWellFormed(t, defs)
             case succ(_) => false
         }
+        // Declaration-only inout: a bidirectional port is driven from outside
+        // the module (or not at all), so it carries no core def.
+        case dInOut => match coreCountDefs(defs, s.name) {
+            case zero => coreSigsWellFormed(t, defs)
+            case succ(_) => false
+        }
         case _ => match coreCountDefs(defs, s.name) {
             case zero => false
             case succ(zero) => coreSigsWellFormed(t, defs)
@@ -209,6 +216,7 @@ def coreDefsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = matc
         case None => false
         case Some(s) => match s.dir {
             case dIn => false
+            case dInOut => false
             case _ => coreDefsWellFormed(sigs, t)
         }
     }
@@ -349,6 +357,9 @@ def coreSigConnOK(core: CombCore, sig: CoreSig, conns: List[CoreConn]): Boolean 
         }
         case _ => false
     }
+    // A child inout port cannot be connection-printed by this slice, so an
+    // instantiated child carrying one is not a valid core.
+    case dInOut => false
     case dOut => true
     case dInternal => true
 }
@@ -366,6 +377,7 @@ def coreConnTargetOK(sigs: List[CoreSig], conn: CoreConn): Boolean = match coreF
     case Some(sig) => match sig.dir {
         case dIn => true
         case dOut => false
+        case dInOut => false
         case dInternal => false
     }
 }
@@ -513,6 +525,7 @@ def coreInstEnvWith(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore,
                 }
             }
             case dOut => env t name
+            case dInOut => env t name
             case dInternal => env t name
         }
     }
@@ -671,6 +684,7 @@ def coreInstEnv(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, Lis
                 }
             }
             case dOut => env t name
+            case dInOut => env t name
             case dInternal => env t name
         }
     }
@@ -786,6 +800,7 @@ def coreVDeclWire(nm: String, t: HType): String = match t {
 def coreVPortDir(d: SigDir): String = match d {
     case dIn => "  input wire "
     case dOut => "  output wire "
+    case dInOut => "  inout wire "
     case dInternal => "  wire "
 }
 
@@ -1104,6 +1119,9 @@ def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
     case lnil => acc
     case lcons(s, t) => match s.dir {
         case dInternal => coreVInners t (cvCat3(acc, (coreVDeclSig s), ";\n"))
+        // Ports (including inout) are declared in the header, never as an
+        // internal wire.
+        case dInOut => coreVInners t acc
         case _ => coreVInners t acc
     }
 }
@@ -1143,6 +1161,9 @@ def coreVConnArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg:
 /// return None.
 def coreVOneArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, first: Boolean, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] = match sg.dir {
     case dInternal => Some (Tuple3.mk(acc, "", k))
+    // Instantiated child inout ports have no supported connection text in this
+    // slice: fall back to legacy rather than print a guessed direction.
+    case dInOut => None
     case dOut => match coreConnFind(ci._3, sg.name) {
         case None => Some (Tuple3.mk(acc, (coreVConnArg inst ci sg (cvCat3(inst, "_", sg.name)) first), k))
         case Some(conn) => match coreBoxAt[sg.ty] conn.value {
@@ -1231,16 +1252,25 @@ def coreVDirEq(a: SigDir, b: SigDir): Boolean = match a {
     case dIn => match b {
         case dIn => true
         case dOut => false
+        case dInOut => false
         case dInternal => false
     }
     case dOut => match b {
         case dIn => false
         case dOut => true
+        case dInOut => false
+        case dInternal => false
+    }
+    case dInOut => match b {
+        case dIn => false
+        case dOut => false
+        case dInOut => true
         case dInternal => false
     }
     case dInternal => match b {
         case dIn => false
         case dOut => false
+        case dInOut => false
         case dInternal => true
     }
 }

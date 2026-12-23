@@ -36,7 +36,7 @@ use std::path::PathBuf;
 /// keeps one file of slack so a single example's shape change does not fail the build silently).
 /// A drop means a silent regression in the core-first printers; raise it when
 /// coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 13;
+const CORE_FLOOR: usize = 14;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if

@@ -1156,6 +1156,9 @@ def seqVRegPortBody[t: HType](nm: String): String = match t {
 
 def seqVRegPortLine(r: SeqReg): String = match r.dir {
     case dOut => seqVRegPortBody[r.ty] r.name
+    // A register is never an inout port; seqScanRegDecl rejects every
+    // createInOut* statement before a SeqReg can exist.
+    case dInOut => ""
     case _ => ""
 }
 
@@ -1163,6 +1166,7 @@ def seqVRegPorts(regs: List[SeqReg], first: Boolean, acc: String): String = matc
     case lnil => acc
     case lcons(r, t) => match r.dir {
         case dOut => seqVRegPorts(t, false, (seqVAddPort(first, acc, (seqVRegPortLine r))))
+        case dInOut => seqVRegPorts(t, first, acc)
         case _ => seqVRegPorts(t, first, acc)
     }
 }
@@ -1171,6 +1175,7 @@ def seqVHasOutRegs(regs: List[SeqReg]): Boolean = match regs {
     case lnil => false
     case lcons(r, t) => match r.dir {
         case dOut => true
+        case dInOut => seqVHasOutRegs t
         case _ => seqVHasOutRegs t
     }
 }

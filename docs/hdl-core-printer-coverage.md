@@ -181,3 +181,56 @@ blocked by the Reference engine), `18 19 20 22 25 26` (utils/stream/misc/widthad
 different statement/aggregate slice).
 
 The test floor is `CORE >= 13` with 14 measured (one file of slack, never lowered).
+
+## Update 2026-12-23 (declaration-only inout ports)
+
+`SigDir` gained `dInOut`; `createInOut` / `createInOutWidth` /
+`createSIntInOutWidth` now register a declaration-only port instead of flipping
+`supported=false`. The comb printer emits `inout wire` / `inout wire signed`
+in the port header, keeps the port out of the internal-wire list and out of
+`coreVDefs`, and reads lower to ordinary `eVar` atoms. Boundaries kept:
+
+- a module that DRIVES its own inout (`io := a`) is rejected by
+  `coreSigAssignable` / `coreDefsWellFormed`, so the whole module stays
+  `supported=false` and the legacy text is returned (never a guessed
+  continuous assign to a bidirectional pin);
+- an instantiated child with an inout port is rejected (`coreSigConnOK`,
+  `coreVOneArg`): `.port(...)` connection text for bidirectional pins is
+  outside this slice;
+- seq cores never contain an inout (`seqScanRegs` rejects every
+  `createInOut*` statement), so seq printing is unchanged.
+
+Changed row:
+
+| file | was | now | why |
+|---|---|---|---|
+| 15-inout | FALLBACK | CORE | `inoutPorts` lowers through the comb core: `wire [7:0] inside` plus one ANF temp (`$unsigned(a) + $unsigned(inside)`); the `inout wire` / `inout wire signed` ports print in the header. Seq delegates to the comb printer (1 seq temp) |
+
+Measured totals (shared tree, 2026-12-23):
+
+```text
+28 files -> CORE 15, FALLBACK 10, SKIP 3
+```
+
+Remaining FALLBACK (10): `10 11` (Bundle bulk assignment), `12` (Mem), `16`
+(typed counter helper blocked by the Reference engine), `18 19 20 22 25 26`
+(utils/stream/misc/widthadapter/compose/assert). `20-misc` still falls back:
+`miscTriState` drives its inout fields, which stays outside this slice.
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` stays `CORE >= 13`
+(measured 15, two files of slack). Raising it is a separate change to the gate
+file, outside this slice's write scope, and was deliberately not done.
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                              -> Ok
+l13a check examples/hdl_core_printer.typort --full-prelude --json   -> Ok, no errors
+l13a check examples/hdl/15-inout.typort --full-prelude --json       -> Ok, no errors / no HDL001 or HDL003 on the inout ports
+cargo test --test hdl_core_printer_tests                            -> 14 passed; 0 failed (6.71s)
+cargo test --test hdl_l13a_examples_gate                            -> 1 passed; 0 failed (43.23s)
+cargo test --test hdl_core_coverage_tests -- --nocapture            -> 1 passed; 0 failed (37.31s; 28 -> CORE 15 / FALLBACK 10 / SKIP 3)
+$env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::    -> 602 passed; 0 failed; 13 ignored; 924 filtered out (152.34s)
+$env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir
+                                                                    -> 1 passed; 0 failed (75.04s)
+```

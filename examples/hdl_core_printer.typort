@@ -187,6 +187,31 @@ module cvReg4 {
     q := d
 }
 
+// 7. inout：只声明 + 只读（模块从不驱动自己的 inout 端口 —— 三态驱动不在本模型内）
+//    端口表按方向打印 inout wire / inout wire signed；核心不为 inout 生成 def，
+//    读取按 eVar 走，和普通 wire 一样。驱动 inout 的赋值仍不在 slice 内（见 7b）。
+module cvInOut8 {
+    inout io = UInt[8]
+    inout bi = Bool
+    inout si = SInt[8]
+    output y = UInt[8]
+    output fb = Bool
+    output sy = SInt[8]
+    y := io
+    fb := bi
+    sy := si
+}
+
+// 7b. 驱动 inout 的赋值：inout 是模块的双向引脚，模块内部赋值不在 slice 内，
+//     核心必须 supported=false 回退 legacy（绝不打印成 assign io = a; 的核心文本）。
+module cvInOutDrive {
+    input a = UInt[8]
+    inout io = UInt[8]
+    output y = UInt[8]
+    io := a
+    y := io
+}
+
 println("=== core printer: cvMux4 ===")
 println(moduleTreeVLFromCore(cvMux4.create.tree))
 println("=== core printer: cvSlice4 ===")
@@ -211,3 +236,7 @@ println("=== core printer: cvRed8 (reductions) ===")
 println(moduleTreeVLFromCore(cvRed8.create.tree))
 println("=== core printer: cvReg4 (legacy fallback) ===")
 println(moduleTreeVLFromCore(cvReg4.create.tree))
+println("=== core printer: cvInOut8 (declaration-only inout ports) ===")
+println(moduleTreeVLFromCore(cvInOut8.create.tree))
+println("=== core printer: cvInOutDrive (inout driven inside -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvInOutDrive.create.tree))
