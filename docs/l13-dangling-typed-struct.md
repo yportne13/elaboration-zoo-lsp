@@ -81,7 +81,7 @@ panic 仍在（只是更快）。
    `catch_unwind` **之外**，越界 panic 直接杀掉 worker；现在把它独立包进 `catch_unwind`，失败转成
    `internal error: L13a println rendering panicked: …` 的 ERROR 诊断，CLI 正常退出 1。
    实测：`typort build` 由 `Error: "typort worker thread panicked"` 变成两条该诊断。**这不是修复**。
-2. **（真修，进行中）def 边界 zonk**：新增 `zonk_tm(&self, decl, l, t)`（仿 `shift_tm` 走项，`Lam/Pi` 递进、
+2. **（真修，已试一次但无效，已回退）def 边界 zonk**：新增 `zonk_tm(&self, decl, l, t)`（仿 `shift_tm` 走项，`Lam/Pi` 递进、
    `Match` 用 `p.bind_count()`），在 `Tm::Meta(m)` 且已解时 `self.quote(decl, l, v)`，把定义声明上下文的
    rigid 变成正确的 `Tm::Var(Ix)`；调用点在 `elaboration.rs:1055` 的 `check` 之后、终止检查之前，
    用便宜的 `tm_has_meta` 扫描做前置判断。若同一冻结还能经类型值（`DeclEntry.ty`/`intern_quoted_type`）到达，
@@ -92,3 +92,17 @@ panic 仍在（只是更快）。
 **构建/性能陷阱**：dev profile（opt 0）下该 repro 要几分钟且吃几 GB；`--profile test`（opt 2）下约 50–70 s。
 回归测试用 `env!("CARGO_BIN_EXE_typort")`（test profile）并在**子进程**上设 `TYPORT_LSP_ENGINE=l13a`，
 不要 `std::env::set_var`（测试并行）。
+
+### 2026-12-24 第一次尝试的记录（无效，已回退）
+
+按上面 (2) 写了 `zonk_tm(&self, decl, l, t)`（仿 `shift_tm` 走项，`Tm::Meta` 已解 → `self.quote(decl, l, v)`，
+`Lam/Pi/Let` 递进、`Match` 按 `p.bind_count()`；`zonk_tm_if_meta` 先用 `tm_has_meta` 预筛），并在
+`elaboration.rs` 的 `self.check(&cxt, bod, vtyp)?` 之后、终止性检查之前调用，编译通过。
+
+**结果：L13a build repro 仍然 panic**（同一个 `lvl2ix` 站点）。结论：**这个 producer 不经过被检查的定义体项**——
+也就是说冻结发生在别处（很可能在 class/`create` 的字典值或 `DeclEntry.val` 里，而不是 def body 的 `Tm::Meta`）。
+因此这次改动已 `git checkout HEAD` 回退，没留在树里（不能留一个「看起来修了但没修」的引擎改动）。
+
+下一步按上文「决定性诊断」：在 `force` 的 `Val::Flex` 臂维护 thread-local 的展开栈、在 `quote_arm` 越界分支打栈，
+**先点名是哪个 meta**，再决定 zonk 放在「def body」「module/class seal」还是「所有 meta 的创建层」——
+这一步不做完就写 zonk 是在猜，正是本仓 AGENTS.md 禁止的那种修法。
