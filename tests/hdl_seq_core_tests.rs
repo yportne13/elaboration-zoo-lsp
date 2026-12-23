@@ -9,9 +9,11 @@
 //! hold seed `eVar q`, later writes OUTER (Verilog last-wins). Seq-2 adds static
 //! partial writes (`r[0]` / `r.slice[hi,lo]` -> `{untouched-high, v, untouched-low}`)
 //! and SInt registers (`reg signed` / `output reg signed`). Modules outside the
-//! slice (no-init regs, dynamic indices, SInt partial writes, register reads in
-//! the body) must fall back to the legacy printer verbatim (no core temporaries
-//! leak).
+//! slice (no-init regs, dynamic indices, SInt partial writes) must fall back to
+//! the legacy printer verbatim (no core temporaries leak). Register reads in a
+//! when body / condition are combinational leaves: the typed converters
+//! accept the declaration leaf, and SeqCore reads it in the PRE-STATE
+//! environment (natural `q := q + 1` / `when q === 0 { ... }` lower).
 
 use std::sync::{Arc, Mutex};
 
@@ -216,36 +218,45 @@ fn seq_core_falls_back_to_legacy_for_a_register_without_init() {
 }
 
 #[test]
-fn seq_core_falls_back_when_a_when_body_reads_its_register() {
+fn seq_core_lowers_a_when_body_that_reads_its_register() {
     let out = output();
-    let s = section(
-        &out,
-        "=== seq-core: seqLegacyWhen (when body reads its register -> legacy fallback) ===",
+    let s = section(&out, "=== seq-core: seqWhenBodyRead (when body reads a reg -> lowered) ===");
+    // `q + 1` reads the register leaf as a COMBINATIONAL value; SeqCore's body
+    // runs in the PRE-STATE environment, so the read is the current-cycle value.
+    assert!(s.contains("module seqWhenBodyRead ("), "header missing: {s}");
+    assert!(s.contains("  wire [3:0] cv0;\n"), "body ANF temp missing: {s}");
+    assert!(
+        s.contains("  assign cv0 = ($unsigned(q) + $unsigned(4'd1));"),
+        "typed register-read add missing: {s}"
     );
-    // `q + 1` reads the register leaf; the typed converters reject reg leaves,
-    // so toCore returns None and the module keeps the legacy printer (the
-    // documented input-shape gap, docs/hdl-seq-core-impl.md §2.2/§7.2).
-    assert!(s.contains("module seqLegacyWhen ("), "header missing: {s}");
-    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
-    assert!(s.contains("if (en) begin"), "legacy enable branch missing: {s}");
-    assert!(s.contains("q <= (q + 1);"), "legacy body missing: {s}");
-    assert!(!s.contains("cv0") && !s.contains("cv1"), "core temp leaked into fallback: {s}");
+    // Seq-1 hold fallback: a disabled enable keeps the register itself.
+    assert!(s.contains("  assign cv1 = (en ? cv0 : q);"), "hold mux missing: {s}");
+    assert!(
+        s.contains("    q <= (reset ? 4'd0 : cv1);\n"),
+        "reset ternary missing: {s}"
+    );
+    assert!(!s.contains("if (en)"), "legacy enable branch leaked: {s}");
+    assert_eq!(s.matches("q <=").count(), 1, "one assignment per register: {s}");
 }
 
 #[test]
-fn seq_core_falls_back_when_a_when_cond_reads_its_register() {
+fn seq_core_lowers_a_when_cond_that_reads_its_register() {
     let out = output();
-    let s = section(
-        &out,
-        "=== seq-core: seqLegacyCond (when cond reads its register -> legacy fallback) ===",
+    let s = section(&out, "=== seq-core: seqWhenCondRead (when cond reads a reg -> lowered) ===");
+    // The enable `q === 0` reads the register leaf as a COMBINATIONAL value;
+    // the condition is the PRE-STATE value, exactly what legacy `if (q == 0)`
+    // tested.
+    assert!(s.contains("module seqWhenCondRead ("), "header missing: {s}");
+    assert!(
+        s.contains("  wire cv0;\n  assign cv0 = ($unsigned(q) == $unsigned(4'd0));"),
+        "typed register-read comparison missing: {s}"
     );
-    // The enable `q === 0` reads a register leaf, so seqCondOf cannot convert
-    // it; the module falls back verbatim (same input-shape rule as the body).
-    assert!(s.contains("module seqLegacyCond ("), "header missing: {s}");
-    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
-    assert!(s.contains("if (q == 0) begin"), "legacy enable branch missing: {s}");
-    assert!(s.contains("q <= d;"), "legacy body missing: {s}");
-    assert!(!s.contains("cv0") && !s.contains("cv1"), "core temp leaked into fallback: {s}");
+    assert!(s.contains("  assign cv1 = (cv0 ? d : q);"), "gated hold mux missing: {s}");
+    assert!(
+        s.contains("    q <= (reset ? 4'd0 : cv1);\n"),
+        "reset ternary missing: {s}"
+    );
+    assert!(!s.contains("if (q == 0)"), "legacy cond branch leaked: {s}");
 }
 
 #[test]

@@ -37,7 +37,7 @@ Seq-0 的 `r := r + 1` 需要 typed 算子路径接受 `create*Reg*` 叶子；�
 2. typed 读集合的**源序**约定固定下来（`cirReads` 输出序 + 消费点约定），并加一条顺序钉住测试；**（已完成，见文末「切片 2 落地」）**
 3. 再把寄存器叶子塞进转换器，最后同步 golden。
 
-在那之前，SeqCore 的 natural-form 支持不划算。
+**三个切片现已全部落地**（切片 3 见文末「切片 3 落地」）：本改动正是按这个顺序做的，没有再回退。
 
 ## 切片 1 落地：tcore 寄存器左值识别（2026-12-23，本轮）
 
@@ -172,3 +172,82 @@ worker 的 newest-first 输出时 5 条全红（`clkB/clkA` / `clkC/clkB/clkA`�
 `src/prelude/hdl/hdl-seq-core.typort` / `examples/hdl_seq_core.typort` / 其 docs+test（**本切片没有动这些文件**）。
 上面的全量门禁是这些并行改动也绿的快照；随后单独复跑 `hdl_check_graph_tests`（会重编译最新源码）为
 30 passed / 0 failed / 1 ignored，仍绿。两个切片的写集不相交（只有 .typort prelude 的 include_str 共享编译单元）。
+
+## 切片 3 落地：寄存器叶子进六个 typed 转换器（2026-12-23，本轮）
+
+上面「正确顺序」第 3 条已落地。前置条件 1（`f8309309`：`isRegExpr` 的 tcore 臂 + `lvalueVL` 认寄存器左值）与
+前置条件 2（`55ee998d`：`cirReads` 单一源序边界，5 条顺序钉住测试）都在 master 上，读序与 LHS-reg 面不再翻转；
+所以本切片只做转换器、示例与 golden，没有回退。
+
+### 机制
+
+六个转换器（`toCoreBool` / `toCoreBits[w]` / `toCoreUInt[w]` / `toCoreSInt[w]` / `toCoreBitsOp[w]` /
+`toCoreSIntOp[w]`）接受寄存器声明叶子并转换成 `eVar name`：
+
+| 转换器 | 接受的寄存器声明 | 宽度纪律 |
+| --- | --- | --- |
+| `toCoreBool` | `createReg` / `createOutReg`（构造上就是 1 bit）+ `createRegWidth*` / `createOutRegWidth*`（宽度必须为 1，`coreRegBoolLeaf`） | 非 1 bit 拒绝（不静默截断） |
+| `toCoreBits` / `toCoreUInt` | `createRegWidth` / `createRegWidthInit` / `createRegWidthCd` / `createRegWidthInitCd` / `createOutRegWidth` / `createOutRegWidthInit` | `natDecEq` 宽度证明 |
+| `toCoreSInt` | `createSIntRegWidth` / `createSIntRegWidthInit` / `createSIntRegWidthCd` / `createSIntRegWidthInitCd` / `createSIntOutRegWidth` / `createSIntOutRegWidthInit` | `natDecEq` 宽度证明 |
+| `toCoreBitsOp` / `toCoreSIntOp` | 同上的宽度族 | 无 `natDecEq`（typed 工厂不变量已固定宽度；避免中性宽度匹配） |
+
+注释写在 hdl-core 转换器标题处：**寄存器读是组合叶子**，转换只贡献存储名；`regAssign` / `memWrite`
+才携带时钟语义。SeqCore 的次态体在 PRE-STATE 环境里读 `eVar r`（当拍旧值），legacy 打印机也渲染成裸名。
+
+### 必要的小修：前置条件 1 的 SInt slice 缺口
+
+SInt 的 `.slice[hi,lo]` 在 typed core 里是 `eBitsToSInt(eSlice(eSIntToBits eVar s, hi, lo))`（cast 包着 select）。
+前置条件 1 的 `tExprBaseName` 只在顶层看 `eBitSel`/`eSlice`，`lvalueVL` 只剥 cast view，于是
+`s.slice[2,1] := y` 的 LHS 会渲染成 `assign $signed(s[2:1]) = y;`（非法 Verilog，且不再是时钟装载）。
+修法（**没有碰 hdl-ops 的 `.slice/.apply/.msb/.lsb`**）：
+
+- `tExprBaseName` 递归穿过 `eBitsToSInt` / `eSIntToBits` / `eWord1` / `eResize`，cast 下的 select 仍能回到基座名；
+- 新增 `cirLValueVL` / `coreBoxLValue`（hdl-core）：**去 cast、留 select** 的唯一 LHS 渲染器
+  （`r[3:0]` / `s[2:1]` / `b[0]`），用 `string_concat`（Reference 无 `String + String`）；
+- `hdl-verilog` 的 `lvalueVL` 改为调用 `coreBoxLValue`（2 行 + 注释），`assign` / `regAssign` 共用同一渲染器。
+
+效果：`s.slice[2,1] := y`（Seq-2 不支持 SInt 部分写）仍逐字回退 legacy，并打印正确的 `s[2:1] <= y;`。
+
+### 示例改造
+
+`examples/hdl_seq_core.typort` 改用自然写法，删除 `seqStateUInt` / `seqStateSInt` 手工 feed：
+
+- `r := r + 1`（seqCounter）、`acc := acc + inc`（seqSIntAcc / seqSIntInner）、`q := acc`；
+- 输出文本与手工 typed 版**逐字相同**（既有 canonical 断言一条未动）；
+- 原「body/条件读寄存器 ⇒ 回退」两个 case（`seqLegacyWhen` / `seqLegacyCond`）改为
+  `seqWhenBodyRead` / `seqWhenCondRead`，pin 从「fallback 逐字相等」改为「`lowerSeqCore` 成功 +
+  canonical SeqCore 形状」；新断言比旧断言更强（钉 hold mux / reset ternary / 每寄存器一条装载）。
+
+### golden deltas（全部是表示层，语义不变）
+
+| 测试 | 变化 | 语义 |
+| --- | --- | --- |
+| `hdl_assert_tests::assert_top_level_counter` | `if (!(count < 100)) begin` / `if (count >= 50) begin` → `if (!($unsigned(count) < $unsigned(100))) begin` / `if ($unsigned(count) >= $unsigned(50)) begin` | 操作数本来就是 UInt；`$unsigned` 只是把 Verilog 的自决定无符号性钉住，值不变 |
+| `legacy_tests::test_examples_hdl_dir`（26-assert.typort） | 同上两行（+ 顶层断言取反那行） | 同上 |
+| `legacy_tests::test_hdl_mixed_reg_inits` | `(reg_a + 1)` / `(reg_b + 2)` → `(reg_a + 8'sd1)` / `(reg_b + 8'sd2)` | sized signed literal 只钉宽度/符号，值不变 |
+| `tests/hdl_seq_core_tests.rs` | 两条「读寄存器 ⇒ legacy fallback」测试改为 lowering 断言 | 行为按目标改变；新断言钉 canonical 形状，未删除/放宽断言 |
+
+没有出现「非语义等价」的 golden 变化（SInt 部分写一度打印成非法 LHS，已由上面的小修消除并复验）。
+
+### 门禁（本轮实测，`RUST_MIN_STACK=67108864`）
+
+- `l13a check examples/hdl_seq_core.typort --full-prelude --json`：verdict=Ok
+- `l13a check examples/hdl_seq_core_probe.typort --full-prelude --json`：verdict=Ok（probe 的
+  `lowerTopTree=None` / `supported=false` / fallback 逐字相等的全部 rfl 通过——寄存器声明仍把 CombCore builder 翻成 unsupported，
+  切片 3 没有把寄存器模块拉进 CombCore）
+- `l13a check examples/hdl/01-basics.typort --full-prelude --json`：verdict=Ok
+- `cargo test --test hdl_seq_core_tests`：19 passed / 0 failed
+- `cargo test --lib L13_namespace::hdl_assert_tests::`：8 passed / 0 failed
+- `cargo test --lib L13_namespace::legacy_tests::test_hdl_mixed_reg_inits`：1 passed / 0 failed
+- `cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir`：1 passed / 0 failed（Reference sanity）
+- `cargo test --test hdl_reg_lvalue_tests`：7 passed / 0 failed
+- `cargo test --test hdl_read_order_tests`：5 passed / 0 failed
+- `cargo test --test hdl_core_printer_tests`：10 passed / 0 failed
+- `cargo test --lib L13_namespace::verilog_compat_tests`：25 passed / 0 failed
+- `cargo test --lib L13_namespace::hdl_check_graph_tests`：30 passed / 0 failed / 1 ignored
+- 全量 `cargo test --lib L13_namespace::`：**602 passed / 0 failed / 13 ignored**（151.44s，与基线一致）
+- `cargo test --test hdl_l13a_examples_gate`：1 passed / 0 failed（42.57s，49 个 examples）
+
+所有命令都在 `RUST_MIN_STACK=67108864` 下运行。工作树上的改动：`hdl-core.typort`、`hdl-verilog.typort`（仅 LHS 渲染器接线）、
+`hdl-seq-core.typort`（注释）、`examples/hdl_seq_core.typort`、`tests/hdl_seq_core_tests.rs`、
+`src/L13_namespace/{legacy_tests,hdl_assert_tests}.rs`、本文与两份设计文档的过时「输入形状 gap」段落。**没有 git commit/push**。

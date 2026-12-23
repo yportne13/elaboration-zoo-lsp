@@ -23,16 +23,11 @@
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
 // 期望 verdict=Ok；stdout 按 case 打印标题与 Verilog 文本，测试断言据此检查形状。
 //
-// 注：当前的 typed 工厂（toCoreBitsOp）不把寄存器声明当读变量，所以 `r + 1` 里的
-// `r` 会被降级成 legacy binary 而进不了 typed body。本 example 用 seqStateUInt /
-// seqStateSInt 显式地把状态名抬到 typed core（eVar r），这样自引用计数器与 SInt
-// 累加器才落在覆盖范围内；这是 lowering 的输入形态限制，见 docs/hdl-seq-core-impl.md §2.2 与 §7.2。
+// 注：typed 转换器（toCoreBool/Bits/UInt/SInt 及其 Op 变体）现在接受寄存器声明叶子
+// （create*Reg*）。寄存器读在次态体/条件里是组合叶子：`eVar r` 在 SeqCore 的
+// PRE-STATE 环境里读当拍旧值，legacy 打印也渲染成裸名。所以自引用计数器、SInt
+// 累加器以及 when 体/条件里的寄存器读都直接写自然形式，不再需要手工喂 typed 状态。
 // ============================================================
-
-/// 把一个寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hBits w。
-/// SeqCore 的 body 在 PRE-STATE 环境里求值，`eVar r` 因此读的是当拍旧值。
-def seqStateUInt[width: Nat](name: String): UInt[width] =
-    UInt.mk(None, tcore(corePack[hBits width] (eVar name)))
 
 /// Option[SeqCore] 的 Boolean 观测，供 rfl 证明使用。
 def seqIsSome(o: Option[SeqCore]): Boolean = match o {
@@ -44,7 +39,7 @@ def seqIsSome(o: Option[SeqCore]): Boolean = match o {
 
 module seqCounter {
     output reg r = UInt[4] init 3
-    r := (seqStateUInt[4] "r") + 1
+    r := r + 1
 }
 def seqCounterCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCounter.create.tree.data))
 def seqCounter_lowers: Eq (seqIsSome seqCounterCore) true = rfl
@@ -148,38 +143,35 @@ def seqLegacyReg_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyReg.cre
 println("=== seq-core: seqLegacyReg (no init -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyReg.create.tree))
 
-// --- 8. 回退：when body 直接读寄存器。typed 转换器不接受 create*Reg* 叶子，
-//        `q + 1` 停在 legacy binary，toCore[hBits 4] 返回 None => 整个 module 回退。 ----------
+// --- 8. 自然写法：when body 直接读寄存器（`q := q + 1`）。寄存器读是组合叶子，
+//        次态体里的 `eVar q` 读当拍旧值；Seq-1 的 hold 回退把未使能分支写成 eVar q。 ----------
 
-module seqLegacyWhen {
+module seqWhenBodyRead {
     input en = Bool
     output reg q = UInt[4] init 0
     when en {
         q := q + 1
     }
 }
-def seqLegacyWhen_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree)) (moduleTreeVL(seqLegacyWhen.create.tree))) true = rfl
-println("=== seq-core: seqLegacyWhen (when body reads its register -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyWhen.create.tree))
+def seqWhenBodyReadCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWhenBodyRead.create.tree.data))
+def seqWhenBodyRead_lowers: Eq (seqIsSome seqWhenBodyReadCore) true = rfl
+println("=== seq-core: seqWhenBodyRead (when body reads a reg -> lowered) ===")
+println(moduleTreeVLFromSeqCore(seqWhenBodyRead.create.tree))
 
-// --- 9. 回退：when 条件读寄存器。`q === 0` 停在 legacy binary，seqCondOf 返回 None,
-//        同样逐字回退（与 body 读寄存器同一类输入形态限制）。 ----------
+// --- 9. 自然写法：when 条件读寄存器（`when q === 0 { q := d }`）。条件里的寄存器
+//        读同样是组合叶子（PRE-STATE），seqCondOf 现在把它转成 typed Bool。 ----------
 
-module seqLegacyCond {
+module seqWhenCondRead {
     input d = UInt[4]
     output reg q = UInt[4] init 0
     when q === 0 {
         q := d
     }
 }
-def seqLegacyCond_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyCond.create.tree)) (moduleTreeVL(seqLegacyCond.create.tree))) true = rfl
-println("=== seq-core: seqLegacyCond (when cond reads its register -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyCond.create.tree))
-
-/// 把一个 SInt 寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hSInt w。
-/// 与 seqStateUInt 同一 PRE-STATE 语义：SeqCore 的次态体在当拍旧值环境里求值。
-def seqStateSInt[width: Nat](name: String): SInt[width] =
-    SInt.mk(None, tcore(corePack[hSInt width] (eVar name)))
+def seqWhenCondReadCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWhenCondRead.create.tree.data))
+def seqWhenCondRead_lowers: Eq (seqIsSome seqWhenCondReadCore) true = rfl
+println("=== seq-core: seqWhenCondRead (when cond reads a reg -> lowered) ===")
+println(moduleTreeVLFromSeqCore(seqWhenCondRead.create.tree))
 
 // --- 10. Seq-2 静态部分写：r[0] := x 与 r.slice[2,1] := y。两条 update 按源序折叠，
 //        next = bitsWrite(bitsWrite(r,0,0,x), 2,1, y) = {未动的 r[3], y, 未动的 r[0]}；
@@ -213,13 +205,13 @@ def seqPartWhen_lowers: Eq (seqIsSome seqPartWhenCore) true = rfl
 println("=== seq-core: seqPartWhen (when en { r[0] := x }) ===")
 println(moduleTreeVLFromSeqCore(seqPartWhen.create.tree))
 
-// --- 12. Seq-2 SInt 累加器：out reg（output reg signed），次态体是 typed SInt 加法
-//         acc + inc（PRE-STATE 读 acc 由 seqStateSInt 显式喂 eVar）。 ----------
+// --- 12. Seq-2 SInt 累加器：out reg（output reg signed），次态体直接读 acc 的
+//         typed SInt 加法（寄存器读是组合叶子，PRE-STATE = 当拍旧值）。 ----------
 
 module seqSIntAcc {
     input inc = SInt[8]
     output reg acc = SInt[8] init 0
-    acc := (seqStateSInt[8] "acc") + inc
+    acc := acc + inc
 }
 def seqSIntAccCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntAcc.create.tree.data))
 def seqSIntAcc_lowers: Eq (seqIsSome seqSIntAccCore) true = rfl
@@ -227,15 +219,15 @@ println("=== seq-core: seqSIntAcc (SInt acc + inc, init 0) ===")
 println(moduleTreeVLFromSeqCore(seqSIntAcc.create.tree))
 
 // --- 13. Seq-2 内部 SInt 寄存器（createSIntRegWidthInit）：`reg signed` 体内声明，
-//         输出 wire 读状态（eVar acc）。同时钉住 printer 的端口拼接（全部端口组都空时
+//         输出 wire 直接读状态（eVar acc）。同时钉住 printer 的端口拼接（全部端口组都空时
 //         clk/reset 不能覆盖前面的端口文本）。 ----------
 
 module seqSIntInner {
     input inc = SInt[8]
     output q = SInt[8]
     reg acc = SInt[8] init 2
-    acc := (seqStateSInt[8] "acc") + inc
-    q := seqStateSInt[8] "acc"
+    acc := acc + inc
+    q := acc
 }
 def seqSIntInnerCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntInner.create.tree.data))
 def seqSIntInner_lowers: Eq (seqIsSome seqSIntInnerCore) true = rfl

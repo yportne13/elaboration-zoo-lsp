@@ -1173,10 +1173,55 @@ def coreBoxViewName(box: CoreBox): Option[String] = tExprViewName box.expr
 def tExprBaseName[t: HType](e: TExpr t): Option[String] = match e {
     case eBitSel(a, _) => tExprBaseName a
     case eSlice(a, _, _) => tExprBaseName a
+    // A view may WRAP the select (`s.slice[2,1]` is eBitsToSInt(eSlice(...)));
+    // the wrapped view still denotes the same storage location.
+    case eBitsToSInt(a) => tExprBaseName a
+    case eSIntToBits(a) => tExprBaseName a
+    case eWord1(a) => tExprBaseName a
+    case eResize(a, _) => tExprBaseName a
     case _ => tExprViewName e
 }
 
 def coreBoxBaseName(box: CoreBox): Option[String] = tExprBaseName box.expr
+
+/// Concatenation helpers for the LVALUE renderer below (`string_concat`, no
+/// `+`: the Reference prelude has no String + String).
+def lvIndex(n: String, idx: String): String =
+    string_concat n (string_concat "[" (string_concat idx "]"))
+
+def lvRange(n: String, hi: String, lo: String): String =
+    string_concat n (string_concat "[" (string_concat hi (string_concat ":" (string_concat lo "]"))))
+
+/// The Verilog LVALUE text of a typed-core expression that denotes a storage
+/// location: the bare name, any number of lvalue-preserving views (signedness
+/// casts / eWord1 / eResize - a cast is not a legal Verilog lvalue), and the
+/// bit/part selects whose brackets belong to the storage (`r[3:0]`, `s[2:1]`,
+/// `b[0]`). `None` for every non-lvalue shape (operators, literals, mux,
+/// eInstOut, concat, ...).
+///
+/// Precondition 1 of the reg-leaf widening fixed the plain UInt `t[3:0]` case;
+/// the SInt case nests the select under the `eBitsToSInt` cast
+/// (`s.slice[2,1]`), which is why the casts are stripped while the select is
+/// kept. Reg-ness detection uses `tExprBaseName` above; the two helpers
+/// deliberately agree on which shapes are lvalues.
+def cirLValueVL[t: HType](e: TExpr t): Option[String] = match e {
+    case eVar(name) => Some name
+    case eBitsToSInt(a) => cirLValueVL a
+    case eSIntToBits(a) => cirLValueVL a
+    case eWord1(a) => cirLValueVL a
+    case eResize(a, _) => cirLValueVL a
+    case eBitSel(a, idx) => match cirLValueVL a {
+        case Some(n) => Some (lvIndex n (nat_to_dec idx))
+        case None => None
+    }
+    case eSlice(a, hi, lo) => match cirLValueVL a {
+        case Some(n) => Some (lvRange n (nat_to_dec hi) (nat_to_dec lo))
+        case None => None
+    }
+    case _ => None
+}
+
+def coreBoxLValue(box: CoreBox): Option[String] = cirLValueVL box.expr
 
 /// Wrap a typed core expression for storage in Expr.tcore.
 def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
@@ -1648,6 +1693,17 @@ enum Expr {
 // remember their width (create*Width) but not always their kind (Bits vs UInt);
 // the expected type from the typed wrapper / declared signal disambiguates it.
 // Anything not understood returns None (caller keeps legacy or marks unsupported).
+//
+// REGISTER-DECLARATION LEAVES. A `createReg*` / `createOutReg*` /
+// `createSIntReg*` declaration node read in an expression is a COMBINATIONAL
+// leaf: conversion contributes only the storage NAME (`eVar name`) and never the
+// clocked-update semantics, which live in the statement nodes (`regAssign` /
+// `memWrite`). SeqCore's next-state body reads `eVar r` in the PRE-STATE
+// (current-cycle) environment, and the legacy printer renders the same `eVar`
+// as the plain storage name. So widening the converters to accept register
+// declarations does not turn a read into a register access; it lets the typed
+// operators see the ordinary signal value (docs/hdl-reg-leaf-experiment-
+// rejected.md records the two preconditions that made this safe).
 
 def coreVar[t: HType](name: String): TExpr t = eVar name
 
@@ -1660,6 +1716,39 @@ def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
 def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
     subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
 
+/// Bool leaf for a width-bearing register declaration: a Bool is exactly 1 bit,
+/// so a register whose declared width is not literally 1 is NOT convertible
+/// (keeping its legacy shape is the honest answer: narrowing it silently would
+/// drop the high bits).
+def coreRegBoolLeaf(w: Nat, name: String): Option[TExpr hBool] =
+    match natDecEq w 1 {
+        case yes(_) => Some (coreVar[hBool] name)
+        case no(_) => None
+    }
+
+/// Width-checked register-declaration leaf at the expected type index. Non-Op
+/// converters keep this `natDecEq` proof (the declaration width must equal the
+/// wrapper width); the Op variants do not, because they are called from typed
+/// factories whose invariant already fixes leaf width == wrapper width and a
+/// width match there would get stuck on a module's generic parameter (the same
+/// reason the existing create*Width Op arms carry no proof).
+def coreRegBitsLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hBits w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarBits[w, w2] name h)
+        case no(_) => None
+    }
+
+def coreRegUIntLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hUInt w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarUInt[w, w2] name h)
+        case no(_) => None
+    }
+
+def coreRegSIntLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hSInt w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarSInt[w, w2] name h)
+        case no(_) => None
+    }
 
 /// Merge converted mux branches: `Some` only when both sides converted.
 /// Kept as a separate flat helper because inlining it would nest four
@@ -1687,6 +1776,14 @@ def toCoreBool(e: Expr): Option[TExpr hBool] =
         case createInOut(name) => Some (coreVar[hBool] name)
         case createReg(name) => Some (coreVar[hBool] name)
         case createOutReg(name) => Some (coreVar[hBool] name)
+        // Width-bearing register declarations: only a 1-bit declaration is a
+        // Bool (see coreRegBoolLeaf); wider registers keep their legacy shape.
+        case createRegWidth(name, w2) => coreRegBoolLeaf w2 name
+        case createRegWidthInit(name, w2, _) => coreRegBoolLeaf w2 name
+        case createRegWidthCd(name, w2, _) => coreRegBoolLeaf w2 name
+        case createRegWidthInitCd(name, w2, _, _) => coreRegBoolLeaf w2 name
+        case createOutRegWidth(name, w2) => coreRegBoolLeaf w2 name
+        case createOutRegWidthInit(name, w2, _) => coreRegBoolLeaf w2 name
         case literal(v) => Some (eBool (natNonZero v))
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
@@ -1716,6 +1813,14 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
             case yes(h) => Some (coreVarBits[w, w2] n h)
             case no(_) => None
         }
+        // Register-declaration leaves (UInt-width family): the width proof
+        // keeps a differently-sized register declaration out of this Bits[w].
+        case createRegWidth(n, w2) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthInit(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthCd(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthInitCd(n, w2, _, _) => coreRegBitsLeaf[w, w2] n
+        case createOutRegWidth(n, w2) => coreRegBitsLeaf[w, w2] n
+        case createOutRegWidthInit(n, w2, _) => coreRegBitsLeaf[w, w2] n
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
@@ -1744,6 +1849,13 @@ def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
             case yes(h) => Some (coreVarUInt[w, w2] n h)
             case no(_) => None
         }
+        // Register-declaration leaves (UInt-width family), width-checked.
+        case createRegWidth(n, w2) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthInit(n, w2, _) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthCd(n, w2, _) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthInitCd(n, w2, _, _) => coreRegUIntLeaf[w, w2] n
+        case createOutRegWidth(n, w2) => coreRegUIntLeaf[w, w2] n
+        case createOutRegWidthInit(n, w2, _) => coreRegUIntLeaf[w, w2] n
         case _ => None
     }
 
@@ -1771,6 +1883,13 @@ def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
             case yes(h) => Some (coreVarSInt[w, w2] n h)
             case no(_) => None
         }
+        // Register-declaration leaves (signed family), width-checked.
+        case createSIntRegWidth(n, w2) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthInit(n, w2, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthCd(n, w2, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthInitCd(n, w2, _, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntOutRegWidth(n, w2) => coreRegSIntLeaf[w, w2] n
+        case createSIntOutRegWidthInit(n, w2, _) => coreRegSIntLeaf[w, w2] n
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
@@ -1793,6 +1912,15 @@ def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
         case createInWidth(n, _) => Some (coreVar[hBits w] n)
         case createOutWidth(n, _) => Some (coreVar[hBits w] n)
         case createInOutWidth(n, _) => Some (coreVar[hBits w] n)
+        // Register-declaration leaves: the typed-factory invariant already
+        // fixes leaf width == wrapper width, so no natDecEq here (a width
+        // match on a generic parameter would leak a neutral match).
+        case createRegWidth(n, _) => Some (coreVar[hBits w] n)
+        case createRegWidthInit(n, _, _) => Some (coreVar[hBits w] n)
+        case createRegWidthCd(n, _, _) => Some (coreVar[hBits w] n)
+        case createRegWidthInitCd(n, _, _, _) => Some (coreVar[hBits w] n)
+        case createOutRegWidth(n, _) => Some (coreVar[hBits w] n)
+        case createOutRegWidthInit(n, _, _) => Some (coreVar[hBits w] n)
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }
@@ -1809,6 +1937,13 @@ def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
         case createSIntInWidth(n, _) => Some (coreVar[hSInt w] n)
         case createSIntOutWidth(n, _) => Some (coreVar[hSInt w] n)
         case createSIntInOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        // Signed register-declaration leaves, same trusted-width discipline.
+        case createSIntRegWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthInit(n, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthCd(n, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthInitCd(n, _, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutRegWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutRegWidthInit(n, _, _) => Some (coreVar[hSInt w] n)
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }

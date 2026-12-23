@@ -1723,9 +1723,9 @@ fn test_examples_hdl_dir() {
             "// synthesis translate_off",               // 断言块整块 translate_off 包裹
             "// synthesis translate_on",
             "always @(posedge clk) begin",              // 主时钟域断言块
-            "if (!(count < 100)) begin",                // 顶层断言：条件取反
+            "if (!($unsigned(count) < $unsigned(100))) begin", // 顶层断言：条件取反（typed 比较）
             "$display(\"TYPORT_ASSERT_ERROR %0t %m: count overflow\", $time);",
-            "if (count >= 50) begin",                   // when 内断言折叠成嵌套 if
+            "if ($unsigned(count) >= $unsigned(50)) begin", // when 内断言折叠成嵌套 if
             "$display(\"TYPORT_ASSERT_ERROR %0t %m: half-way guard\", $time);",
             "TYPORT_ASSERT_INFO %0t %m: a is high",     // 严重级别 INFO
             "TYPORT_ASSERT_WARNING %0t %m: a is low",   // 严重级别 WARNING
@@ -1892,7 +1892,9 @@ println(moduleTreeVL(Test.create.tree))
         Ok(output) => {
             println!("{}", output);
             assert!(output.contains("reg_a <= 0;"), "init reg in reset body");
-            assert!(output.contains("reg_b <= (reg_b + 2);"), "plain reg in else branch");
+            // The signed register leaf now converts to the typed SInt path, so
+            // the Nat literal prints as a sized signed literal (`8'sd2`).
+            assert!(output.contains("reg_b <= (reg_b + 8'sd2);"), "plain reg in else branch");
             assert!(output.contains("posedge reset"), "should have async reset");
         }
         Err(e) => panic!("{} @ {}: {}", e.0.data, e.0.path_id, e.0.start_offset),

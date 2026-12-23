@@ -1824,8 +1824,8 @@ printer 只对 `lowerCombCore = Some` 的 module 生效。用 L13a 逐族探针�
   ```
 - Seq-0 边界（刻意）：单 Async/RisingEdge/ActiveHigh 域、hBits 寄存器且**每个都有 literal 初值**、每寄存器一条
   无条件全宽 `regAssign`、无 when/部分写/SInt/Bool/无初值/mem/assert/instance/inout/compat。
-- 已知输入形状 gap：typed 转换器不接受 `create*Reg*` 叶子，自指体 `r := r + 1` 曾只能靠 `seqStateUInt` 手工喂 `eVar`；
-  这一轮单独修（见 §39.4）。
+- 已知输入形状 gap（已修，切片 3）：typed 转换器现在接受 `create*Reg*` 叶子，自指体 `r := r + 1` 直接写自然形式，
+  `seqStateUInt`/`seqStateSInt` 已删除；见 `docs/hdl-reg-leaf-experiment-rejected.md` 的切片 3。
 - Reference 兼容坑（已修）：infix 运算符在 Reference 下比 juxtaposition 结合更紧，`… && seqCombOK S` 被解析成
   `(… && seqCombOK) S` → `expected Boolean find (S') → Boolean`；改成 `&& (seqCombOK S)` 即可。
 

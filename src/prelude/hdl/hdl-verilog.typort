@@ -158,14 +158,15 @@ def memWriteLineRaw(memStr: String, addrStr: String, dataStr: String, enableStr:
         case false => "    if (" + enableStr + ") begin\n      " + memStr + "[" + addrStr + "] <= " + dataStr + ";\n    end"
     }
 
-/// The Verilog LVALUE for an assignment target: a typed-core CAST VIEW
-/// (`eBitsToSInt` / `eSIntToBits`) is not a legal Verilog lvalue, so it renders
-/// as its base signal name (`coreBoxViewName`); every other shape keeps the
-/// ordinary rendering (a bit/part select keeps its bracket suffix, `r[3:0]`).
+/// The Verilog LVALUE for an assignment target. `coreBoxLValue` (hdl-core) is
+/// the single renderer for typed-core storage shapes: it strips the
+/// lvalue-preserving views (a cast is not a legal Verilog lvalue) and KEEPS the
+/// bit/part-select brackets (`r[3:0]`, `s[2:1]`, `b[0]`). Every other shape
+/// keeps the ordinary rendering.
 /// `plain` is the already-rendered ordinary form; eager evaluation is fine
 /// because rendering is total and side-effect free.
 def lvalueVL(e: Expr, plain: String): String = match e {
-    case tcore(box) => match coreBoxViewName box {
+    case tcore(box) => match coreBoxLValue box {
         case Some(n) => n
         case None => plain
     }
@@ -1217,10 +1218,8 @@ def assignLhsIsReg(regSigs: List[String], e: Expr): Boolean = match e {
     case _ => false
 }
 
-/// The rendered Verilog LVALUE of an `assign`'s LHS: a typed-core cast view
-/// (`eBitsToSInt` / `eSIntToBits`) is not a legal Verilog lvalue, so it renders
-/// as its base signal name (`coreBoxViewName`); every other shape keeps the
-/// ordinary rendering (`r[3:0]` for a slice / bit select).  Used only where an
+/// The rendered Verilog LVALUE of an `assign`'s LHS (`coreBoxLValue` via
+/// `lvalueVL`: views stripped, select brackets kept).  Used only where an
 /// assign is re-emitted as a blocking assignment inside the merged `always @(*)`
 /// block — the continuous-assign renderer already applies the same substitution.
 def getAssignLhsLValue(e: Expr): String = match e {

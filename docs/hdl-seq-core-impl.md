@@ -122,21 +122,19 @@ struct SeqLhs { name: String; kind: SeqLhsKind }
 | 初值非 `literal`（如 `regInit(a+1)`）、宽度 0 | `seqRegInit`/`seqRegInitSInt` → `seqRegBad` |
 | `assign` 到寄存器名（compat `always @(*)` 形态） | `coreRecordStmt` 的 `coreAssignLhsName` 拒收 ⇒ `supported=false` ⇒ `None` |
 | 组合 def 读未声明名字、多驱动、组合环 | coreRecordStmt/校验 ⇒ `None` |
-| **when body / when 条件直接读寄存器** | `toCore*`/`toCoreBool` 不接受 `create*Reg*` 叶子 ⇒ `None` ⇒ 回退（见下） |
+| ~~when body / when 条件直接读寄存器~~ | **已支持（切片 3）**：寄存器读是组合叶子，typed 转换器接受 `create*Reg*`；见 `docs/hdl-reg-leaf-experiment-rejected.md` |
 
-> **已知的输入形态限制（重要，Seq-2 仍然成立）：** typed 工厂的 `toCoreBitsOp`/`toCoreSIntOp` **不接受寄存器声明节点**，
-> 所以 `r := r + 1`、`when (r === 3) { … }` 里的 `r` 会降级成 legacy `binary`/`binary(…, "===", …)`，
-> `toCore[r.ty]`/`seqCondOf` 对它返回 `None` ⇒ 整个 module 回退 legacy。
-> example 的自引用计数器/累加器因此用 `seqStateUInt` / `seqStateSInt` 显式构造 `tcore(corePack[...] (eVar "r"))`
-> 把状态读进 typed 表达式（PRE-STATE 读，body 里就是 `eVar r`）。
-> **这是工厂侧的覆盖缺口，不是 lowering 的语义问题**；widening 六个 `toCore*` 转换器接受 `create*Reg*` 叶子的实验
-> 已试过并回退（会翻转 HDL036 域集消息顺序、让 `isRegExpr` 对 `t.slice[…]` LHS 失去 reg 性、并大面积 churn golden），
-> 见 `docs/hdl-reg-leaf-experiment-rejected.md`。要真正支持它，正确顺序是先把 LHS/typed 读视图与读集合源序作为独立切片。
+> **历史输入形态限制（已在切片 3 解除）：** 切片 3 之前 typed 工厂的 `toCoreBitsOp`/`toCoreSIntOp` 不接受寄存器声明节点，
+> 所以 `r := r + 1`、`when (r === 3) { … }` 里的 `r` 会降级成 legacy 节点并整体回退 legacy 打印器。
+> 现在六个 `toCore*` 转换器都接受 `create*Reg*` 叶子（转换只贡献 `eVar name`；寄存器的时钟语义只在
+> `regAssign`/`memWrite` 上），SeqCore 的次态体/使能在 PRE-STATE 环境里读该 `eVar`，等价于当拍旧值。
+> example 的自引用计数器/累加器因此改成自然写法（`r := r + 1` 等），不再需要 `seqStateUInt`/`seqStateSInt`。
 
-> **部分写的 LHS 形态**：自然写法 `r[0] := x` / `r.slice[2,1] := y` 在寄存器声明叶子上走 hdl-ops 的 **legacy 回退**
-> （`toCoreBitsOp` 拒收 reg 叶子），所以 tree 里是 `bitsel(regDecl, literal k)` / `partsel(regDecl, literal hi, literal lo)`。
-> `seqLhsOfExpr` 同时接受 tcore 左值（`eVar` / `eBitSel(a, ground)` / `eSlice(a, ground, ground)`，基座名经 `tExprBaseName`），
-> 这样手工 typed 状态视图（`seqStateUInt`) 上的部分写也能进 SeqCore；cast/eResize 视图故意不分类（其视图类型不必等于寄存器类型，交给 RHS 转换拒绝）。
+> **部分写的 LHS 形态**：自然写法 `r[0] := x` / `r.slice[2,1] := y` 在寄存器声明叶子上现在走 typed 工厂，
+> tree 里是 `tcore` 左值（`eVar` / `eBitSel(a, ground)` / `eSlice(a, ground, ground)`，基座名经 `tExprBaseName`）；
+> `seqLhsOfExpr` 同时接受 tcore 与 legacy `bitsel`/`partsel` 形态。cast/eResize 视图故意不分类
+> （其视图类型不必等于寄存器类型，交给 RHS 转换拒绝）。`s.slice[hi,lo] := y`（SInt 部分写）仍在 Seq-2 之外：
+> LHS 可渲染为 `s[2:1] <= y`，但位手术只对 hBits 建模，所以整体回退。
 
 ### 2.3 回退链
 
@@ -370,9 +368,9 @@ FULL lib gate 最终跑分 **602 passed / 0 failed / 13 ignored**，与基线一
 1. **语义层未实现、保持性未证。** 本文只交付 lowering + 打印 + 回退；设计 §2.6 的 `SeqState`/`seqEnv`/`seqEval`/
    `seqStep`/`seqReset`/`seqOut`、§4 的 S1–S8 引理与 step/reset/trace 定理都**不在**本切片。example 的 rfl 是
    **结构性**合同（lowering 成功/拒绝、回退文本逐字相等），不是“打印保持语义”。
-2. **工厂读寄存器的缺口（Seq-2 未解）。** `toCoreBitsOp`/`toCoreBool`/`toCoreSIntOp` 不接受 reg 声明，所以 body 或使能条件里
-   直接写寄存器（`r := r + 1`、`when (r === 3)`）会被降级成 legacy 节点并整体回退；example 用 `seqStateUInt`/`seqStateSInt` 显式把
-   状态读进 typed core。**这是输入形态的绕法，不是通用覆盖。** typed pre-state 读（`eVar r`）是支持的，SeqCore 语义就是 PRE-STATE 读。
+2. **工厂读寄存器的缺口（已解除，切片 3）。** `toCoreBitsOp`/`toCoreBool`/`toCoreSIntOp` 现在接受 reg 声明叶子，
+   body 或使能条件里直接写寄存器（`r := r + 1`、`when (r === 3)`）能进 typed core / SeqCore；
+   `seqStateUInt`/`seqStateSInt` 已从 example 删除，自然写法与手工 typed 版输出逐字相同。
 3. **初值只接受 `literal`。** `sizedLiteral` 不被 `toCore` 接受；`regInit(expr)`（任意 Expr 初值）一律 `None` 回退。
 4. **部分写的下标必须 ground literal。** `literal` 里夹带 dangling/computed Nat（模块/impl 参数残留、`~0` 这类表达式）一律回退。
 5. **SInt 部分写不支持。** `s.slice[hi,lo] := y` 是合法的 hdl 表面形态，但 Seq-2 只对 hBits 建模位手术；SInt 回退（不猜符号位处理）。

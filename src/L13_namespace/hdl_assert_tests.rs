@@ -61,10 +61,16 @@ println(moduleTreeVL(aCounter.create.tree))
         output.contains("$display(\"TYPORT_ASSERT_ERROR %0t %m: count overflow\", $time);"),
         "top-level assert marker, got: {}", output
     );
-    assert!(output.contains("if (!(count < 100)) begin"), "negated condition, got: {}", output);
+    // A register read in the condition is a combinational leaf: the typed
+    // comparison prints `$unsigned(...)` on both already-unsigned operands.
+    assert!(
+        output.contains("if (!($unsigned(count) < $unsigned(100))) begin"),
+        "negated condition, got: {}",
+        output
+    );
     // when-wrapped assert folds into a nested if with one extra indent level
     assert!(
-        output.contains("    if (count >= 50) begin\n      if (!(count < 100)) begin\n        $display(\"TYPORT_ASSERT_ERROR %0t %m: half-way guard\", $time);\n      end\n    end"),
+        output.contains("    if ($unsigned(count) >= $unsigned(50)) begin\n      if (!($unsigned(count) < $unsigned(100))) begin\n        $display(\"TYPORT_ASSERT_ERROR %0t %m: half-way guard\", $time);\n      end\n    end"),
         "when-wrapped assert nests, got: {}", output
     );
     // the assert block must not leak into the clocked or combinational blocks

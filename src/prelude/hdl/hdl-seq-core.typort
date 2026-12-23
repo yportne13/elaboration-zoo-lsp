@@ -378,9 +378,10 @@ def seqLhsOfTExpr[t: HType](e: TExpr t): Option[SeqLhs] = match e {
 ///   * `bitsel(regDecl, literal i)` (Seq-2 partial bit write);
 ///   * `partsel(regDecl, literal hi, literal lo)` (Seq-2 partial slice write);
 ///   * a typed-core lvalue (`tcore`): `eVar` / `eBitSel` / `eSlice` views.
-/// The bitsel/partsel forms are exactly what hdl-ops' typed factories produce
-/// for a register leaf (toCoreBitsOp rejects reg declarations, so the select
-/// stays legacy); a manually lifted typed state view produces the tcore form.
+/// A register-declaration leaf is convertible now (the reg-leaf widening), so a
+/// natural `r[0]` / `r.slice[...]` write arrives as the tcore `eBitSel` /
+/// `eSlice` form over `eVar r`; the bitsel/partsel legs above stay for legacy
+/// factory paths.
 def seqLhsOfExpr(e: Expr): Option[SeqLhs] = match e {
     case tcore(box) => seqLhsOfTExpr box.expr
     case bitsel(x, i) => match seqRegDeclName x {
@@ -422,9 +423,9 @@ def seqOpAnd(op: String): Boolean = str_eq(op, "&&")
 ///   * `! X`      -> eNot (convert X)        (negation is not pushed inside)
 ///   * `X && Y`   -> eAnd (convert X) (convert Y)
 /// Nothing is re-derived or simplified: the condition the tree carries is the
-/// complete flat enable (design §2.4). Anything else — a comparison on a
-/// legacy register leaf, an unknown operator — returns None and the module
-/// falls back to the legacy printer.
+/// complete flat enable (design §2.4). Anything else — an unconvertible
+/// operand, an unknown operator — returns None and the module falls back to
+/// the legacy printer.
 def seqCondOf(e: Expr): Option[TExpr hBool] = match e {
     case unary(op, a) => match seqOpNot op {
         case true => match seqCondOf a {
