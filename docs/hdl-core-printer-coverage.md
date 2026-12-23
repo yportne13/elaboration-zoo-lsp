@@ -157,3 +157,27 @@ HEAD prelude it fell back (11 CORE), with the current working tree it lowers
 through SeqCore (12 CORE, 4 temps). Everything else is unchanged. Re-run the
 command above after Seq-3 lands to refresh this table.
 
+
+## Update 2026-12-23 (Seq-3 + reductions slices)
+
+After the Seq-3 (init-less / Bool / out-reg) and reduction-operator slices, and with the classifier switched
+from the ANF-temp heuristic to the honest **direct lowering** predicate (`lowerCombCore` / `lowerSeqCore` returns
+`Some`, printed by the probe as `COVDIRECT|<comb>|<seq>`), the measured totals are:
+
+```text
+28 files -> CORE 14, FALLBACK 11, SKIP 3
+```
+
+Changed rows vs the table above:
+
+| file | was | now | why |
+|---|---|---|---|
+| 03-bitwise | FALLBACK | CORE | new `eRed` reduction node (`andR`/`orR`/`xorR`) and the Bits bitwise/not wrappers now emit typed nodes; 9 comb / 9 seq temps |
+| 07-registers | FALLBACK | CORE | `regBasic` DOES lower through SeqCore; it emits zero ANF temps (`always @(posedge clk) r <= a;`), so the temp heuristic misclassified it; the direct predicate fixes that |
+| 16-counter | FALLBACK | FALLBACK (honest) | `counter`/`counterInc` in `hdl-signals.typort` build legacy `binary`/`unary` trees, so `toCoreBool`/`toCore` reject them; rewriting the helper to typed surface ops makes it lower but makes the Reference engine panic (`DanglingLevel` in `quote_inner`) because the `Counter` struct then carries a `CoreBox`. Left as a known limitation (docs/hdl-seq-core-impl.md section 10) |
+
+Remaining FALLBACK (11): `10 11` (Bundle bulk assignment), `12` (Mem), `15` (inout), `16` (typed `counter` helper
+blocked by the Reference engine), `18 19 20 22 25 26` (utils/stream/misc/widthadapter/compose/assert - each needs a
+different statement/aggregate slice).
+
+The test floor is `CORE >= 13` with 14 measured (one file of slack, never lowered).

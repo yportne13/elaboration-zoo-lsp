@@ -36,7 +36,7 @@ use std::path::PathBuf;
 /// keeps one file of slack so a single example's shape change does not fail the build silently).
 /// A drop means a silent regression in the core-first printers; raise it when
 /// coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 12;
+const CORE_FLOOR: usize = 13;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if
@@ -202,6 +202,27 @@ fn probe_source(file_src: &str, module: &str, with_seq: bool) -> String {
         src.push_str(module);
         src.push_str(".create.tree))\n");
     }
+    // Honest CORE signal: did the lowering actually produce a core? A core-printed
+    // module may emit ZERO ANF temps (a bare register equation), so the temp count
+    // alone under-reports. These predicates are pure reads of the prelude entry points.
+    src.push_str("\ndef boolToStr2(b: Boolean): String = match b {\n");
+    src.push_str("    case true => \"1\"\n");
+    src.push_str("    case false => \"0\"\n");
+    src.push_str("}\n");
+    src.push_str("def lowerOkComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {\n");
+    src.push_str("    case None => false\n");
+    src.push_str("    case Some(_) => true\n");
+    src.push_str("}\n");
+    src.push_str("def lowerOkSeq(t: ModuleTree): Boolean = match lowerSeqCore (headModuleDef t.data) {\n");
+    src.push_str("    case None => false\n");
+    src.push_str("    case Some(_) => true\n");
+    src.push_str("}\n");
+    src.push_str("println(\"COVDIRECT|\")\n");
+    src.push_str("println((boolToStr2 (lowerOkComb(");
+    src.push_str(module);
+    src.push_str(".create.tree))) + (boolToStr2 (lowerOkSeq(");
+    src.push_str(module);
+    src.push_str(".create.tree))))\n");
     src
 }
 
@@ -354,10 +375,24 @@ fn run_report() -> Vec<Row> {
                 // Fallback contract: `moduleTreeVLFromCore` returns `moduleTreeVL t`
                 // verbatim, so identical text is positive evidence of a fallback.
                 let core_matches_legacy = probe_text(core_section) == probe_text(legacy_section);
-                let core = if core_temps > 0 { Verdict::Core } else { Verdict::Fallback };
+                // COVDIRECT|<comb>|<seq>: 1 = the lowering produced a core for this tree.
+                // The flags are printed on the line AFTER the marker line.
+                let direct = after_marker(&out, "COVDIRECT|")
+                    .map(|t| {
+                        t.trim_start_matches('\n')
+                            .split('\n')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let direct_comb = direct.starts_with('1');
+                let direct_seq = with_seq && direct.chars().nth(1) == Some('1');
+                let core = if direct_comb || core_temps > 0 { Verdict::Core } else { Verdict::Fallback };
                 let seq = if !with_seq {
                     Verdict::Skip
-                } else if seq_temps > 0 {
+                } else if direct_seq || seq_temps > 0 {
                     Verdict::Core
                 } else {
                     Verdict::Fallback
