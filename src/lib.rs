@@ -1731,11 +1731,35 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 Ok(Ok((x, _, nc))) => {
                     cxt = nc;
                     if let L13a_hybrid::DeclTm::Println(t) = x {
-                        let rendered = L13a_hybrid::pretty::pretty_tm(
-                            0,
-                            cxt.names(),
-                            &infer.nf(cxt.decl(), &cxt.env, t),
-                        );
+                        // `nf` quotes the printed term; a value that still carries a rigid bound
+                        // by an enclosing boundary trips the `lvl2ix` invariant guard. The infer
+                        // above is wrapped in catch_unwind, but this rendering was not — so an
+                        // invariant violation killed the whole LSP worker. Cache the panic into an
+                        // ERROR diagnostic instead of dying (this is a robustness boundary, not a
+                        // fix: the underlying freeze is tracked in docs/l13-dangling-typed-struct.md).
+                        let rendered_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let t = infer.nf(cxt.decl(), &cxt.env, t);
+                            L13a_hybrid::pretty::pretty_tm(0, cxt.names(), &t)
+                        }));
+                        let rendered = match rendered_res {
+                            Ok(r) => r,
+                            Err(payload) => {
+                                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                                    (*s).to_string()
+                                } else if let Some(s) = payload.downcast_ref::<String>() {
+                                    s.clone()
+                                } else {
+                                    "unknown panic".to_string()
+                                };
+                                err_items.push((
+                                    format!("internal error: L13a println rendering panicked: {msg}"),
+                                    fallback,
+                                    DiagnosticSeverity::ERROR,
+                                    Vec::new(),
+                                ));
+                                continue;
+                            }
+                        };
                         let span = match d {
                             L13aDecl::Println(raw) => L13a_hybrid::surface::raw_span(raw),
                             _ => Span {

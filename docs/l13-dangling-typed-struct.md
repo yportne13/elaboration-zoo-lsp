@@ -44,3 +44,51 @@ println(incT[8](mkV()))
 
 - 任何「带 Nat 参数的 def 里用 typed 算子」都会撞上它（不只是 counter）；
 - 它让 Reference 与 L13a 在**同一份 prelude**上分叉（L13a Ok、Reference panic），而 lib 门禁用 Reference。
+
+## 2026-12-24：L13a build/emit 路径的实例（第二处）
+
+**复现**：平凡模块
+
+```typort
+module smoke { input a = UInt[8]   output y = UInt[8]   y := a }
+```
+
+`TYPORT_LSP_ENGINE=l13a typort build` → `panicked at src\L13a_hybrid\mod.rs:823: lvl2ix: Lvl(0) out of range at
+Lvl(0)`，CLI 打印 `Error: "typort worker thread panicked"`（整个 worker 死掉）。同一模块 `l13a check` 正常。
+
+**栈**：`cli.rs` big-stack worker → `run_build` → `emit.rs:163 emit_design` → `lib.rs:3324 process_file` →
+`lib.rs:1737 infer.nf(...)`。`nf` 以 `l = env.len() = 0` quote；被 quote 的项是 emit 追加的那行
+`println(designVL(smoke.create.tree))`。
+
+**被 quote 的值**：根是 stuck prim `Decl(string_concat, spine=2)`，第 2 个实参是整棵 HDL design 记录；悬空
+`Rigid(0, [])` 位于记录深处的 **stuck 投影**里（首现路径如
+`sp>Match>…>Obj(expr)>Match>Obj(defs)>…>Obj(name)`，以及 `Obj(data)`/`Obj(num)`）。即这是**值层**冻结
+（`bn.name` 这类投影），不是 term-index（Tm）载荷 —— 与 Reference 侧 `incT[w]` 那例不同。
+
+**已排除**：声明期的 Module 自检 pass（`elaboration.rs:962-988`，用 fresh rigid 跑一遍 create 体）关掉后
+panic 仍在（只是更快）。
+
+**尚未钉死**：具体是哪个 meta/def 把 `bn` 冻成绝对 Val（decl 表扫描全是假阳性：Sum binder 参数本来就合法地
+存 `Rigid`）。首选假设仍与本文同族：检查 `smoke.create` 体时创建的 meta 被解成含 `Obj(Rigid(0), name)` 的
+**开放值**，而 `MetaEntry::Solved(Rc<Val>)` 只能存绝对 Val。
+
+**下一步决定性诊断**（约 15 行）：在 `force` 的 `Val::Flex` 臂上维护 thread-local 的「正在展开的 meta 栈」，
+只在 `quote_arm` 的 `Val::Rigid` 越界分支打印该栈 + `dbg_shape`。判据必须用 quote 的层数，不能用
+`env.len()`（运行时 create 体内 `env.len()=1`，`Rigid(0)` 看着「在范围内」）。
+
+**修法（待落地）**：
+1. **（已落地）robustness 边界**：`lib.rs:1733` 的 println 渲染（`infer.nf` + pretty）原本在 per-decl
+   `catch_unwind` **之外**，越界 panic 直接杀掉 worker；现在把它独立包进 `catch_unwind`，失败转成
+   `internal error: L13a println rendering panicked: …` 的 ERROR 诊断，CLI 正常退出 1。
+   实测：`typort build` 由 `Error: "typort worker thread panicked"` 变成两条该诊断。**这不是修复**。
+2. **（真修，进行中）def 边界 zonk**：新增 `zonk_tm(&self, decl, l, t)`（仿 `shift_tm` 走项，`Lam/Pi` 递进、
+   `Match` 用 `p.bind_count()`），在 `Tm::Meta(m)` 且已解时 `self.quote(decl, l, v)`，把定义声明上下文的
+   rigid 变成正确的 `Tm::Var(Ix)`；调用点在 `elaboration.rs:1055` 的 `check` 之后、终止检查之前，
+   用便宜的 `tm_has_meta` 扫描做前置判断。若同一冻结还能经类型值（`DeclEntry.ty`/`intern_quoted_type`）到达，
+   在那些存点同样 zonk。
+3. 若 (2) 不足：把 `TraitMetaInfo.template` 的机制推广到所有 meta（记录每个 fresh_meta 的创建 `cxt.lvl`，
+   在 def 边界把开放解重化成该层的 de Bruijn）—— 即本文开头的「def 泛化边界 zonk」，不要半成品。
+
+**构建/性能陷阱**：dev profile（opt 0）下该 repro 要几分钟且吃几 GB；`--profile test`（opt 2）下约 50–70 s。
+回归测试用 `env!("CARGO_BIN_EXE_typort")`（test profile）并在**子进程**上设 `TYPORT_LSP_ENGINE=l13a`，
+不要 `std::env::set_var`（测试并行）。
