@@ -1,4 +1,4 @@
-//! Seq-0/Seq-1 sequential-core slice regression (docs/hdl-seq-core-design.md §5.1/§5.2).
+//! Seq-0/Seq-1/Seq-2 sequential-core slice regression (docs/hdl-seq-core-design.md §5.1/§5.2).
 //!
 //! `examples/hdl_seq_core.typort` must lower its register modules through the
 //! NEW `lowerSeqCore` / `seqVL` path and print the canonical sequential form:
@@ -6,8 +6,11 @@
 //! always block, the next-state body ANF'd OUTSIDE it, and the reset port only
 //! when the domain carries an init value. Seq-1 folds `when`/`elsewhen`/
 //! `otherwise` writes into ONE body: `foldl (en,v). eMux en v acc` over the
-//! hold seed `eVar q`, later writes OUTER (Verilog last-wins). Modules outside
-//! the slice must fall back to the legacy printer verbatim (no core temporaries
+//! hold seed `eVar q`, later writes OUTER (Verilog last-wins). Seq-2 adds static
+//! partial writes (`r[0]` / `r.slice[hi,lo]` -> `{untouched-high, v, untouched-low}`)
+//! and SInt registers (`reg signed` / `output reg signed`). Modules outside the
+//! slice (no-init regs, dynamic indices, SInt partial writes, register reads in
+//! the body) must fall back to the legacy printer verbatim (no core temporaries
 //! leak).
 
 use std::sync::{Arc, Mutex};
@@ -263,4 +266,146 @@ fn seq_core_example_has_no_errors_on_l13a() {
         .map(|d| d.message.clone())
         .collect();
     assert!(errs.is_empty(), "L13a reported errors: {errs:?}");
+}
+
+// ---------------- Seq-2: partial writes ----------------
+
+#[test]
+fn seq_core_lowers_static_partial_writes_to_a_bitswrite_concat() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqPart (r[0] := x; r.slice[2,1] := y) ===");
+    assert!(s.contains("module seqPart ("), "header missing: {s}");
+    assert!(s.contains("  input wire [1:0] y,"), "slice value port missing: {s}");
+    assert!(s.contains("  output reg [3:0] r,"), "reg port missing: {s}");
+    // First write (r[0] := x): bitsWrite(r,0,0,x) = {r[3:1], x} — the untouched
+    // high slice plus the 1-bit value.
+    assert!(s.contains("  assign cv0 = (r[3:1]);"), "untouched high slice missing: {s}");
+    assert!(s.contains("  assign cv1 = (x);"), "word1 of the bit value missing: {s}");
+    assert!(s.contains("  assign cv2 = {cv0, cv1};"), "bit-write concat missing: {s}");
+    // Second write (r.slice[2,1] := y) folds on top of the FIRST write's value:
+    // bitsWrite(cv2,2,1,y) = {cv2[3:3], y, cv2[0:0]}.
+    assert!(s.contains("  assign cv3 = (cv2[3:3]);"), "high slice of the folded value missing: {s}");
+    assert!(s.contains("  assign cv4 = {cv3, y};"), "slice-write value concat missing: {s}");
+    assert!(s.contains("  assign cv9 = {cv4, cv8};"), "slice-write final concat missing: {s}");
+    // One nonblocking assignment per register, reset ternary inside it.
+    assert!(
+        s.contains("  always @(posedge clk or posedge reset) begin\n"),
+        "canonical always header missing: {s}"
+    );
+    assert!(s.contains("    r <= (reset ? 4'd0 : cv9);\n"), "reset ternary missing: {s}");
+    assert_eq!(s.matches("r <=").count(), 1, "exactly one assignment per register: {s}");
+    assert!(!s.contains("if (reset)"), "legacy reset branch leaked: {s}");
+    assert!(!s.contains("r[0] <="), "partial writes must not stay raw assignments: {s}");
+}
+
+#[test]
+fn seq_core_folds_a_partial_write_back_to_the_untouched_bits() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqPart (r[0] := x; r.slice[2,1] := y) ===");
+    // The partial-write concat keeps the register's untouched slices: the first
+    // write reads r[3:1], the final body mixes the written bit/slice with the
+    // held low bit. No write drives the whole register unconditionally.
+    assert!(s.contains("  assign cv0 = (r[3:1]);"), "untouched bits 3..1 missing: {s}");
+    assert!(s.contains("  assign cv3 = (cv2[3:3]);"), "held bit 3 missing: {s}");
+    assert!(s.contains("  assign cv8 = (cv7[0:0]);"), "held bit 0 missing: {s}");
+    assert!(!s.contains("cv9 = y;"), "whole-register overwrite leaked: {s}");
+    assert!(!s.contains("reset ? 4'd0 : y"), "whole-register overwrite leaked: {s}");
+}
+
+#[test]
+fn seq_core_composes_a_gated_partial_write_with_the_hold_fallback() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqPartWhen (when en { r[0] := x }) ===");
+    assert!(s.contains("module seqPartWhen ("), "header missing: {s}");
+    // bitsWrite(r,0,0,x) = {r[3:1], x}; the Seq-1 fold wraps it in
+    // eMux en (bitsWrite ...) (eVar r) — disabled writes HOLD the register.
+    assert!(s.contains("  assign cv2 = {cv0, cv1};"), "bit-write concat missing: {s}");
+    assert!(
+        s.contains("  assign cv3 = (en ? cv2 : r);"),
+        "gated partial write must fall back to eVar r: {s}"
+    );
+    assert!(s.contains("    r <= (reset ? 4'd0 : cv3);\n"), "reset ternary missing: {s}");
+    assert_eq!(s.matches("r <=").count(), 1, "one assignment per register: {s}");
+    assert!(!s.contains("if (en)"), "legacy enable branch leaked: {s}");
+}
+
+#[test]
+fn seq_core_falls_back_for_a_non_literal_index() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqLegacyDynIdx (non-literal index -> legacy fallback) ===");
+    // The LHS index is `~0`, not a ground literal: lowering must not guess a bit
+    // position, so the whole module keeps the legacy printer text.
+    assert!(s.contains("module seqLegacyDynIdx ("), "header missing: {s}");
+    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
+    assert!(s.contains("r[~0] <= x;"), "legacy partial assignment missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
+}
+
+#[test]
+fn seq_core_falls_back_for_a_sint_partial_write() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqLegacySIntPart (SInt partial write -> legacy fallback) ===",
+    );
+    // Partial writes are modelled for hBits registers only; an SInt bit surgery
+    // would need signed-aware slicing, so the module falls back verbatim.
+    assert!(s.contains("module seqLegacySIntPart ("), "header missing: {s}");
+    assert!(s.contains("output reg signed [3:0] s,"), "legacy signed reg port missing: {s}");
+    assert!(s.contains("s[2:1] <= y;"), "legacy partial assignment missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+}
+
+// ---------------- Seq-2: SInt registers ----------------
+
+#[test]
+fn seq_core_lowers_a_sint_accumulator() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqSIntAcc (SInt acc + inc, init 0) ===");
+    assert!(s.contains("module seqSIntAcc ("), "header missing: {s}");
+    // Signed declarations exactly like the legacy printer.
+    assert!(s.contains("  input wire signed [7:0] inc,"), "signed input port missing: {s}");
+    assert!(s.contains("  output reg signed [7:0] acc,"), "signed out-reg port missing: {s}");
+    // Typed signed addition, ANF'd outside the always block.
+    assert!(s.contains("  wire signed [7:0] cv0;"), "signed ANF temp missing: {s}");
+    assert!(s.contains("  assign cv0 = (acc + inc);"), "signed add missing: {s}");
+    assert!(
+        s.contains("  always @(posedge clk or posedge reset) begin\n"),
+        "canonical always header missing: {s}"
+    );
+    assert!(s.contains("    acc <= (reset ? 8'd0 : cv0);\n"), "reset ternary missing: {s}");
+    assert_eq!(s.matches("acc <=").count(), 1, "one assignment per register: {s}");
+}
+
+#[test]
+fn seq_core_prints_an_internal_sint_register_without_losing_ports() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqSIntInner (internal reg signed + output wire reads state) ===",
+    );
+    assert!(s.contains("module seqSIntInner ("), "header missing: {s}");
+    // Regression: when the previous port groups are empty, the synthesized
+    // clock/reset ports must APPEND to the combinational port text, not replace
+    // it (seqVAddPort(first=true) used to discard the accumulator).
+    assert!(s.contains("  output wire signed [7:0] q,"), "comb output port lost: {s}");
+    assert!(s.contains("  input wire signed [7:0] inc,"), "comb input port lost: {s}");
+    // Internal signed register declaration + comb def reading its state.
+    assert!(s.contains("  reg signed [7:0] acc;\n"), "internal reg signed missing: {s}");
+    assert!(s.contains("  assign q = acc;\n"), "state read missing: {s}");
+    assert!(s.contains("  assign cv0 = (acc + inc);"), "signed add missing: {s}");
+    assert!(s.contains("    acc <= (reset ? 8'd2 : cv0);\n"), "reset ternary missing: {s}");
+}
+
+#[test]
+fn seq_core_lowers_a_sint_literal_body() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqSIntBody (s := x + 3, init 5) ===");
+    assert!(s.contains("module seqSIntBody ("), "header missing: {s}");
+    assert!(s.contains("  output reg signed [7:0] s,"), "signed out-reg port missing: {s}");
+    // The Nat literal enters the signed operand path as a sized (8-bit) literal.
+    assert!(s.contains("  assign cv0 = (x + 8'd3);"), "sized signed literal add missing: {s}");
+    assert!(s.contains("    s <= (reset ? 8'd5 : cv0);\n"), "sized init reset ternary missing: {s}");
+    assert_eq!(s.matches("s <=").count(), 1, "one assignment per register: {s}");
 }

@@ -1,26 +1,32 @@
 // ============================================================
-// HDL Example: Seq-0 / Seq-1 顺序核心（S5 切片 0 + 切片 1）
+// HDL Example: Seq-0 / Seq-1 / Seq-2 顺序核心（S5 切片 0 + 1 + P3）
 //
-// 演示 docs/hdl-seq-core-design.md §5.1（Seq-0）与 §5.2 S5-P2（Seq-1）：
-// 带 literal 初值的 hBits 寄存器 + 每个寄存器一条或多条时钟赋值（每条可被
-// when / elsewhen / otherwise 包裹），经 lowerSeqCore / seqVL 打成 canonical
-// 时序形式。Seq-1 的折叠是
+// 演示 docs/hdl-seq-core-design.md §5.1（Seq-0）、§5.2 S5-P2（Seq-1）与
+// §5.2 S5-P3（Seq-2）：带 literal 初值的寄存器 + 每个寄存器一条或多条时钟
+// 赋值（每条可被 when / elsewhen / otherwise 包裹），经 lowerSeqCore / seqVL
+// 打成 canonical 时序形式。Seq-1 的折叠是
 //
 //   body = foldl (λacc (en,v). eMux en v acc) (eVar r) updates
 //
 // 后写在外层（Verilog 块内 last-wins）；未使能的 update 保持当拍旧值（hold
-// fallback 被显式写成 `eVar r` 种子）。组合部分的 assign 仍由现有 CombCore
-// 路径处理；when body 直接读寄存器、when 条件读寄存器、无初值寄存器、mem/
-// 实例等切片外形态一律逐字回退 legacy 打印器。
+// fallback 被显式写成 `eVar r` 种子）。Seq-2 追加：
+//
+//   * 静态部分写  r[0] := x / r.slice[2,1] := y  →  next = bitsWrite(cur, hi, lo, v)
+//     = {未动的位段, v, 未动的位段}；非 literal（dynamic）下标拒绝并回退。
+//   * SInt 寄存器（createSIntReg*Init / createSIntOutReg*Init）同宽度/初值纪律，
+//     次态体由 typed SInt 路径构造（eSIntLit / eSIntBin / eSIntResize…）。
+//
+// 组合部分的 assign 仍由现有 CombCore 路径处理；when body 直接读寄存器、when
+// 条件读寄存器、无初值寄存器、mem/实例等切片外形态一律逐字回退 legacy 打印器。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
 // 期望 verdict=Ok；stdout 按 case 打印标题与 Verilog 文本，测试断言据此检查形状。
 //
 // 注：当前的 typed 工厂（toCoreBitsOp）不把寄存器声明当读变量，所以 `r + 1` 里的
-// `r` 会被降级成 legacy binary 而进不了 typed body。本 example 用 seqStateUInt
-// 显式地把状态名抬到 typed core（eVar r），这样自引用计数器才落在覆盖范围内；
-// 这是 lowering 的输入形态限制，见 docs/hdl-seq-core-impl.md §2.2 与 §7.2。
+// `r` 会被降级成 legacy binary 而进不了 typed body。本 example 用 seqStateUInt /
+// seqStateSInt 显式地把状态名抬到 typed core（eVar r），这样自引用计数器与 SInt
+// 累加器才落在覆盖范围内；这是 lowering 的输入形态限制，见 docs/hdl-seq-core-impl.md §2.2 与 §7.2。
 // ============================================================
 
 /// 把一个寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hBits w。
@@ -169,3 +175,115 @@ module seqLegacyCond {
 def seqLegacyCond_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyCond.create.tree)) (moduleTreeVL(seqLegacyCond.create.tree))) true = rfl
 println("=== seq-core: seqLegacyCond (when cond reads its register -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyCond.create.tree))
+
+/// 把一个 SInt 寄存器名字读成 typed core 值（当前值）：`eVar name` 打包成 hSInt w。
+/// 与 seqStateUInt 同一 PRE-STATE 语义：SeqCore 的次态体在当拍旧值环境里求值。
+def seqStateSInt[width: Nat](name: String): SInt[width] =
+    SInt.mk(None, tcore(corePack[hSInt width] (eVar name)))
+
+// --- 10. Seq-2 静态部分写：r[0] := x 与 r.slice[2,1] := y。两条 update 按源序折叠，
+//        next = bitsWrite(bitsWrite(r,0,0,x), 2,1, y) = {未动的 r[3], y, 未动的 r[0]}；
+//        未动的位来自当前的（已折叠的）next 值，而不是重新读一遍 r。 ----------
+
+module seqPart {
+    input x = Bool
+    input y = UInt[2]
+    output reg r = UInt[4] init 0
+    r[0] := x
+    r.slice[2, 1] := y
+}
+def seqPartCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqPart.create.tree.data))
+def seqPart_lowers: Eq (seqIsSome seqPartCore) true = rfl
+println("=== seq-core: seqPart (r[0] := x; r.slice[2,1] := y) ===")
+println(moduleTreeVLFromSeqCore(seqPart.create.tree))
+
+// --- 11. Seq-2 + Seq-1 组合：when 包住部分写。身体是 eMux en (bitsWrite ...) (eVar r)，
+//         未使能时保持旧值（hold fallback 与 Seq-1 完全同形）。 ----------
+
+module seqPartWhen {
+    input en = Bool
+    input x = Bool
+    output reg r = UInt[4] init 0
+    when en {
+        r[0] := x
+    }
+}
+def seqPartWhenCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqPartWhen.create.tree.data))
+def seqPartWhen_lowers: Eq (seqIsSome seqPartWhenCore) true = rfl
+println("=== seq-core: seqPartWhen (when en { r[0] := x }) ===")
+println(moduleTreeVLFromSeqCore(seqPartWhen.create.tree))
+
+// --- 12. Seq-2 SInt 累加器：out reg（output reg signed），次态体是 typed SInt 加法
+//         acc + inc（PRE-STATE 读 acc 由 seqStateSInt 显式喂 eVar）。 ----------
+
+module seqSIntAcc {
+    input inc = SInt[8]
+    output reg acc = SInt[8] init 0
+    acc := (seqStateSInt[8] "acc") + inc
+}
+def seqSIntAccCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntAcc.create.tree.data))
+def seqSIntAcc_lowers: Eq (seqIsSome seqSIntAccCore) true = rfl
+println("=== seq-core: seqSIntAcc (SInt acc + inc, init 0) ===")
+println(moduleTreeVLFromSeqCore(seqSIntAcc.create.tree))
+
+// --- 13. Seq-2 内部 SInt 寄存器（createSIntRegWidthInit）：`reg signed` 体内声明，
+//         输出 wire 读状态（eVar acc）。同时钉住 printer 的端口拼接（全部端口组都空时
+//         clk/reset 不能覆盖前面的端口文本）。 ----------
+
+module seqSIntInner {
+    input inc = SInt[8]
+    output q = SInt[8]
+    reg acc = SInt[8] init 2
+    acc := (seqStateSInt[8] "acc") + inc
+    q := seqStateSInt[8] "acc"
+}
+def seqSIntInnerCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntInner.create.tree.data))
+def seqSIntInner_lowers: Eq (seqIsSome seqSIntInnerCore) true = rfl
+println("=== seq-core: seqSIntInner (internal reg signed + output wire reads state) ===")
+println(moduleTreeVLFromSeqCore(seqSIntInner.create.tree))
+
+// --- 14. Seq-2 SInt 次态体：literal 与 typed 加法都直接构造（x + 3）。 ----------
+
+module seqSIntBody {
+    input x = SInt[8]
+    output reg s = SInt[8] init 5
+    s := x + 3
+}
+def seqSIntBodyCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntBody.create.tree.data))
+def seqSIntBody_lowers: Eq (seqIsSome seqSIntBodyCore) true = rfl
+println("=== seq-core: seqSIntBody (s := x + 3, init 5) ===")
+println(moduleTreeVLFromSeqCore(seqSIntBody.create.tree))
+
+// --- 15. 回退：非 literal（dynamic）下标的部分写。tree 里的下标是 `~0`，不是 ground
+//         literal，lowering 不能把它当静态位段（绝不猜一个 bit），整个 module 逐字回退。
+//         这种 LHS 用 regAssign(bitsel(...), ...) 手工构造（自然写法 r[~0] 在 surface 里
+//         没有类型级 Nat 可放）。 ----------
+
+def seqDynBitWrite(r: Expr, v: Expr): Unit =
+    let _ = createSignalExpr("", regAssign(bitsel(r, unary("~", literal(0))), v));
+    unit
+
+module seqLegacyDynIdx {
+    input x = Bool
+    output reg r = UInt[4] init 0
+    seqDynBitWrite(r.expr, x.expr)
+}
+def seqLegacyDynIdxCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyDynIdx.create.tree.data))
+def seqLegacyDynIdx_rejected: Eq (seqIsSome seqLegacyDynIdxCore) false = rfl
+def seqLegacyDynIdx_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyDynIdx.create.tree)) (moduleTreeVL(seqLegacyDynIdx.create.tree))) true = rfl
+println("=== seq-core: seqLegacyDynIdx (non-literal index -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyDynIdx.create.tree))
+
+// --- 16. 回退：SInt 的部分写（s.slice[2,1] := y）。部分写只对 hBits 寄存器建模；SInt
+//         的位手术不在 Seq-2 里，必须回退而不是猜。 ----------
+
+module seqLegacySIntPart {
+    input y = SInt[2]
+    output reg s = SInt[4] init 0
+    s.slice[2, 1] := y
+}
+def seqLegacySIntPartCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacySIntPart.create.tree.data))
+def seqLegacySIntPart_rejected: Eq (seqIsSome seqLegacySIntPartCore) false = rfl
+def seqLegacySIntPart_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacySIntPart.create.tree)) (moduleTreeVL(seqLegacySIntPart.create.tree))) true = rfl
+println("=== seq-core: seqLegacySIntPart (SInt partial write -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacySIntPart.create.tree))

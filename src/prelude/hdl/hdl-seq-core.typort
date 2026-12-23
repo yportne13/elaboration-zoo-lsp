@@ -1,12 +1,13 @@
 // ============================================================
-// HDL sequential core (S5 Seq-0 + Seq-1): a typed register slice on top of
-// the combinational core.
+// HDL sequential core (S5 Seq-0 + Seq-1 + Seq-2): a typed register slice on top
+// of the combinational core.
 //
 // CombCore (hdl-core-sem) covers comb-only modules. A module with any
 // register declaration or clocked assignment flips the builder's sticky
 // supported=false, so lowerCombCore/lowerTopTree return None and the only
 // available text is the legacy printer. This file adds the sequential slice
-// described by docs/hdl-seq-core-design.md §5.1 (Seq-0) and §5.2 (Seq-1):
+// described by docs/hdl-seq-core-design.md §5.1 (Seq-0), §5.2 S5-P2 (Seq-1)
+// and §5.2 S5-P3 (Seq-2):
 //
 //   SeqCore = combinational core  (CombCore, unchanged)
 //           + typed state variables (SeqReg list)
@@ -16,43 +17,57 @@
 // re-reads md.expr in source order, replays the comb-only statements through
 // the SAME coreRecordStmt hook the builder uses (so the comb part is exactly
 // what the existing core lowers), and collects the register statements.
-// Anything outside Seq-0/Seq-1 returns None and the caller falls back to the legacy
-// printer — never a guess, never a half-printed module.
+// Anything outside the slice returns None and the caller falls back to the
+// legacy printer — never a guess, never a half-printed module.
 //
-// Seq-0 accepts, and only accepts:
-//   * one clock domain (the module default `md.cd`), Async reset,
-//     RisingEdge clock, ActiveHigh reset;
-//   * hBits registers declared with createRegWidthInit (internal) or
-//     createOutRegWidthInit (output port), every one carrying a literal
-//     reset value;
-//   * full-width regAssign writes, each either unconditional or wrapped in
-//     `when <cond> { r := e }` / `elsewhen` / `otherwise` (Seq-1);
-//   * combinational statements the existing core already lowers (plain
-//     assign to a declared non-input signal, no when);
-//   * no mem / assert / instance / inout / switch / *Cd nodes.
+// Seq-0 accepts (and still accepts) one clock domain (the module default
+// `md.cd`), Async reset / RisingEdge clock / ActiveHigh reset, and hBits
+// registers declared with a literal reset value, each written at least once.
 //
-// Seq-1 fold (design §2.4): each register's clocked writes are gathered in
-// SOURCE order and folded over the hold seed `eVar q`:
+// Seq-1 added the when fold (design §2.4): every clocked assignment carries the
+// complete flat enable condition the when context attached to it (nesting ->
+// `inner && outer`, elsewhen -> `cond && !prev`, otherwise -> `!prev`); one
+// register's updates are gathered in SOURCE order and folded over the hold
+// seed `eVar q`:
 //
 //   apply(cur, (None,    v)) = v
 //   apply(cur, (Some en, v)) = eMux en v cur
 //   body = foldl apply (eVar q) updates
 //
-// So a disabled update holds its previous value (the explicit fallback) and
-// a LATER write is the OUTER mux (Verilog's block-internal last-wins). The
-// when context (hdl-core WhenStack) already hands every clocked assignment its
-// complete flat enable condition (nesting -> `inner && outer`, elsewhen ->
-// `cond && !prev`, otherwise -> `!prev`); the fold reuses those conditions
-// verbatim and never re-derives or simplifies them.
+// so a disabled update holds its previous value and a LATER write is the OUTER
+// mux (Verilog's block-internal last-wins). The tree's flat conditions are
+// reused verbatim and never re-derived or simplified.
+//
+// Seq-2 adds, still in the single Async/RisingEdge/ActiveHigh domain:
+//   * PARTIAL writes `r[<ground i>] := v` and `r.slice[<ground hi>,<ground lo>] := v`
+//     on an hBits register. The next value is
+//
+//         bitsWrite(cur, hi, lo, v) = { untouched-high, v, untouched-low }
+//
+//     so only the addressed bits change and everything else holds. The indices
+//     must be ground literal Nats; a non-literal/dynamic index, an out-of-range
+//     range, or a partial write to a non-hBits register returns None and the
+//     module falls back to legacy — never a guessed bit position. Gated partial
+//     writes compose with the Seq-1 hold fallback: eMux en (bitsWrite ...) (eVar r).
+//   * SInt registers (`createSIntRegWidthInit` / `createSIntOutRegWidthInit`)
+//     under the same literal-init discipline, printed as `reg signed [w-1:0]` /
+//     `output reg signed`. The next-state body is whatever the typed SInt path
+//     already builds (eSIntLit, eSIntBin, eSIntResize, ...); an ordinary surface
+//     read of a register is still outside the slice (input-shape gap below).
+//
+// The fold is carried on CoreBox values: a partial write's result width is a Nat
+// expression computed from the (ground) indices — definitionally equal to the
+// register width, but not syntactically — so the fold transports it with
+// coreBoxAt at each step instead of inventing an unsafe width cast.
 //
 // KNOWN INPUT-SHAPE GAP (documented in docs/hdl-seq-core-impl.md §2.2): a body
 // cannot read a register through an ordinary surface expression — the typed
 // converters (toCore*) do not accept create*Reg* leaves, so `r := r + 1` stays
 // a legacy `binary` node and toCore returns None => the whole module falls
 // back. A PRE-STATE read must be fed explicitly as typed core (the
-// `seqStateUInt` idiom in examples/hdl_seq_core.typort packs `eVar "r"`).
-// Enable conditions follow the same rule: they may read inputs/wires and
-// typed pre-state, never an ordinary register leaf.
+// `seqStateUInt` / `seqStateSInt` idioms in examples/hdl_seq_core.typort pack
+// `eVar "r"`). Enable conditions follow the same rule: they may read
+// inputs/wires and typed pre-state, never an ordinary register leaf.
 //
 // The printer emits the canonical form of design §3.1: one nonblocking
 // assignment per register whose RHS top level is the reset ternary. The
@@ -61,7 +76,6 @@
 // any combinational wire are both triggered in the same time step and the
 // reset value could be dropped by a stale wire (design §3.4).
 // ============================================================
-
 // ---------- types ----------
 
 /// Reset selector of one state variable. `cond` is the effective reset
@@ -111,16 +125,39 @@ struct SeqCore {
     next: List[SeqNext]
 }
 
+/// What one gathered clocked write replaces on its target.
+enum SeqUpdKind {
+    /// Whole-register write: the converted value at the register's HType.
+    seqUpdFull(value: CoreBox)
+    /// Partial write (Seq-2): replace `hi..lo` with a value that is exactly
+    /// `hi-lo+1` bits wide. Both indices are ground Nats (the LHS scan rejects
+    /// anything else); the untouched slices come from the current next value.
+    seqUpdPart(hi: Nat, lo: Nat, value: CoreBox)
+}
+
+/// Which part of a state variable a clocked write targets. Seq-0/1 gathered
+/// whole registers only; Seq-2 adds the two static bit-surgery forms.
+enum SeqLhsKind {
+    seqLhsWhole
+    seqLhsBit(idx: Nat)
+    seqLhsSlice(hi: Nat, lo: Nat)
+}
+
+/// One clocked-assignment target: the state variable's name plus the bit range
+/// the write replaces. A dynamic / unresolved index yields no SeqLhs at all.
+struct SeqLhs {
+    name: String
+    kind: SeqLhsKind
+}
+
 /// One gathered clocked assignment before the one-equation-per-register fold:
-/// the register it targets, the converted full-width write value, and the
-/// complete flat enable condition when the write sits inside a
-/// `when`/`elsewhen`/`otherwise` chain (`None` = unconditional). Seq-1 only
-/// gathers whole-register writes (partial-select and domain fields stay out of
-/// this slice).
+/// the register it targets, the complete flat enable condition when the write
+/// sits inside a `when`/`elsewhen`/`otherwise` chain (`None` = unconditional),
+/// and the write kind (whole register, or a static bit range since Seq-2).
 struct SeqUpd {
     target: String
     enable: Option[TExpr hBool]
-    value: CoreBox
+    kind: SeqUpdKind
 }
 
 /// Classification of one module statement for the register scan: not a
@@ -249,7 +286,7 @@ def seqUpdsOf(upds: List[SeqUpd], n: String): List[SeqUpd] = match upds {
 }
 
 /// Does this register have at least one clocked assignment? A declared
-/// register with none would be an undriven state variable; Seq-0/1 reject it
+/// register with none would be an undriven state variable; the slice rejects it
 /// (V8).
 def seqUpdGiven(upds: List[SeqUpd], n: String): Boolean = match upds {
     case lnil => false
@@ -288,6 +325,85 @@ def seqRegDeclName(e: Expr): Option[String] = match e {
     case createSIntOutRegWidth(n, _) => Some n
     case createSIntOutRegWidthInit(n, _, _) => Some n
     case _ => None
+}
+// ---------- register-target classification (Seq-2) ----------
+
+/// A ground literal index: `literal(k)` whose Nat is fully concrete. A `literal`
+/// carrying a dangling/computed Nat (a leftover module or impl parameter) is not
+/// static, so it cannot be turned into a fixed bit range.
+def seqGroundLit(e: Expr): Option[Nat] = match e {
+    case literal(k) => match nat_is_ground k {
+        case true => Some k
+        case false => None
+    }
+    case _ => None
+}
+
+/// Bit range of a static index pair; `lo <= hi` is checked when the range is
+/// applied (a slice with lo > hi would not be a bit surgery at all).
+def seqLhsRangeOK(hi: Nat, lo: Nat): Boolean = nat_lte lo hi
+
+/// Static index validity for a partial write of width `w`: `lo <= hi < w`.
+def seqIdxOK(w: Nat, hi: Nat, lo: Nat): Boolean = (nat_lt hi w) && (seqLhsRangeOK hi lo)
+
+/// Target of a typed-core lvalue view: a bare `eVar name` is a whole-register
+/// write; `eBitSel(a, i)` / `eSlice(a, hi, lo)` with a ground index target
+/// `i..i` / `hi..lo` of the BASE signal `a` denotes. Other shapes (cast and
+/// eResize views) are NOT classified: their view type need not be the
+/// register's own type, so they stay outside the slice instead of being guessed.
+def seqLhsOfTExpr[t: HType](e: TExpr t): Option[SeqLhs] = match e {
+    case eVar(n) => Some (SeqLhs.mk(n, seqLhsWhole))
+    case eBitSel(a, i) => match tExprBaseName a {
+        case None => None
+        case Some(n) => match nat_is_ground i {
+            case true => Some (SeqLhs.mk(n, (seqLhsBit i)))
+            case false => None
+        }
+    }
+    case eSlice(a, hi, lo) => match tExprBaseName a {
+        case None => None
+        case Some(n) => match nat_is_ground hi {
+            case true => match nat_is_ground lo {
+                case true => Some (SeqLhs.mk(n, (seqLhsSlice hi lo)))
+                case false => None
+            }
+            case false => None
+        }
+    }
+    case _ => None
+}
+
+/// Target of a clocked-assignment LHS as it appears in the module tree:
+///   * the register-declaration node itself (whole write);
+///   * `bitsel(regDecl, literal i)` (Seq-2 partial bit write);
+///   * `partsel(regDecl, literal hi, literal lo)` (Seq-2 partial slice write);
+///   * a typed-core lvalue (`tcore`): `eVar` / `eBitSel` / `eSlice` views.
+/// The bitsel/partsel forms are exactly what hdl-ops' typed factories produce
+/// for a register leaf (toCoreBitsOp rejects reg declarations, so the select
+/// stays legacy); a manually lifted typed state view produces the tcore form.
+def seqLhsOfExpr(e: Expr): Option[SeqLhs] = match e {
+    case tcore(box) => seqLhsOfTExpr box.expr
+    case bitsel(x, i) => match seqRegDeclName x {
+        case None => None
+        case Some(n) => match seqGroundLit i {
+            case None => None
+            case Some(k) => Some (SeqLhs.mk(n, (seqLhsBit k)))
+        }
+    }
+    case partsel(x, h, l) => match seqRegDeclName x {
+        case None => None
+        case Some(n) => match seqGroundLit h {
+            case None => None
+            case Some(hi) => match seqGroundLit l {
+                case None => None
+                case Some(lo) => Some (SeqLhs.mk(n, (seqLhsSlice hi lo)))
+            }
+        }
+    }
+    case _ => match seqRegDeclName e {
+        case None => None
+        case Some(n) => Some (SeqLhs.mk(n, seqLhsWhole))
+    }
 }
 
 // ---------- enable conditions ----------
@@ -331,15 +447,16 @@ def seqCondOf(e: Expr): Option[TExpr hBool] = match e {
 }
 
 /// True when `e` is a clocked `when` statement: exactly the generated shape
-/// `when(flatCond, regAssign(regDecl, rhs), None)` where the LHS is a register
-/// declaration. Any other when node (a comb when wrapping an `assign`, a
-/// memWrite/assert body, a Some else-branch — the builder never emits one) is
-/// outside Seq-1 and rejects the whole module.
+/// `when(flatCond, regAssign(regLvalue, rhs), None)` where the LHS is a
+/// register target (whole register or a static bit range, Seq-2). Any other
+/// when node (a comb when wrapping an `assign`, a memWrite/assert body, a Some
+/// else-branch — the builder never emits one) is outside the slice and rejects
+/// the whole module.
 def seqClockWhen(e: Expr): Boolean = match e {
     case when(_, body, elseBody) => match elseBody {
         case Some(_) => false
         case None => match body {
-            case regAssign(lhs, _) => match seqRegDeclName lhs {
+            case regAssign(lhs, _) => match seqLhsOfExpr lhs {
                 case Some(_) => true
                 case None => false
             }
@@ -368,9 +485,9 @@ def seqPolarityOK(p: ResetPolarity): Boolean = match p {
 def seqDomainSupported(cd: ClockDomain): Boolean =
     seqConfigOK(cd.config) && seqEdgeOK(cd.clockEdge) && seqPolarityOK(cd.resetPolarity)
 
-/// Build a SeqReg from a supported declaration form. Seq-0 requires a nonzero
-/// width and a closed literal reset value (design §5.1 / V9): anything else
-/// returns None and the module falls back to the legacy printer.
+/// Build an hBits SeqReg from a supported declaration form. The slice requires
+/// a nonzero width and a closed literal reset value (design §5.1 / V9):
+/// anything else returns None and the module falls back to the legacy printer.
 def seqRegInit(md: ModuleDef, n: String, w: Nat, iv: Expr, dir: SigDir): Option[SeqReg] = match w {
     case zero => None
     case succ(_) => match iv {
@@ -382,8 +499,23 @@ def seqRegInit(md: ModuleDef, n: String, w: Nat, iv: Expr, dir: SigDir): Option[
     }
 }
 
-/// Classify one statement as a register declaration. The two supported
-/// *Init forms build a SeqReg; every other register form is seqRegBad; all
+/// Build an SInt SeqReg (Seq-2) under the SAME width/init discipline as the
+/// hBits form: nonzero width and a closed literal reset value converted through
+/// the typed SInt path (eSIntLit). Anything else rejects the module.
+def seqRegInitSInt(md: ModuleDef, n: String, w: Nat, iv: Expr, dir: SigDir): Option[SeqReg] = match w {
+    case zero => None
+    case succ(_) => match iv {
+        case literal(_) => match toCore[hSInt w] iv {
+            case None => None
+            case Some(x) => Some (SeqReg.mk(n, (hSInt w), dir, md.cd, Some (corePack x)))
+        }
+        case _ => None
+    }
+}
+
+/// Classify one statement as a register declaration. The supported *Init forms
+/// (hBits and, since Seq-2, SInt; internal or output) build a SeqReg; every
+/// other register form (in particular the no-init forms) is seqRegBad; all
 /// non-register nodes are seqNotReg.
 def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
     case createRegWidthInit(n, w, iv) => match seqRegInit(md, n, w, iv, dInternal) {
@@ -391,6 +523,14 @@ def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
         case Some(r) => seqRegGood r
     }
     case createOutRegWidthInit(n, w, iv) => match seqRegInit(md, n, w, iv, dOut) {
+        case None => seqRegBad
+        case Some(r) => seqRegGood r
+    }
+    case createSIntRegWidthInit(n, w, iv) => match seqRegInitSInt(md, n, w, iv, dInternal) {
+        case None => seqRegBad
+        case Some(r) => seqRegGood r
+    }
+    case createSIntOutRegWidthInit(n, w, iv) => match seqRegInitSInt(md, n, w, iv, dOut) {
         case None => seqRegBad
         case Some(r) => seqRegGood r
     }
@@ -433,7 +573,7 @@ def seqExprSourceOrder[n: Nat](es: Vec[Expr] n, acc: List[Expr]): List[Expr] = m
     case cons(e, rest) => seqExprSourceOrder(rest, lcons e acc)
 }
 
-/// One pass over the whole module body: reject every Seq-0/Seq-1-outsider, collect
+/// One pass over the whole module body: reject every slice-outsider, collect
 /// the supported registers (source order). Statements that belong to the comb
 /// part or to the clocked-assignment pass are skipped here and re-read by
 /// those passes; a rejection anywhere aborts the lowering.
@@ -520,22 +660,55 @@ def seqCombOf(md: ModuleDef, es: List[Expr]): Option[CombCore] =
 
 // ---------- clocked assignments ----------
 
-/// Convert one full-width register write to a SeqUpd: the LHS must name a
-/// supported state variable (partial writes return None) and the RHS must
-/// convert at exactly the register's HType. `en` is the write's already
-/// converted flat enable condition, or None for an unconditional write.
-def seqUpdOf(regs: List[SeqReg], n: String, en: Option[TExpr hBool], rhs: Expr): Option[SeqUpd] = match seqRegFind(regs, n) {
-    case None => None
-    case Some(r) => match toCore[r.ty] rhs {
+/// Build the write kind for one target. A whole-register write converts at the
+/// register's HType (hBits or hSInt). A partial write converts the RHS at the
+/// addressed width — Bool -> eWord1 (hBits 1) for a bit, hBits (hi-lo+1) for a
+/// slice — and is only modelled on hBits registers: an SInt partial write (or
+/// a range outside the register) returns None instead of guessing a bit
+/// surgery.
+def seqUpdKindOf(r: SeqReg, lhs: SeqLhs, rhs: Expr): Option[SeqUpdKind] = match lhs.kind {
+    case seqLhsWhole => match toCore[r.ty] rhs {
         case None => None
-        case Some(x) => Some (SeqUpd.mk(n, en, (corePack x)))
+        case Some(x) => Some (seqUpdFull (corePack x))
+    }
+    case seqLhsBit(i) => match r.ty {
+        case hBits(w) => match nat_lt i w {
+            case false => None
+            case true => match toCoreBool rhs {
+                case None => None
+                case Some(b) => Some (seqUpdPart(i, i, (corePack (eWord1 b))))
+            }
+        }
+        case _ => None
+    }
+    case seqLhsSlice(hi, lo) => match r.ty {
+        case hBits(w) => match seqIdxOK w hi lo {
+            case false => None
+            case true => match toCore[hBits ((hi - lo) + 1)] rhs {
+                case None => None
+                case Some(x) => Some (seqUpdPart(hi, lo, (corePack x)))
+            }
+        }
+        case _ => None
+    }
+}
+
+/// Convert one clocked write to a SeqUpd: the LHS must name a supported state
+/// variable and the RHS must convert at the width the LHS addresses. `en` is
+/// the write's already converted flat enable condition, or None for an
+/// unconditional write.
+def seqUpdOf(regs: List[SeqReg], lhs: SeqLhs, en: Option[TExpr hBool], rhs: Expr): Option[SeqUpd] = match seqRegFind(regs, lhs.name) {
+    case None => None
+    case Some(r) => match seqUpdKindOf(r, lhs, rhs) {
+        case None => None
+        case Some(k) => Some (SeqUpd.mk(lhs.name, en, k))
     }
 }
 
 /// A plain clocked assignment outside any when chain: unconditional update.
-def seqUpdScanPlain(regs: List[SeqReg], lhs: Expr, rhs: Expr): SeqUpdScan = match seqRegDeclName lhs {
+def seqUpdScanPlain(regs: List[SeqReg], lhs: Expr, rhs: Expr): SeqUpdScan = match seqLhsOfExpr lhs {
     case None => seqUpdBad
-    case Some(n) => match seqUpdOf(regs, n, None, rhs) {
+    case Some(t) => match seqUpdOf(regs, t, None, rhs) {
         case None => seqUpdBad
         case Some(u) => seqUpdGood u
     }
@@ -543,12 +716,13 @@ def seqUpdScanPlain(regs: List[SeqReg], lhs: Expr, rhs: Expr): SeqUpdScan = matc
 
 /// A `when <cond> { r := rhs }` statement: the condition is the complete flat
 /// enable the when context attached to this single assignment. The LHS must be
-/// a whole register and the RHS must convert at its HType.
-def seqUpdScanGated(regs: List[SeqReg], cond: Expr, lhs: Expr, rhs: Expr): SeqUpdScan = match seqRegDeclName lhs {
+/// a register target (whole register or static bit range) and the RHS must
+/// convert at the width it addresses.
+def seqUpdScanGated(regs: List[SeqReg], cond: Expr, lhs: Expr, rhs: Expr): SeqUpdScan = match seqLhsOfExpr lhs {
     case None => seqUpdBad
-    case Some(n) => match seqCondOf cond {
+    case Some(t) => match seqCondOf cond {
         case None => seqUpdBad
-        case Some(en) => match seqUpdOf(regs, n, (Some en), rhs) {
+        case Some(en) => match seqUpdOf(regs, t, (Some en), rhs) {
             case None => seqUpdBad
             case Some(u) => seqUpdGood u
         }
@@ -556,9 +730,9 @@ def seqUpdScanGated(regs: List[SeqReg], cond: Expr, lhs: Expr, rhs: Expr): SeqUp
 }
 
 /// Classification of a `when` node for the update scan. Only the generated
-/// shape `when(cond, regAssign(regDecl, rhs), None)` is a clocked write; a
+/// shape `when(cond, regAssign(regLvalue, rhs), None)` is a clocked write; a
 /// comb when (body is `assign`/anything else), a Some else-branch or an
-/// untyped LHS/condition rejects the module.
+/// unsupported LHS/condition rejects the module.
 def seqUpdScanWhen(regs: List[SeqReg], cond: Expr, body: Expr, elseBody: Option[Expr]): SeqUpdScan = match elseBody {
     case Some(_) => seqUpdBad
     case None => match body {
@@ -576,8 +750,8 @@ def seqUpdScan(regs: List[SeqReg], e: Expr): SeqUpdScan = match e {
 
 /// Collect the module's clocked assignments in SOURCE order (the fold below
 /// relies on it for last-wins). `regAssign` is always the module default
-/// domain (Seq-0 rejects `regAssignCd`); the LHS must be the whole register
-/// declaration, so bitsel/partsel LHS forms (a partial write) fall out.
+/// domain (Seq-0 rejects `regAssignCd`); the LHS may be a whole register or a
+/// static bit range of one (Seq-2), and anything else rejects the module.
 def seqScanUpds(es: List[Expr], regs: List[SeqReg], acc: List[SeqUpd]): Option[List[SeqUpd]] = match es {
     case lnil => Some (list_reverse acc)
     case lcons(e, t) => match seqUpdScan(regs, e) {
@@ -603,14 +777,72 @@ def seqAnyInit(regs: List[SeqReg]): Boolean = match regs {
     }
 }
 
+// ---------- partial writes (Seq-2, design §2.4) ----------
+
+/// Build `bitsWrite(cur, hi, lo, v)` as one boxed typed expression: the concat
+/// of the untouched high slice, the written value, and the untouched low slice:
+///
+///   bitsWrite(cur, hi, lo, v) = { slice(cur, w-1, hi+1), v, slice(cur, lo-1, 0) }
+///
+/// A zero-width slice cannot be built (eSlice is always at least one bit wide),
+/// so the boundary cases omit the empty part:
+///   lo = 0     -> { high, v }
+///   hi+1 = w   -> { v, low }
+///   both       -> v
+/// The result is boxed because its width index is the concat's computed Nat
+/// expression: for the GROUND indices lowering accepts it reduces to the
+/// register width, and the caller transports it with coreBoxAt (the same
+/// decidable-equality machinery coreBoxAt already offers) rather than inventing
+/// an unsafe width cast.
+def seqBitsWriteExpr[w: Nat](cur: TExpr (hBits w), hi: Nat, lo: Nat, v: TExpr (hBits ((hi - lo) + 1))): CoreBox =
+    match nat_eq lo zero {
+        case true => match nat_eq (hi + 1) w {
+            case true => corePack v
+            case false => corePack (eConcat((eSlice(cur, w - 1, hi + 1)), v))
+        }
+        case false => match nat_eq (hi + 1) w {
+            case true => corePack (eConcat(v, (eSlice(cur, lo - 1, 0))))
+            case false => corePack (eConcat((eConcat((eSlice(cur, w - 1, hi + 1)), v)), (eSlice(cur, lo - 1, 0))))
+        }
+    }
+
+/// Apply one partial write to the current next value. `cur` must be an hBits
+/// register value and `v` exactly `hi-lo+1` bits wide; the index range is
+/// rechecked here so a caller-built SeqUpd can never slice out of range.
+def seqBitsWrite(cur: CoreBox, hi: Nat, lo: Nat, v: CoreBox): Option[CoreBox] = match cur.ty {
+    case hBits(w) => match seqIdxOK w hi lo {
+        case false => None
+        case true => match coreBoxAt[hBits w] cur {
+            case None => None
+            case Some(cv) => match coreBoxAt[hBits ((hi - lo) + 1)] v {
+                case None => None
+                case Some(vv) => Some (seqBitsWriteExpr[w] cv hi lo vv)
+            }
+        }
+    }
+    case _ => None
+}
+
+/// Select the freshly written value when enabled, keep `cur` otherwise: the
+/// explicit hold fallback of design §2.4, carried over boxes so a partial write
+/// (whose computed width expression differs from the register type) folds in
+/// the same way as a whole-register write.
+def seqBoxMux(cur: CoreBox, val: CoreBox, en: Option[TExpr hBool]): Option[CoreBox] = match en {
+    case None => Some val
+    case Some(c) => match coreBoxAt[cur.ty] val {
+        case None => None
+        case Some(v) => Some (corePack (eMux c v cur.expr))
+    }
+}
+
 /// Apply one gathered update on top of the current next value (design §2.4).
 /// An unconditional write replaces `cur`; an enabled one is `eMux en v cur`,
 /// so "not enabled" keeps the previous value — the explicit hold fallback.
-def seqUpdApply[t: HType](cur: TExpr t, u: SeqUpd): Option[TExpr t] = match coreBoxAt[t] u.value {
-    case None => None
-    case Some(v) => match u.enable {
-        case None => Some v
-        case Some(en) => Some (eMux en v cur)
+def seqUpdApplyBox(cur: CoreBox, u: SeqUpd): Option[CoreBox] = match u.kind {
+    case seqUpdFull(v) => seqBoxMux cur v u.enable
+    case seqUpdPart(hi, lo, v) => match seqBitsWrite cur hi lo v {
+        case None => None
+        case Some(nv) => seqBoxMux cur nv u.enable
     }
 }
 
@@ -618,31 +850,37 @@ def seqUpdApply[t: HType](cur: TExpr t, u: SeqUpd): Option[TExpr t] = match core
 /// a LATER write ends up in an OUTER mux, matching Verilog's block-internal
 /// last-wins rule (design §2.4). A register with no updates never reaches this
 /// fold (seqRegsHaveUpd rejects the module first).
-def seqFoldUpds[t: HType](upds: List[SeqUpd], cur: TExpr t): Option[TExpr t] = match upds {
+def seqFoldBox(upds: List[SeqUpd], cur: CoreBox): Option[CoreBox] = match upds {
     case lnil => Some cur
-    case lcons(u, rest) => match seqUpdApply[t] cur u {
+    case lcons(u, rest) => match seqUpdApplyBox cur u {
         case None => None
-        case Some(x) => seqFoldUpds[t] rest x
+        case Some(x) => seqFoldBox rest x
     }
 }
 
 /// Build one next-state equation. The body is the update fold seeded with
-/// `eVar q` (hold); the reset selector is present iff the domain has any reset
-/// value, and its value is the register's init (or `eVar q` — hold through
-/// reset — for a register without one).
+/// `eVar q` (hold), then transported from the fold's final box to the
+/// register's declared HType (the ground-width transport described on
+/// seqBitsWriteExpr); a failed transport rejects the module. The reset selector
+/// is present iff the domain has any reset value, and its value is the
+/// register's init (or `eVar q` — hold through reset — for a register without
+/// one).
 def seqNextOf(r: SeqReg, upds: List[SeqUpd], hasRst: Boolean): Option[SeqNext] =
-    match seqFoldUpds[r.ty] upds (eVar[r.ty] r.name) {
+    match seqFoldBox upds (corePack (eVar[r.ty] r.name)) {
         case None => None
-        case Some(body) =>
-            let rv: CoreBox = match r.init {
-                case None => corePack[r.ty] (eVar[r.ty] r.name)
-                case Some(b) => b
-            };
-            let rst: Option[SeqReset] = match hasRst {
-                case false => None
-                case true => Some (SeqReset.mk((seqRstEff r.cd), rv))
-            };
-            Some (SeqNext.mk(r.name, r.ty, body, rst))
+        case Some(box) => match coreBoxAt[r.ty] box {
+            case None => None
+            case Some(body) =>
+                let rv: CoreBox = match r.init {
+                    case None => corePack[r.ty] (eVar[r.ty] r.name)
+                    case Some(b) => b
+                };
+                let rst: Option[SeqReset] = match hasRst {
+                    case false => None
+                    case true => Some (SeqReset.mk((seqRstEff r.cd), rv))
+                };
+                Some (SeqNext.mk(r.name, r.ty, body, rst))
+        }
     }
 
 /// One equation per register, in register order.
@@ -956,7 +1194,7 @@ def seqVPortsText(S: SeqCore): String =
     let sigsText = seqVSigPorts(S.comb.sigs, true, "");
     let afterSigs = seqNot(seqVHasPortSigs S.comb.sigs);
     let regsText = seqVRegPorts(S.regs, afterSigs, sigsText);
-    let afterRegs = seqNot(seqVHasOutRegs S.regs);
+    let afterRegs = afterSigs && (seqNot(seqVHasOutRegs S.regs));
     seqVExtraPorts(S, afterRegs, regsText)
 
 /// Internal `reg` declaration of one state variable (`output reg` ports are
@@ -1032,7 +1270,7 @@ def seqVL(S: SeqCore): Option[String] = match seqCoreValid S {
     case true => seqVLValid S
 }
 
-/// Core-first sequential printer: Seq-0-eligible modules print the canonical
+/// Core-first sequential printer: Seq-2-eligible modules print the canonical
 /// sequential form, everything else keeps the existing behaviour (the comb
 /// core printer when it can lower the module, the legacy printer otherwise).
 /// moduleTreeVL itself is untouched.
