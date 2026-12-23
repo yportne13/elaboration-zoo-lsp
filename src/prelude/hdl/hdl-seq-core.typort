@@ -1,13 +1,14 @@
 // ============================================================
-// HDL sequential core (S5 Seq-0 + Seq-1 + Seq-2): a typed register slice on top
-// of the combinational core.
+// HDL sequential core (S5 Seq-0 + Seq-1 + Seq-2 + Seq-3): a typed register
+// slice on top of the combinational core.
 //
 // CombCore (hdl-core-sem) covers comb-only modules. A module with any
 // register declaration or clocked assignment flips the builder's sticky
 // supported=false, so lowerCombCore/lowerTopTree return None and the only
 // available text is the legacy printer. This file adds the sequential slice
-// described by docs/hdl-seq-core-design.md §5.1 (Seq-0), §5.2 S5-P2 (Seq-1)
-// and §5.2 S5-P3 (Seq-2):
+// described by docs/hdl-seq-core-design.md §5.1 (Seq-0), §5.2 S5-P2 (Seq-1),
+// §5.2 S5-P3 (Seq-2 partial writes / SInt) and §5.2 S5-P3 (Seq-3 init-less
+// and Bool registers):
 //
 //   SeqCore = combinational core  (CombCore, unchanged)
 //           + typed state variables (SeqReg list)
@@ -55,19 +56,43 @@
 //     already builds (eSIntLit, eSIntBin, eSIntResize, ...); an ordinary surface
 //     read of a register is still outside the slice (input-shape gap below).
 //
+// Seq-3 adds the reset-port-existence rule (design §2.3) for INIT-LESS
+// registers, plus the 1-bit Bool declaration forms:
+//
+//   * `createRegWidth` / `createOutRegWidth` (hBits w, no init) and
+//     `createSIntRegWidth` / `createSIntOutRegWidth` (hSInt w, no init) are
+//     state variables whose `SeqReg.init = None`. Whether they get a reset
+//     selector is decided ONCE PER DOMAIN, exactly as legacy does:
+//
+//         domain has >= 1 initialized register  => next = rst ? eVar q : body
+//         domain has NO initialized register    => no reset port, next = body
+//
+//     The first case is the "hold through reset" semantics (a register without
+//     an init must NOT be updated while the domain's reset holds, /not/ be
+//     cleared); the second case is the domain the legacy printer gives no
+//     reset port at all (design §2.3, probe case 7).
+//   * `createReg` / `createOutReg` are the bare 1-bit Bool declarations
+//     (`reg flag;` / `output reg flag`, no width, no init form exists). They are
+//     hBool state variables: the body is any typed Bool expression, printed as
+//     `flag <= <body>;` (or the reset ternary above when the domain has an init
+//     somewhere), and the declaration form keeps Bool's no-width spelling.
+//   * The `*Cd` declaration forms stay rejected: multi-domain printing is not in
+//     this slice (`seqScanRegDecl` still maps every `*Cd` form to seqRegBad), so
+//     a Cd register falls back to the legacy printer verbatim.
+//
 // The fold is carried on CoreBox values: a partial write's result width is a Nat
 // expression computed from the (ground) indices — definitionally equal to the
 // register width, but not syntactically — so the fold transports it with
 // coreBoxAt at each step instead of inventing an unsafe width cast.
 //
-// KNOWN INPUT-SHAPE GAP (documented in docs/hdl-seq-core-impl.md §2.2): a body
-// cannot read a register through an ordinary surface expression — the typed
-// converters (toCore*) do not accept create*Reg* leaves, so `r := r + 1` stays
-// a legacy `binary` node and toCore returns None => the whole module falls
-// back. A PRE-STATE read must be fed explicitly as typed core (the
-// `seqStateUInt` / `seqStateSInt` idioms in examples/hdl_seq_core.typort pack
-// `eVar "r"`). Enable conditions follow the same rule: they may read
-// inputs/wires and typed pre-state, never an ordinary register leaf.
+// REGISTER READS (closed by the reg-leaf widening, docs/hdl-seq-core-impl.md
+// §2.2): the typed converters (toCore*) now accept create*Reg* declaration
+// leaves, converting a register read to the plain atom `eVar name`. Every RHS
+// and every enable condition is evaluated in the PRE-STATE environment, so
+// `r := r + 1` and `when (r === 3) { ... }` lower directly: the `eVar r` is
+// the register's current-cycle value (nonblocking semantics), never an
+// updated one. The clock semantics of a register still live only on the
+// regAssign that drives it; the read side contributes no state of its own.
 //
 // The printer emits the canonical form of design §3.1: one nonblocking
 // assignment per register whose RHS top level is the reset ternary. The
@@ -80,19 +105,22 @@
 
 /// Reset selector of one state variable. `cond` is the effective reset
 /// predicate of the domain (`reset` for ActiveHigh, `!reset` for ActiveLow)
-/// and `value` is the reset value boxed at the register's HType. Seq-0 only
-/// produces literals here, but the box keeps the type honest for later
-/// slices (an init expression, or `eVar q` for hold-through-reset).
+/// and `value` is the reset value boxed at the register's HType: a literal for
+/// an initialized register, or `eVar q` for an init-less register whose domain
+/// has a reset (Seq-3: hold through reset, never clear).
 struct SeqReset {
     cond: TExpr hBool
     value: CoreBox
 }
 
 /// One state variable of a sequential core: a register declaration raised to
-/// the typed core. `ty` is the register's HType (Seq-0: hBits w), `dir` says
-/// whether the declaration was an internal reg or an `output reg` port, `cd`
-/// is the declaration's clock domain, and `init` is the reset value (Seq-0
-/// requires Some).
+/// the typed core. `ty` is the register's HType (hBool / hBits w / hSInt w),
+/// `dir` says whether the declaration was an internal reg or an `output reg`
+/// port, `cd` is the declaration's clock domain, and `init` is the reset
+/// value: `Some` for the `*Init` declarations (Seq-0/Seq-2 require a literal
+/// there), `None` for the init-less declarations Seq-3 accepts (`createRegWidth`,
+/// `createOutRegWidth`, `createSIntRegWidth`, `createSIntOutRegWidth`, and the
+/// bare Bool `createReg` / `createOutReg`).
 struct SeqReg {
     name: String
     ty: HType
@@ -514,10 +542,42 @@ def seqRegInitSInt(md: ModuleDef, n: String, w: Nat, iv: Expr, dir: SigDir): Opt
     }
 }
 
+/// Build an init-less hBits SeqReg (Seq-3): the declaration carries no reset
+/// value at all, so `init = None` and the DOMAIN decides whether the register
+/// gets a reset selector (`seqAnyInit`). Only the width discipline is shared
+/// with the init forms: a zero-width register is rejected.
+def seqRegNoInit(md: ModuleDef, n: String, w: Nat, dir: SigDir): Option[SeqReg] = match w {
+    case zero => None
+    case succ(_) => Some (SeqReg.mk(n, (hBits w), dir, md.cd, None))
+}
+
+/// Init-less SInt counterpart of seqRegNoInit (Seq-3).
+def seqRegNoInitSInt(md: ModuleDef, n: String, w: Nat, dir: SigDir): Option[SeqReg] = match w {
+    case zero => None
+    case succ(_) => Some (SeqReg.mk(n, (hSInt w), dir, md.cd, None))
+}
+
+/// Build the bare 1-bit Bool SeqReg (Seq-3) from `createReg` / `createOutReg`.
+/// Bool has no width and no surface init form, so the register is always
+/// init-less and declared as `reg name;` / `output reg name`.
+def seqRegBool(md: ModuleDef, n: String, dir: SigDir): SeqReg =
+    SeqReg.mk(n, hBool, dir, md.cd, None)
+
+/// Adapter from a builder's Option[SeqReg] to the declaration scan result,
+/// kept separate so each declaration arm stays a ONE-level match (the prelude
+/// parser loses brace tracking past ~5 nested matches).
+def seqRegScanOf(o: Option[SeqReg]): SeqRegScan = match o {
+    case None => seqRegBad
+    case Some(r) => seqRegGood r
+}
+
 /// Classify one statement as a register declaration. The supported *Init forms
 /// (hBits and, since Seq-2, SInt; internal or output) build a SeqReg; every
-/// other register form (in particular the no-init forms) is seqRegBad; all
-/// non-register nodes are seqNotReg.
+/// other register form is seqRegBad. Seq-3 also accepts the init-less forms
+/// (`createRegWidth` / `createOutRegWidth` for hBits w, `createSIntRegWidth` /
+/// `createSIntOutRegWidth` for hSInt w) and the bare Bool declarations
+/// (`createReg` / `createOutReg`); the `*Cd` forms stay rejected because the
+/// slice prints a single domain only. All non-register nodes are seqNotReg.
 def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
     case createRegWidthInit(n, w, iv) => match seqRegInit(md, n, w, iv, dInternal) {
         case None => seqRegBad
@@ -535,6 +595,14 @@ def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
         case None => seqRegBad
         case Some(r) => seqRegGood r
     }
+    // Seq-3: init-less declarations (no reset value; the domain decides whether
+    // a reset selector applies) and the bare 1-bit Bool forms.
+    case createReg(n) => seqRegGood (seqRegBool md n dInternal)
+    case createOutReg(n) => seqRegGood (seqRegBool md n dOut)
+    case createRegWidth(n, w) => seqRegScanOf (seqRegNoInit md n w dInternal)
+    case createOutRegWidth(n, w) => seqRegScanOf (seqRegNoInit md n w dOut)
+    case createSIntRegWidth(n, w) => seqRegScanOf (seqRegNoInitSInt md n w dInternal)
+    case createSIntOutRegWidth(n, w) => seqRegScanOf (seqRegNoInitSInt md n w dOut)
     case _ => match seqRegDeclName e {
         case Some(_) => seqRegBad
         case None => seqNotReg
@@ -770,6 +838,10 @@ def seqRstEff(cd: ClockDomain): TExpr hBool = match cd.resetPolarity {
 
 /// Does any state variable in this domain carry a reset value? The domain has
 /// a reset port / reset branch iff it does (design §2.3, faithful to legacy).
+/// This is the ONE reset-port-existence predicate of the slice: a module with a
+/// single domain has at most one reset port, so an init-less register gets the
+/// hold-through-reset selector exactly when some other register in the same
+/// domain has an init, and gets NO selector when none does (Seq-3).
 def seqAnyInit(regs: List[SeqReg]): Boolean = match regs {
     case lnil => false
     case lcons(r, t) => match r.init {
@@ -863,9 +935,10 @@ def seqFoldBox(upds: List[SeqUpd], cur: CoreBox): Option[CoreBox] = match upds {
 /// `eVar q` (hold), then transported from the fold's final box to the
 /// register's declared HType (the ground-width transport described on
 /// seqBitsWriteExpr); a failed transport rejects the module. The reset selector
-/// is present iff the domain has any reset value, and its value is the
-/// register's init (or `eVar q` — hold through reset — for a register without
-/// one).
+/// is present iff the domain has any reset value (`hasRst`), and its value is
+/// the register's init — or `eVar q` (hold through reset) for a register
+/// without one, which is exactly the Seq-3 rule: an init-less register is
+/// never updated while the domain's reset holds, and never cleared either.
 def seqNextOf(r: SeqReg, upds: List[SeqUpd], hasRst: Boolean): Option[SeqNext] =
     match seqFoldBox upds (corePack (eVar[r.ty] r.name)) {
         case None => None

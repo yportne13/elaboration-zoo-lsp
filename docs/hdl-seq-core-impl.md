@@ -1,25 +1,30 @@
-# HDL SeqCore Seq-0 + Seq-1 + Seq-2：顺序核心的实体化（lowering + canonical printer）
+# HDL SeqCore Seq-0 + Seq-1 + Seq-2 + Seq-3：顺序核心的实体化（lowering + canonical printer）
 
-> **task-15**（Seq-0）· **task-18**（Seq-1）· **task-20**（Seq-2）· 2026-12-23 · Seq-2 起点 HEAD `f8309309`。
+> **task-15**（Seq-0）· **task-18**（Seq-1）· **task-20**（Seq-2）· **task-23**（Seq-3）· 2026-12-23 ·
+> Seq-3 起点 HEAD `ba4e2e30`（寄存器叶子已扩宽，见 task-22）。
 > 设计依据：`docs/hdl-seq-core-design.md` §2（SeqCore 类型）、§2.3/§2.4（位手术 + when 折叠 + hold fallback）、
-> §3（打印规则）、§5.1（Seq-0）、§5.2 S5-P2（Seq-1）、**§5.2 S5-P3（Seq-2：部分写 + SInt + out-reg）**、
-> §2.7（ValidSeqCore）。本文只记录**已落地**的部分与**实测**数据；未做的语义定理在 §7 明确列出。
-> 被否掉的寄存器叶子实验见 `docs/hdl-reg-leaf-experiment-rejected.md`（与本文 §2.2 的输入形态限制直接相关）。
+> §3（打印规则）、§5.1（Seq-0）、§5.2 S5-P2（Seq-1）、**§5.2 S5-P3（Seq-2：部分写 + SInt；Seq-3：无初值 +
+> Bool + out-reg）**、§2.7（ValidSeqCore）。本文只记录**已落地**的部分与**实测**数据；未做的语义定理在 §7 明确列出。
+> 被否掉的寄存器叶子实验见 `docs/hdl-reg-leaf-experiment-rejected.md`（该实验的结论已在 task-22 反转：
+> 寄存器声明叶子现在是 typed-core 叶子，body/条件可以直接读自己的寄存器 = PRE-STATE）。
 
 ## 0. 交付物与一句话结论
 
 | 文件 | 行数 | 内容 |
 |---|---|---|
-| `src/prelude/hdl/hdl-seq-core.typort`（新，task-15 建；task-18/20 扩展） | 1283 | `SeqReg`/`SeqReset`/`SeqNext`/`SeqCore`/`SeqUpd`/`SeqUpdKind`/`SeqLhs` + `lowerSeqCore`/`seqVL`/`moduleTreeVLFromSeqCore` + 校验/扫描/折叠/打印 helper |
-| `examples/hdl_seq_core.typort`（新，task-15 建；task-18/20 扩展） | 269 | 16 个 case：Seq-0 计数器 / 数据寄存器 / 纯组合对照；Seq-1 when / when+otherwise / when+elsewhen；**Seq-2 部分写（bit+slice）、gated 部分写、SInt 累加器、内部 SInt 寄存器、SInt literal 体**；回退：无初值、when body 读寄存器、when 条件读寄存器、**非 literal 下标的部分写、SInt 部分写** |
-| `tests/hdl_seq_core_tests.rs`（新，task-15 建；task-18/20 扩展） | 411 | 19 个测试：打印形状（Seq-0/1 + Seq-2 的 bitsWrite 拼接 / gated hold / SInt signed 声明 / 端口不丢失）、ANF/复位三目位置、组合对照、六类回退、L13a 无 ERROR |
+| `src/prelude/hdl/hdl-seq-core.typort`（新，task-15 建；task-18/20/23 扩展） | 1357 | `SeqReg`/`SeqReset`/`SeqNext`/`SeqCore`/`SeqUpd`/`SeqUpdKind`/`SeqLhs` + `lowerSeqCore`/`seqVL`/`moduleTreeVLFromSeqCore` + 校验/扫描/折叠/打印 helper |
+| `examples/hdl_seq_core.typort`（新，task-15 建；task-18/20/23 扩展） | 440 | 27 个 case：Seq-0 计数器 / 数据寄存器 / 纯组合对照；Seq-1 when / when+otherwise / when+elsewhen；Seq-2 部分写（bit+slice）、gated 部分写、SInt 累加器、内部 SInt 寄存器、SInt literal 体；**Seq-3 无初值-有复位（hold-through-reset）、无初值-无复位、Bool 内部寄存器、Bool out-reg、无初值 SInt out-reg、1-bit 宽度形态 out-reg**；回退：额外时钟域、when body/条件读寄存器（已支持）、非 literal 下标、SInt 部分写、**mem、宽度不匹配的部分写值、时钟断言、实例、用户声明 clk 的 compat 形态** |
+| `tests/hdl_seq_core_tests.rs`（新，task-15 建；task-18/20/23 扩展） | 671 | 30 个测试：打印形状（Seq-0/1/2 + Seq-3 的复位三目 / 无复位形态 / Bool 无宽度声明 / out-reg 端口不重复）、ANF/复位三目位置、组合对照、**十类回退**、L13a 无 ERROR |
 
 > 装载点（task-15 落地、未变）：`src/L13_namespace/mod.rs` 与 `src/L13a_hybrid/prelude.rs` 的 `PRELUDE_HDL`
 > 末尾各追加一条 `hdl-seq-core` entry（两引擎同一顺序、同一份文件）。
 
 **结论：** Seq-0 的 lowering/canonical 打印/逐字回退、Seq-1 的 when/elsewhen/otherwise 使能折叠
-（`foldl (en,v). eMux en v acc` + 显式 hold fallback），以及 Seq-2 的**静态部分写**（`bitsWrite` =「未动的高位段, v, 未动的低位段」）
-与 **SInt 寄存器**（同 literal 初值纪律，typed SInt 次态体，`reg signed`/`output reg signed`）均已落地并通过全部验证。
+（`foldl (en,v). eMux en v acc` + 显式 hold fallback）、Seq-2 的**静态部分写**（`bitsWrite` =「未动的高位段, v, 未动的低位段」）
+与 **SInt 寄存器**（同 literal 初值纪律，typed SInt 次态体，`reg signed`/`output reg signed`），以及 Seq-3 的
+**无初值寄存器复位端口规则**（同域有初值 ⇒ `rst ? eVar q : body`（复位期间保持）；整域无初值 ⇒ 无复位端口、次态就是 body）、
+**Bool 寄存器**（`reg flag;` / `output reg flag`，次态 typed hBool）与 **out-reg 全覆盖**
+（`createOutReg`/`createOutRegWidth`/`createSIntOutRegWidth` 及其 `*Init` 形态）均已落地并通过全部验证。
 **语义保持性（`seqStep`/`seqReset`/trace、设计 §4 的 S1–S8）仍不在本切片，本文不做任何“已证”声称。**
 
 设计 §5.1/§5.2 的验收对照：
@@ -28,8 +33,10 @@
 |---|---|---|
 | 1 | 探针 `l13a check examples/hdl_seq_core_probe.typort --full-prelude --json` → Ok | **√ 复跑 Ok**（209 行观测输出与设计 §1.5 一致） |
 | 2 | 新 example 里 `SeqCore` 的 body/reset 与 legacy 文本的 **rfl 语义合同** | **未做**（需要 §2.6 的 `seqStep`/`seqEval` 语义层，见 §7）；本切片给的是**结构性** rfl：`lowerSeqCore` 成功/拒绝判定 + 回退文本相等 |
-| 3 | `str_eq (moduleTreeVLFromSeqCore m) <期望文本> = true` 的整段 golden rfl | **部分**：回退路径有整段 `str_eq` rfl（6 条）；成功路径用测试的打印形状断言（bitsWrite 拼接、折叠 mux、复位三目、ANF 位于 always 外、signed 声明等），未把整段 golden 写成 rfl |
-| 4 | 切片外 module 逐字回退的 rfl 证明 | **√**（6 个回退 case 的 `str_eq ... = true` 都是 rfl，测试断言无 `cv*` 泄漏） |
+| 3 | `str_eq (moduleTreeVLFromSeqCore m) <期望文本> = true` 的整段 golden rfl | **部分**：回退路径有整段 `str_eq` rfl（8 个回退 case）；成功路径用测试的打印形状断言（bitsWrite 拼接、折叠 mux、复位三目、无复位形态、Bool 无宽度声明、ANF 位于 always 外、signed 声明等），未把整段 golden 写成 rfl |
+| 4 | 切片外 module 逐字回退的 rfl 证明 | **√**（10 个回退 case 的 `str_eq ... = true` 都是 rfl，测试断言无 `cv*` 泄漏） |
+| 5 | Seq-3 两条复位存在性分支都钉住 | **√**（`seqNoInitHold` 打印 `q <= (reset ? q : d);` 且有 reset 端口；`seqNoInitBare` 无 reset 端口/无边沿/无三目） |
+| 6 | Bool 声明形态 + out-reg 端到端 | **√**（`reg flag;` 无宽度、`output reg flag` 端口即声明、无初值 SInt out-reg、1-bit 宽度形态 out-reg 的 `[0:0]` 声明） |
 
 ## 1. 落点与 API
 
@@ -39,7 +46,7 @@
 `coreVChildMods` 与 `hdl-core` 的 `TExpr`/converters/`coreBoxAt`/`tExprBaseName`，因此**追加在两份 `PRELUDE_HDL` 的末尾**（设计 §5.3）。
 两处都是**单行 entry**，顺序一致；`hdl-seq-core` 之前的所有文件、之后只有 `show`。
 
-### 1.2 新增 API（task-15 建立；task-18/20 只扩展内部形状）
+### 1.2 新增 API（task-15 建立；task-18/20/23 只扩展内部形状与声明表）
 
 ```typort
 struct SeqReg   { name; ty: HType; dir: SigDir; cd: ClockDomain; init: Option[CoreBox] }
@@ -66,7 +73,13 @@ struct SeqLhs { name: String; kind: SeqLhsKind }
 
 `enable = None` 是无条件写；`Some en` 是该条写语句从 tree 原样带出的**完整 flat 使能条件**
 （`when` 嵌套 → `inner && outer`，`elsewhen` → `cond && !prev`，`otherwise` → `!prev`）。
-`SeqReset.cond` 仍是该域的有效复位谓词（ActiveHigh → `eVar reset`），`value` 是初值按 `SeqNext.ty` 打包。
+`SeqReset.cond` 仍是该域的有效复位谓词（ActiveHigh → `eVar reset`），`value` 是初值按 `SeqNext.ty` 打包；
+Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位时的“复位期间保持”）。
+
+`SeqReg.init : Option[CoreBox]` 自 Seq-3 起是**两个分支**：`Some` = `*Init` 声明的 literal 初值；
+`None` = 无初值声明（`createRegWidth` / `createOutRegWidth` / `createSIntRegWidth` /
+`createSIntOutRegWidth`，以及 Bool 的 `createReg` / `createOutReg`）。**`init = None` 不代表没有复位**：
+复位由**域**决定（§2.3）。
 
 ### 1.3 为什么从 `md.expr` 重读组合部分
 
@@ -87,8 +100,10 @@ struct SeqLhs { name: String; kind: SeqLhsKind }
 | 维度 | 接受 |
 |---|---|
 | 时钟域 | 只有 `md.cd` 一个域；`Async` + `RisingEdge` + `ActiveHigh`（入口先查 `seqDomainSupported`） |
-| 寄存器声明 | `createRegWidthInit` / `createOutRegWidthInit`（hBits）与 **`createSIntRegWidthInit` / `createSIntOutRegWidthInit`（hSInt，Seq-2）**，`w ≥ 1` |
-| 初值 | **必须是 `literal(v)`**；hBits 走 `toCore[hBits w]`（`eBitsLit`），hSInt 走 `toCore[hSInt w]`（`eSIntLit`）；reset 文本打成 sized literal（`4'd3` / `8'd5`） |
+| 寄存器声明 | `createRegWidthInit` / `createOutRegWidthInit`（hBits）与 **`createSIntRegWidthInit` / `createSIntOutRegWidthInit`（hSInt，Seq-2）**；**Seq-3 追加无初值形态 `createRegWidth` / `createOutRegWidth`（hBits w）与 `createSIntRegWidth` / `createSIntOutRegWidth`（hSInt w）**；一律 `w ≥ 1` |
+| Bool 声明 | **Seq-3：`createReg`（内部 `reg name;`）与 `createOutReg`（`output reg name`）→ hBool 状态变量，无初值形式** |
+| 初值 | `*Init` 形态：**必须是 `literal(v)`**；hBits 走 `toCore[hBits w]`（`eBitsLit`），hSInt 走 `toCore[hSInt w]`（`eSIntLit`）；reset 文本打成 sized literal（`4'd3` / `8'd5`）。**无初值形态：`init = None`，是否带复位选择子按域判定（§2.3）** |
+| 复位存在性 | **Seq-3：域里只要有一个 `*Init` 寄存器 ⇒ 该域有复位端口，所有无初值寄存器写 `rst ? eVar q : body`；整域无初值 ⇒ 无复位端口、次态就是 body**（`seqAnyInit` / `seqVHasRst`） |
 | 时钟赋值 | 每个寄存器**至少一条**时钟赋值；LHS 可为整寄存器，或 **hBits 寄存器的静态位选/片选（Seq-2）**；每条可无条件，或由 `when`/`elsewhen`/`otherwise` 包裹（可与部分写混用） |
 | 部分写的下标 | `bitsel(regDecl, literal i)` / `partsel(regDecl, literal hi, literal lo)` 且 `literal` 的 Nat 经 `nat_is_ground` 判定为 ground；要求 `lo ≤ hi < w`（V12′） |
 | 部分写的值 | bit 写：RHS 经 `toCoreBool` 再 `eWord1`（恰好 1 位）；slice 写：RHS 经 `toCore[hBits (hi-lo+1)]`（恰好跨度位宽） |
@@ -111,15 +126,16 @@ struct SeqLhs { name: String; kind: SeqLhsKind }
 | **非 literal / 非 ground 下标的位选、片选写** | `seqLhsOfExpr` 的 `seqGroundLit` 返回 `None` ⇒ `seqUpdBad` ⇒ 回退（绝不当静态位段猜） |
 | **SInt 寄存器上的部分写** | `seqLhsOfKind` 只在 `hBits` 上建 `seqUpdPart`，`hSInt` 返回 `None` ⇒ 回退 |
 | **越界/反向的位段**（`hi ≥ w` 或 `lo > hi`） | `seqIdxOK` false ⇒ 回退 |
-| 部分写 RHS 无法按跨度宽度转换 | `toCoreBool`/`toCore[hBits span]` = `None` ⇒ 回退 |
+| 部分写 RHS 无法按跨度宽度转换（**宽度不匹配**，如位段 2 位而 RHS 3 位） | `toCoreBool`/`toCore[hBits span]` = `None` ⇒ 回退，绝不截位（示例 `seqLegacyPartWide` 钉住） |
 | 寄存器一次都没被写 | `seqRegsHaveUpd` false ⇒ `None`（V8） |
 | `when` 的 RHS 不能按寄存器 HType 转 typed core | `toCore[r.ty]` = `None` ⇒ 拒绝 |
 | `when` 的条件不能转 typed Bool | `seqCondOf` = `None` ⇒ 拒绝 |
 | `createMem` / `memWrite` / `assertExpr(Cd)` / `bbMarkerExpr` / `instance(WithPorts)` | `seqStmtRejected` |
 | `createInOut` / `createInOutWidth` / `createSIntInOutWidth` | `seqStmtRejected` |
 | `tcore` 作为顶层语句 | `seqStmtRejected`（语句位置出现 tcore 不可分类） |
-| 非 `*Init` 的寄存器（`createReg`/`createRegWidth`/`createOutReg*`/`createSIntReg*`/…） | `seqScanRegDecl` → `seqRegBad`（无初值形态一律拒绝） |
-| 初值非 `literal`（如 `regInit(a+1)`）、宽度 0 | `seqRegInit`/`seqRegInitSInt` → `seqRegBad` |
+| ~~非 `*Init` 的寄存器一律拒绝~~ | **已支持（Seq-3）**：`createReg`/`createOutReg`（Bool）与 `createRegWidth`/`createOutRegWidth`/`createSIntRegWidth`/`createSIntOutRegWidth`（无初值）都建 `SeqReg(init=None)`；`*Cd` 声明仍按本表第 1 行拒绝 |
+| 初值非 `literal`（如 `regInit(a+1)`）、宽度 0 | `seqRegInit`/`seqRegInitSInt`/`seqRegNoInit`/`seqRegNoInitSInt` → `seqRegBad` |
+| **用户自己声明 `clk`/`reset` 端口（compat 形态）** | `seqSigNamesReserved`（V6）⇒ `seqCoreValid` false ⇒ 回退（示例 `seqLegacyUserClk` 钉住） |
 | `assign` 到寄存器名（compat `always @(*)` 形态） | `coreRecordStmt` 的 `coreAssignLhsName` 拒收 ⇒ `supported=false` ⇒ `None` |
 | 组合 def 读未声明名字、多驱动、组合环 | coreRecordStmt/校验 ⇒ `None` |
 | ~~when body / when 条件直接读寄存器~~ | **已支持（切片 3）**：寄存器读是组合叶子，typed 转换器接受 `create*Reg*`；见 `docs/hdl-reg-leaf-experiment-rejected.md` |
@@ -199,7 +215,20 @@ bitsWrite(cur, hi, lo, v) =
   （`! X → eNot`、`X && Y → eAnd`），不重排、不化简。
 - **多个无条件写**：合法（Verilog 块内 last-wins），fold 会保留最后一条的值（前面的被覆盖）。这是语义正确的，不发明诊断。
 
-### 3.1 实测打印（Seq-2 的两个代表 case）
+**复位选择子按域生成（Seq-3，设计 §2.3）：**
+
+```text
+hasRst(domain) = 域里至少一个 r.init = Some _        // seqAnyInit
+next(q)        = hasRst ? eMux (rstEff cd) (r.init ?? eVar q) body
+                         : body                    // 整域无初值 ⇒ 没有复位端口
+```
+
+`seqNextOf` 只查 `hasRst`，复位值取 `init`（有）或 `eVar q`（无），
+所以同一条方程同时覆盖“有初值选初值”“无初值保持”。“复位期间清零”在这个实现里**构造不出来**
+（无初值分支的 box 只可能是 `eVar q`）。测试 `seq_core_holds_an_init_less_register_through_the_domain_reset` 钉住三目，
+`seq_core_prints_a_reset_less_domain_without_any_reset_port` 钉住“无复位端口 + 无三目”。
+
+### 3.1 实测打印（Seq-2 的两个代表 case；Seq-3 形态见 §3.2）
 
 `seqPart`（`init 0`；`r[0] := x` 后 `r.slice[2,1] := y`）——第一条 update 的 `bitsWrite` 是「未动的 r[3:1] + x」，
 第二条在该**折叠结果**上再拼「未动的 cv2[3] + y + 未动的 cv2[0]」：
@@ -243,6 +272,62 @@ end
 > 因此 N 条部分写的 body 里折叠链会被重复 ANF 约 2^N 次（example 的 2 条 update 已可见 `r[3:1]`/`x` 的第二次拷贝）。
 > 语义正确；性能/文本预算另开切片（设计风险 19）。
 
+### 3.2 实测打印（Seq-3 的代表形态）
+
+`seqNoInitHold`（域里 `r` 有 `init 3`、`q` 无初值）——**复位端口存在，`q` 复位期间保持**：
+
+```verilog
+  reg [3:0] q;
+  assign qCopy = q;
+  always @(posedge clk or posedge reset) begin
+    r <= (reset ? 4'd3 : d);
+    q <= (reset ? q : d);      // 无初值：复位期间保持，绝不清零
+  end
+```
+
+`seqNoInitBare`（整域无初值）——**没有复位端口、没有复位边、没有三目**：
+
+```verilog
+module seqNoInitBare (
+  input wire [3:0] d,
+  output reg [3:0] q,
+  input wire clk          // 没有 reset
+);
+  always @(posedge clk) begin
+    q <= d;
+  end
+endmodule
+```
+
+`seqBoolHold`（`reg flag = Bool;` + `when en { flag := a }`，同域 `r` 有初值）——**Bool 寄存器无宽度 + hold-through-reset**：
+
+```verilog
+  reg flag;
+  assign flagOut = flag;
+  wire cv1;
+  assign cv1 = (en ? a : flag);
+  always @(posedge clk or posedge reset) begin
+    flag <= (reset ? flag : cv1);
+  end
+```
+
+`seqBoolOutBare`（`output reg flag = Bool;`，整域无初值）——**端口行即声明，无重复 wire/reg**：
+
+```verilog
+module seqBoolOutBare (
+  input wire en,
+  input wire a,
+  output reg flag,         // 无宽度，端口行就是声明
+  input wire clk
+);
+  wire cv0;
+  assign cv0 = (en ? a : flag);
+  always @(posedge clk) begin
+    flag <= cv0;
+  end
+endmodule
+```
+
 ## 4. 打印规则（canonical form，设计 §3.1）
 
 每个寄存器**一条**非阻塞赋值，RHS 顶层是复位三目；组合 def 与所有次态 body（含 when 折叠出的 mux 链、
@@ -252,12 +337,14 @@ always 体内只剩三目与原子名。
 | 元素 | 文本 | 说明 |
 |---|---|---|
 | 组合端口/内部 wire | 沿用 `coreVPorts`/`coreVInners`/`coreVDefs` | 与 comb printer 同一套 helper（hSInt 自动 `wire signed`） |
-| `output reg` 端口 | `  output reg [w-1:0] name`；SInt：`  output reg signed [w-1:0] name` | 端口行即声明，不再重复打 `reg` |
-| 内部 reg | `  reg [w-1:0] name;`；SInt：`  reg signed [w-1:0] name;` | dInternal，与 legacy `collectRegLines` 同形 |
+| `output reg` 端口 | `  output reg [w-1:0] name`；SInt：`  output reg signed [w-1:0] name`；**Bool：`  output reg name`（无宽度）** | 端口行即声明，不再重复打 `reg`；**Seq-3：Bool out-reg 的端口行就是唯一声明** |
+| 内部 reg | `  reg [w-1:0] name;`；SInt：`  reg signed [w-1:0] name;`；**Bool：`  reg name;`（无宽度）** | dInternal，与 legacy `collectRegLines` 同形；**Seq-3 的 `createReg` 就是这一行** |
 | 时钟端口 | `  input wire <clockName>` | 每个顺序 module 一条（追加到端口表末尾） |
-| 复位端口 | 该域至少一个初值时 `  input wire <resetName>` | 无初值域没有复位端口（忠实 legacy；lowering 只产出全初值） |
+| 复位端口 | 该域至少一个初值寄存器时 `  input wire <resetName>` | **整域无初值 ⇒ 没有复位端口**（忠实 legacy；`seqVHasRst` 按 `SeqNext.reset` 判定） |
 | always 头 | `  always @(<edge> <clk> or <rstEdge> <rst>) begin` | `Async` 才含复位边；`Sync` 只在时钟沿采样复位 |
 | 有初值 | `    name <= (<rstCond> ? <sizedInit> : <bodyAtom>);` | 初值 sized（`8'd7`），不再是无宽 `7` |
+| **无初值 + 同域有复位** | `    name <= (<rstCond> ? name : <bodyAtom>);` | 复位期间**保持**（三目 false 臂 = 寄存器自己）；Seq-3 |
+| **整域无复位** | `    name <= <bodyAtom>;` | `always @(posedge clk)`，没有复位边、没有三目；Seq-3 |
 | 组合 def | `  assign name = <atom>;` | 沿用 comb printer |
 | **when 折叠的 body** | `  assign cv<k> = (<en> ? <v> : <cur>);` 链，最后 `name <= (rst ? init : cv<k>);` | 后写的 mux 在外层；false 臂逐层回落到寄存器（hold） |
 | **部分写的 body** | `  assign cv<k> = { <high>, <v>, <low> };`（边界段省略） | 未动的段来自 `eVar r`/折叠结果，绝不整宽覆盖 |
@@ -286,7 +373,7 @@ IEEE 1364 不保证先后；若 `assign t = reset ? init : cv0; always … q <= 
 | V6 | clk/rst 不在值端口；comb defs/body 不读它们 | `seqSigNamesReserved`/`seqRegNamesReserved` + `seqDefReadsClean`/`seqNextReadsClean` |
 | V7 | 域按 (clockName, resetName) 去重；不一致回退 | 单域构造；`seqDomainEq`（全 5 字段）拒收手工多域 |
 | V8 | 每个 reg **至少一条** update；update 目标已由 `seqUpdOf` 限定为 reg | `seqRegsHaveUpd` |
-| V9 | 单域 / Async / RisingEdge / ActiveHigh / 全 `*Init` / hBits+hSInt / 无 `*Cd` | `seqDomainSupported` + `seqScanRegDecl` |
+| V9 | 单域 / Async / RisingEdge / ActiveHigh / **hBits+hSInt+hBool，`*Init` 与 Seq-3 无初值形态均可** / 无 `*Cd` | `seqDomainSupported` + `seqScanRegDecl`（Bool：`createReg`/`createOutReg`；无初值 hBits/SInt 四种；`*Cd` 仍 `seqRegBad`） |
 | V10 | 无 mem/assert/instance/inout/组合 when/未知节点 | `seqStmtRejected` + `seqClockWhen` 分流 |
 | V11 | `cv<k>` 临时名不与任何用户 sig/reg/clk/rst 名冲突 | `seqVTempCollision` ⇒ 冲突则 `None`（不做 ρ-renaming） |
 | V12′ | **部分写**：`lo ≤ hi < w`，值宽恰 `hi-lo+1`（bit 写 = `eWord1 b`；slice 写 `toCore[hBits span]`）；整写：值按 `r.ty` | `seqIdxOK` + `seqUpdKindOf` + `seqBitsWrite` 再查（防手工 SeqUpd） |
@@ -298,7 +385,7 @@ IEEE 1364 不保证先后；若 `assign t = reset ? init : cv0; always … q <= 
 
 ```text
 $ cargo build --features l13a --bin l13a
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.56s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.55s
 ```
 
 ### 6.2 example（L13a，full prelude）
@@ -306,7 +393,7 @@ $ cargo build --features l13a --bin l13a
 ```text
 $ target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
 {"file":"examples/hdl_seq_core.typort","parse_errors":0,"verdict":"Ok","error":""}
-（stdout 16 段；6 条 Seq-0/1 的 rfl 合同 + 9 条 Seq-2 的 rfl 合同全部通过）
+（stdout 27 段；35 条 rfl 合同全部通过：19 条 lowering/组合对照判定 + 8 对回退判定与逐字文本相等；`[hdl]` 警告 0 条）
 ```
 
 ### 6.3 回归探针（未被改坏）
@@ -316,21 +403,26 @@ $ target/debug/l13a.exe check examples/hdl_seq_core_probe.typort --full-prelude 
 {"parse_errors":0,"verdict":"Ok","error":""}   （209 行输出，设计 §1.5 的 11 个 case 不变）
 ```
 
+```text
+$ target/debug/l13a.exe check examples/hdl/01-basics.typort --full-prelude --json
+{"parse_errors":0,"verdict":"Ok","error":""}
+```
+
 ### 6.4 新测试套件
 
 ```text
 $ cargo test --test hdl_seq_core_tests
-test result: ok. 19 passed; 0 failed; 0 ignored; … finished in 8.58s
+test result: ok. 30 passed; 0 failed; 0 ignored; … finished in 35.80s
 ```
 
 ### 6.5 L13a examples gate / core printer 套件
 
 ```text
 $ cargo test --test hdl_l13a_examples_gate
-test result: ok. 1 passed; 0 failed; 0 ignored; … finished in 42.64s
+test result: ok. 1 passed; 0 failed; 0 ignored; … finished in 50.05s
 
 $ cargo test --test hdl_core_printer_tests
-test result: ok. 10 passed; 0 failed; 0 ignored; … finished in 13.73s
+test result: ok. 10 passed; 0 failed; 0 ignored; … finished in 4.62s
 ```
 
 ### 6.6 Reference 兼容（同一 prelude，L13 Reference 引擎）
@@ -339,11 +431,11 @@ test result: ok. 10 passed; 0 failed; 0 ignored; … finished in 13.73s
 $ $env:RUST_MIN_STACK='67108864'
 $ cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir
 test L13_namespace::legacy_tests::test_examples_hdl_dir ... ok
-test result: ok. 1 passed; 0 failed; 0 ignored; 1538 filtered out; finished in 146.97s
+test result: ok. 1 passed; 0 failed; 0 ignored; 1538 filtered out; finished in 75.16s
 ```
 
 这一条是**决定性**的：Reference 引擎装载同一份 `PRELUDE_HDL`（含 Seq-2 新增的 `SeqUpdKind`/`SeqLhs`/`seqBitsWriteExpr`/
-`nat_is_ground` 下标判定等声明），随后逐个跑 `examples/hdl/*.typort`（28 个）。
+`nat_is_ground` 下标判定，以及 **Seq-3 新增的 `seqRegNoInit`/`seqRegNoInitSInt`/`seqRegBool`/`seqRegScanOf` 与六个新声明 arm**），随后逐个跑 `examples/hdl/*.typort`（28 个）。
 **Seq-2 期间实测过一次 Reference 兼容回归并已修掉**：`def seqIdxOK(w,hi,lo) = nat_lt hi w && (...)` 在 Reference 里按
 “infix 比 juxtaposition 结合更紧”解析成 `nat_lt hi (w && ...)`（报 `'w': Nat has no object '&&'`），
 改为 `(nat_lt hi w) && (...)` 后 Reference 装载恢复；装齐后本测试通过。
@@ -353,7 +445,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 1538 filtered out; finished in 1
 ```text
 $ $env:RUST_MIN_STACK='67108864'
 $ cargo test --lib L13_namespace::
-test result: ok. 602 passed; 0 failed; 13 ignored; 0 measured; 924 filtered out; finished in 251.26s
+test result: ok. 602 passed; 0 failed; 13 ignored; 0 measured; 924 filtered out; finished in 151.94s
 ```
 
 602/0/13 与基线一致（Elapsed 偏大是并行 agent 在同一工作树编译/跑测试所致，不是 prelude 退化）。
@@ -372,11 +464,15 @@ FULL lib gate 最终跑分 **602 passed / 0 failed / 13 ignored**，与基线一
    body 或使能条件里直接写寄存器（`r := r + 1`、`when (r === 3)`）能进 typed core / SeqCore；
    `seqStateUInt`/`seqStateSInt` 已从 example 删除，自然写法与手工 typed 版输出逐字相同。
 3. **初值只接受 `literal`。** `sizedLiteral` 不被 `toCore` 接受；`regInit(expr)`（任意 Expr 初值）一律 `None` 回退。
-4. **部分写的下标必须 ground literal。** `literal` 里夹带 dangling/computed Nat（模块/impl 参数残留、`~0` 这类表达式）一律回退。
+   无初值形态（Seq-3）没有初值可转，因此不受这条影响；它们是否带复位只由域决定。
+4. **部分写的下标必须 ground literal，RHS 宽度必须恰等于位段宽度。** `literal` 里夹带 dangling/computed Nat（模块/impl 参数残留、`~0` 这类表达式）一律回退；自然的 `r.slice[2,1] := y` 在 surface 上就过不了宽度转换，手工构造的宽度不匹配 `regAssign(partsel(...))` 也在 lowering 里回退（绝不截位）。
 5. **SInt 部分写不支持。** `s.slice[hi,lo] := y` 是合法的 hdl 表面形态，但 Seq-2 只对 hBits 建模位手术；SInt 回退（不猜符号位处理）。
 6. **`bitsWrite` 无 CSE，文本按部分写条数平方级膨胀（~2^N）。** 语义正确；性能/文本预算另切片（设计风险 19）。
-7. **切片边界**：单域 / Async / RisingEdge / ActiveHigh；无 Bool 寄存器；无无初值寄存器；无 `*Cd`；
+7. **切片边界**：单域 / Async / RisingEdge / ActiveHigh；`*Cd` 声明与 `regAssignCd` 一律回退；
    无 mem/assert/blackbox/instance/inout/组合 when/Verilog-compat/initial；out-reg 必须被写（V8）。
+   **Seq-3 已覆盖**：无初值 hBits/SInt（内部/out-reg）与 Bool（`createReg`/`createOutReg`）。
+   **仍未覆盖**：Bool 的 `init` 表面形态（`output reg b = Bool init v` → `createOutRegWidthInit(_,1,_)`，
+   ty 是 hBits 1，只接受 hBits-1 的 RHS；Bool 类型的 RHS（`eVar hBool`）没有到 hBits 1 的隐式转换，所以这类 module 回退）。
 8. **无诊断原因枚举。** `lowerSeqCore` 只给 `Option`，回退原因是设计 §7.4-6 的 `SeqUnsupported` 枚举（未做）；
    用户看到的仍是“和以前一样”的 legacy 文本。
 9. **`seqVL` 的复位条件只用 atom 文本。** `SeqReset.cond` 只接受 `eVar`/`eNot eVar`/`eBool`（`seqVBoolAtom`），从不 ANF；
@@ -389,7 +485,7 @@ FULL lib gate 最终跑分 **602 passed / 0 failed / 13 ignored**，与基线一
 
 ## 8. 工作树说明
 
-task-20 只改 4 个路径：`src/prelude/hdl/hdl-seq-core.typort`、`examples/hdl_seq_core.typort`、
+task-23 只改 4 个路径：`src/prelude/hdl/hdl-seq-core.typort`、`examples/hdl_seq_core.typort`、
 `tests/hdl_seq_core_tests.rs`、`docs/hdl-seq-core-impl.md`（本文件）。未提交、未 push。
 工作树内并行 agent 改 `src/prelude/hdl/hdl-core.typort` / `hdl-check*.typort` / `hdl-verilog.typort` 与各自测试；
 本任务未触碰、也未回退这些文件。验证期间曾因 Seq-2 的一行 Reference 不兼容写法（`nat_lt hi w && ...`）短暂让
@@ -401,6 +497,7 @@ full prelude 在 Reference 下装载失败，已当场修正并复跑 Reference 
 cargo build --features l13a --bin l13a
 target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
 target/debug/l13a.exe check examples/hdl_seq_core_probe.typort --full-prelude --json
+target/debug/l13a.exe check examples/hdl/01-basics.typort --full-prelude --json
 cargo test --test hdl_seq_core_tests
 cargo test --test hdl_l13a_examples_gate
 cargo test --test hdl_core_printer_tests

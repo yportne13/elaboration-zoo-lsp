@@ -1,4 +1,5 @@
-//! Seq-0/Seq-1/Seq-2 sequential-core slice regression (docs/hdl-seq-core-design.md §5.1/§5.2).
+//! Seq-0/Seq-1/Seq-2/Seq-3 sequential-core slice regression
+//! (docs/hdl-seq-core-design.md §5.1/§5.2).
 //!
 //! `examples/hdl_seq_core.typort` must lower its register modules through the
 //! NEW `lowerSeqCore` / `seqVL` path and print the canonical sequential form:
@@ -9,8 +10,13 @@
 //! hold seed `eVar q`, later writes OUTER (Verilog last-wins). Seq-2 adds static
 //! partial writes (`r[0]` / `r.slice[hi,lo]` -> `{untouched-high, v, untouched-low}`)
 //! and SInt registers (`reg signed` / `output reg signed`). Modules outside the
-//! slice (no-init regs, dynamic indices, SInt partial writes) must fall back to
-//! the legacy printer verbatim (no core temporaries leak). Register reads in a
+//! slice (extra clock domains, mem, asserts, instances, compat user-clock
+//! modules, dynamic indices, width-mismatched partial values, SInt partial
+//! writes) must fall back to the legacy printer verbatim (no core temporaries
+//! leak). Seq-3 adds init-less registers (with the PER-DOMAIN reset-port rule:
+//! hold through reset when the domain has an init somewhere, no reset port at
+//! all when it does not), the 1-bit Bool declarations (`reg flag;` /
+//! `output reg flag`) and the init-less / 1-bit output-reg forms. Register reads in a
 //! when body / condition are combinational leaves: the typed converters
 //! accept the declaration leaf, and SeqCore reads it in the PRE-STATE
 //! environment (natural `q := q + 1` / `when q === 0 { ... }` lower).
@@ -202,19 +208,27 @@ fn seq_core_folds_elsewhen_with_the_flat_condition_from_the_tree() {
 }
 
 #[test]
-fn seq_core_falls_back_to_legacy_for_a_register_without_init() {
+fn seq_core_falls_back_to_legacy_for_an_extra_clock_domain() {
     let out = output();
-    let s = section(&out, "=== seq-core: seqLegacyReg (no init -> legacy fallback) ===");
-    // Seq-0 requires an init value: the module falls back verbatim, which also
-    // means the domain has no reset port and no reset ternary.
-    assert!(s.contains("module seqLegacyReg ("), "header missing: {s}");
-    assert!(s.contains("  output reg [3:0] q,"), "legacy reg port missing: {s}");
-    assert!(s.contains("  always @(posedge clk) begin\n"), "legacy clocked header missing: {s}");
-    assert!(s.contains("    q <= d;\n"), "legacy assignment missing: {s}");
-    assert!(!s.contains("or posedge reset"), "no-init domain must not gain a reset: {s}");
-    assert!(!s.contains("input wire reset"), "no-init domain must not gain a reset port: {s}");
+    let s = section(
+        &out,
+        "=== seq-core: seqLegacyCdReg (extra clock domain -> legacy fallback) ===",
+    );
+    // A register declared on a second clock domain (bufferCCUIntCd's synced
+    // register: createRegWidthCd + regAssignCd) is outside the single-domain
+    // slice, so the module keeps the legacy text verbatim.
+    assert!(s.contains("module seqLegacyCdReg ("), "header missing: {s}");
+    assert!(s.contains("  reg [3:0] synced_sync;\n"), "legacy reg missing: {s}");
+    assert!(
+        s.contains("  always @(posedge clk2) begin\n"),
+        "legacy extra-domain header missing: {s}"
+    );
+    assert!(s.contains("    synced_sync <= a;\n"), "legacy assignment missing: {s}");
+    // The extra domain has no init in this module, so it has no reset port, and
+    // the main domain contributes no clock port either (the legacy rule).
+    assert!(!s.contains("reset"), "no-init domain must not gain a reset: {s}");
     // No core temporaries leak into the fallback text.
-    assert!(!s.contains("cv0") && !s.contains("cv1"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
 }
 
 #[test]
@@ -419,4 +433,239 @@ fn seq_core_lowers_a_sint_literal_body() {
     assert!(s.contains("  assign cv0 = (x + 8'd3);"), "sized signed literal add missing: {s}");
     assert!(s.contains("    s <= (reset ? 8'd5 : cv0);\n"), "sized init reset ternary missing: {s}");
     assert_eq!(s.matches("s <=").count(), 1, "one assignment per register: {s}");
+}
+// ---------------- Seq-3: reset-port existence, Bool regs, out-regs ----------------
+
+/// An init-less register in a domain that HAS an init keeps the domain's reset
+/// port and holds through reset: `q <= (reset ? q : body);` (never cleared).
+#[test]
+fn seq_core_holds_an_init_less_register_through_the_domain_reset() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqNoInitHold (no-init reg, domain has an init) ===",
+    );
+    assert!(s.contains("module seqNoInitHold ("), "header missing: {s}");
+    // The initialized sibling really emits the reset port...
+    assert!(s.contains("  output reg [3:0] r,"), "init reg port missing: {s}");
+    assert!(s.contains("  input wire clk,"), "clock port missing: {s}");
+    assert!(s.contains("  input wire reset\n);"), "reset port missing: {s}");
+    // ...and the init-less register is declared as an internal `reg`.
+    assert!(s.contains("  reg [3:0] q;\n"), "init-less reg declaration missing: {s}");
+    assert!(s.contains("  assign qCopy = q;\n"), "state read missing: {s}");
+    assert!(
+        s.contains("  always @(posedge clk or posedge reset) begin\n"),
+        "canonical always header missing: {s}"
+    );
+    // The initialized register selects its literal...
+    assert!(
+        s.contains("    r <= (reset ? 4'd3 : d);\n"),
+        "initialized register reset ternary missing/wrong: {s}"
+    );
+    // ...while the init-less one selects ITSELF (hold through reset), not zero.
+    assert!(
+        s.contains("    q <= (reset ? q : d);\n"),
+        "init-less register must hold through reset: {s}"
+    );
+    assert!(!s.contains("q <= (reset ? 4'd0"), "init-less register must not be cleared: {s}");
+    assert!(!s.contains("if (reset)"), "legacy reset branch leaked: {s}");
+    assert_eq!(s.matches("q <=").count(), 1, "one assignment per register: {s}");
+}
+
+/// A domain with NO init anywhere emits no reset port and no reset selector:
+/// the next state is just the body (legacy `always @(posedge clk)`).
+#[test]
+fn seq_core_prints_a_reset_less_domain_without_any_reset_port() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqNoInitBare (no-init reg, no reset in the domain) ===");
+    assert!(s.contains("module seqNoInitBare ("), "header missing: {s}");
+    assert!(s.contains("  output reg [3:0] q,"), "reg port missing: {s}");
+    // Only the clock is synthesized; there is no reset port and no reset edge.
+    assert!(s.contains("  input wire clk\n);"), "reset-less port list wrong: {s}");
+    assert!(!s.contains("reset"), "reset leaked into a reset-less domain: {s}");
+    assert!(
+        s.contains("  always @(posedge clk) begin\n"),
+        "reset-less always header missing: {s}"
+    );
+    // No reset selector at all: the body alone is the next state.
+    assert!(s.contains("    q <= d;\n"), "plain next-state assignment missing: {s}");
+    assert!(!s.contains(" ? "), "reset-less domain must not grow a ternary: {s}");
+}
+
+/// A 1-bit Bool register (`createReg`) is hBool state: declared as a width-less
+/// `reg flag;`, next state a typed Bool expression, reset ternary when the
+/// domain has an init (hold through reset here).
+#[test]
+fn seq_core_lowers_a_bool_register_with_the_width_less_declaration() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqBoolHold (Bool internal reg, hold through reset) ===",
+    );
+    assert!(s.contains("module seqBoolHold ("), "header missing: {s}");
+    // Bool keeps the no-width spelling in both the declaration and the read.
+    assert!(s.contains("  reg flag;\n"), "width-less Bool reg declaration missing: {s}");
+    assert!(!s.contains("reg [0:0] flag;"), "Bool reg grew a width: {s}");
+    assert!(s.contains("  output wire flagOut,"), "Bool output port missing: {s}");
+    assert!(s.contains("  assign flagOut = flag;\n"), "state read missing: {s}");
+    // The Bool next state is the gated mux over the register (hold fallback).
+    assert!(
+        s.contains("  assign cv1 = (en ? a : flag);"),
+        "Bool enable/hold mux missing: {s}"
+    );
+    assert!(
+        s.contains("    flag <= (reset ? flag : cv1);\n"),
+        "Bool register must hold through reset: {s}"
+    );
+    assert!(s.contains("  input wire reset\n);"), "reset port missing: {s}");
+    assert_eq!(s.matches("flag <=").count(), 1, "one assignment per register: {s}");
+    assert!(!s.contains("if (reset)") && !s.contains("if (en)"), "legacy if leaked: {s}");
+}
+
+/// A Bool `output reg` (createOutReg): the port line itself is `output reg
+/// flag` (no width), and a reset-less domain prints the body without a ternary.
+#[test]
+fn seq_core_lowers_a_bool_output_reg_without_a_reset() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqBoolOutBare (Bool output reg, no reset in the domain) ===",
+    );
+    assert!(s.contains("module seqBoolOutBare ("), "header missing: {s}");
+    // The output-reg port line declares the register itself: no body `reg` line.
+    assert!(s.contains("  output reg flag,"), "width-less output reg port missing: {s}");
+    assert!(!s.contains("  reg flag;"), "duplicate internal reg declaration: {s}");
+    assert!(s.contains("  input wire clk\n);"), "reset-less port list wrong: {s}");
+    assert!(!s.contains("reset"), "reset leaked into a reset-less domain: {s}");
+    assert!(
+        s.contains("  always @(posedge clk) begin\n"),
+        "reset-less always header missing: {s}"
+    );
+    assert!(s.contains("  assign cv0 = (en ? a : flag);"), "hold mux missing: {s}");
+    assert!(s.contains("    flag <= cv0;\n"), "plain Bool next state missing: {s}");
+}
+
+/// An SInt `output reg` without an init (createSIntOutRegWidth): signed port,
+/// no reset port, next state is the typed SInt body.
+#[test]
+fn seq_core_lowers_an_init_less_sint_output_reg() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqSIntNoInitOut (SInt out-reg without init, no reset) ===",
+    );
+    assert!(s.contains("module seqSIntNoInitOut ("), "header missing: {s}");
+    assert!(s.contains("  input wire signed [7:0] inc,"), "signed input missing: {s}");
+    assert!(
+        s.contains("  output reg signed [7:0] acc,"),
+        "signed init-less out-reg port missing: {s}"
+    );
+    assert!(s.contains("  wire signed [7:0] cv0;\n"), "signed ANF temp missing: {s}");
+    assert!(s.contains("  assign cv0 = (acc + inc);"), "signed add missing: {s}");
+    assert!(s.contains("  always @(posedge clk) begin\n"), "reset-less header missing: {s}");
+    assert!(s.contains("    acc <= cv0;\n"), "plain next-state assignment missing: {s}");
+    assert!(!s.contains("reset"), "reset leaked into a reset-less domain: {s}");
+}
+
+/// The 1-bit WIDTH declaration form (createOutRegWidthInit with w = 1) keeps the
+/// width spelling (`output reg [0:0]`) and its sized reset literal; the port line
+/// is the only declaration (no duplicate `reg` in the body).
+#[test]
+fn seq_core_lowers_a_one_bit_width_output_reg_with_init() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqWidth1OutReg (1-bit width out-reg with init) ===");
+    assert!(s.contains("module seqWidth1OutReg ("), "header missing: {s}");
+    assert!(s.contains("  input wire [0:0] d1,"), "1-bit input missing: {s}");
+    assert!(s.contains("  output reg [0:0] q1,"), "1-bit out-reg port missing: {s}");
+    assert!(s.contains("  input wire reset\n);"), "reset port missing: {s}");
+    assert!(!s.contains("  reg [0:0] q1;"), "duplicate internal reg declaration: {s}");
+    assert!(
+        s.contains("    q1 <= (reset ? 1'd1 : d1);\n"),
+        "sized 1-bit reset ternary missing: {s}"
+    );
+    assert_eq!(s.matches("q1 <=").count(), 1, "one assignment per register: {s}");
+}
+
+// ---------------- Seq-3: the fallback list stays verbatim ----------------
+
+/// mem (createMem/memWrite/memRead) is outside the slice: legacy text, no core
+/// temporaries.
+#[test]
+fn seq_core_falls_back_to_legacy_for_a_memory() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqLegacyMem (mem -> legacy fallback) ===");
+    assert!(s.contains("module seqLegacyMem ("), "header missing: {s}");
+    assert!(s.contains("  reg [3:0] ram [0:3];\n"), "legacy mem declaration missing: {s}");
+    assert!(s.contains("    ram[addr] <= d;\n"), "legacy mem write missing: {s}");
+    assert!(s.contains("  assign rd = ram[addr];\n"), "legacy mem read missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
+}
+
+/// A partial-write value whose width does not match the addressed range is
+/// rejected (never truncated/guessed), so the module falls back verbatim.
+#[test]
+fn seq_core_falls_back_for_a_width_mismatched_partial_value() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqLegacyPartWide (width-mismatched partial value -> legacy fallback) ===",
+    );
+    assert!(s.contains("module seqLegacyPartWide ("), "header missing: {s}");
+    assert!(s.contains("  input wire [2:0] y,"), "3-bit value port missing: {s}");
+    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
+    assert!(s.contains("r[2:1] <= y;\n"), "legacy partial assignment missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
+}
+
+/// A clocked assert (assertExpr) is outside the slice: the whole module keeps the
+/// legacy text including the assertion always block.
+#[test]
+fn seq_core_falls_back_to_legacy_for_a_clocked_assert() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqLegacyAssert (clocked assert -> legacy fallback) ===");
+    assert!(s.contains("module seqLegacyAssert ("), "header missing: {s}");
+    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
+    assert!(
+        s.contains("    if (!($unsigned(d) < $unsigned(8))) begin\n"),
+        "legacy assertion condition missing: {s}"
+    );
+    assert!(
+        s.contains("      $display(\"TYPORT_ASSERT_ERROR %0t %m: too big\", $time);\n"),
+        "legacy assertion body missing: {s}"
+    );
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+}
+
+/// A sub-module instance is outside the slice: the whole module keeps the legacy
+/// text including the instance line.
+#[test]
+fn seq_core_falls_back_to_legacy_for_an_instance() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqLegacyInst (instance -> legacy fallback) ===");
+    assert!(s.contains("module seqLegacyInst ("), "header missing: {s}");
+    assert!(s.contains("    r <= c;\n"), "legacy clocked assignment missing: {s}");
+    assert!(
+        s.contains("  seqLegacyInstChild u (.a(a), .y(c));\n"),
+        "legacy instance line missing: {s}"
+    );
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+}
+
+/// A compat module that declares its own `clk` port is rejected (V6: the clock
+/// and reset names may not be value ports), so it keeps the legacy text.
+#[test]
+fn seq_core_falls_back_for_a_user_declared_clock_port() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqLegacyUserClk (user-declared clk port -> legacy fallback) ===",
+    );
+    assert!(s.contains("module seqLegacyUserClk ("), "header missing: {s}");
+    assert!(s.contains("  input wire clk,\n"), "user clk port missing: {s}");
+    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
+    assert!(s.contains("    q <= d;\n"), "legacy assignment missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
 }

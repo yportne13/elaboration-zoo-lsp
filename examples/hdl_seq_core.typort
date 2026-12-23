@@ -1,10 +1,10 @@
 // ============================================================
-// HDL Example: Seq-0 / Seq-1 / Seq-2 顺序核心（S5 切片 0 + 1 + P3）
+// HDL Example: Seq-0 / Seq-1 / Seq-2 / Seq-3 顺序核心（S5 切片 0 + 1 + P3）
 //
-// 演示 docs/hdl-seq-core-design.md §5.1（Seq-0）、§5.2 S5-P2（Seq-1）与
-// §5.2 S5-P3（Seq-2）：带 literal 初值的寄存器 + 每个寄存器一条或多条时钟
-// 赋值（每条可被 when / elsewhen / otherwise 包裹），经 lowerSeqCore / seqVL
-// 打成 canonical 时序形式。Seq-1 的折叠是
+// 演示 docs/hdl-seq-core-design.md §5.1（Seq-0）、§5.2 S5-P2（Seq-1）、
+// §5.2 S5-P3（Seq-2 部分写 / SInt）与 Seq-3（无初值 + Bool 寄存器）：每个寄存器
+// 一条或多条时钟赋值（每条可被 when / elsewhen / otherwise 包裹），经
+// lowerSeqCore / seqVL 打成 canonical 时序形式。Seq-1 的折叠是
 //
 //   body = foldl (λacc (en,v). eMux en v acc) (eVar r) updates
 //
@@ -16,8 +16,21 @@
 //   * SInt 寄存器（createSIntReg*Init / createSIntOutReg*Init）同宽度/初值纪律，
 //     次态体由 typed SInt 路径构造（eSIntLit / eSIntBin / eSIntResize…）。
 //
-// 组合部分的 assign 仍由现有 CombCore 路径处理；when body 直接读寄存器、when
-// 条件读寄存器、无初值寄存器、mem/实例等切片外形态一律逐字回退 legacy 打印器。
+// Seq-3 追加（设计 §2.3 的“复位端口存在性”规则 + Bool 声明形态）：
+//
+//   * 无初值寄存器（createRegWidth / createOutRegWidth / createSIntRegWidth /
+//     createSIntOutRegWidth）。**是否带复位选择子按域判定**：域里只要有一个
+//     带初值的寄存器（module 真的发射 reset 端口），无初值寄存器的次态就是
+//     `rst ? eVar q : body`——复位期间**保持**（不清零）；整个域都没有初值则
+//     没有任何复位端口，次态就是 body。
+//   * Bool 寄存器（createReg / createOutReg，1 bit）：声明是没有宽度的 `reg flag;`
+//     / `output reg flag`，次态是 typed hBool，打印 `flag <= <body>;`（域里有初值
+//     时同样带复位三目）。
+//
+// 组合部分的 assign 仍由现有 CombCore 路径处理；when body / when 条件直接读
+// 寄存器（PRE-STATE）。切片外形态（多域/Cd、mem、assert、instance、inout、
+// 用户自己声明 clk/reset 的 compat、动态下标的部分写、宽度不匹配的部分写值）
+// 一律逐字回退 legacy 打印器。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
@@ -132,16 +145,22 @@ def seqWhenElseWhen_lowers: Eq (seqIsSome seqWhenElseWhenCore) true = rfl
 println("=== seq-core: seqWhenElseWhen (when en / elsewhen sel) ===")
 println(moduleTreeVLFromSeqCore(seqWhenElseWhen.create.tree))
 
-// --- 7. 回退：无初值寄存器（createRegWidth），逐字回退到 legacy ----------
+// --- 7. 回退：额外时钟域的寄存器（bufferCCUIntCd 的 synced 寄存器声明在 cd2 上、
+//        时钟赋值是 regAssignCd）。多域打印不在切片里，整个 module 逐字回退。 ---------
 
-module seqLegacyReg {
-    input d = UInt[4]
-    output reg q = UInt[4]
-    q := d
+def seqCd2: ClockDomain = ClockDomain.mk "clk2" "rst2" Async RisingEdge ActiveHigh
+
+module seqLegacyCdReg {
+    input a = UInt[4]
+    output y = UInt[4]
+    let synced = bufferCCUIntCd(a, 1, seqCd2)
+    y := synced
 }
-def seqLegacyReg_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyReg.create.tree)) (moduleTreeVL(seqLegacyReg.create.tree))) true = rfl
-println("=== seq-core: seqLegacyReg (no init -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyReg.create.tree))
+def seqLegacyCdRegCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyCdReg.create.tree.data))
+def seqLegacyCdReg_rejected: Eq (seqIsSome seqLegacyCdRegCore) false = rfl
+def seqLegacyCdReg_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyCdReg.create.tree)) (moduleTreeVL(seqLegacyCdReg.create.tree))) true = rfl
+println("=== seq-core: seqLegacyCdReg (extra clock domain -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyCdReg.create.tree))
 
 // --- 8. 自然写法：when body 直接读寄存器（`q := q + 1`）。寄存器读是组合叶子，
 //        次态体里的 `eVar q` 读当拍旧值；Seq-1 的 hold 回退把未使能分支写成 eVar q。 ----------
@@ -279,3 +298,184 @@ def seqLegacySIntPart_rejected: Eq (seqIsSome seqLegacySIntPartCore) false = rfl
 def seqLegacySIntPart_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacySIntPart.create.tree)) (moduleTreeVL(seqLegacySIntPart.create.tree))) true = rfl
 println("=== seq-core: seqLegacySIntPart (SInt partial write -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacySIntPart.create.tree))
+// --- 17. Seq-3：无初值寄存器 + 同域有初值寄存器 ⇒ 复位期间保持（`rst ? eVar q : body`）。
+//         q 是内部 `reg [3:0] q;`（无初值），r 是 `output reg ... init 3`：域里至少一个
+//         初值 ⇒ module 真的有 reset 端口；q 的次态必须是 reset 期间保持，绝不是清零。
+
+module seqNoInitHold {
+    input d = UInt[4]
+    output reg r = UInt[4] init 3
+    reg q = UInt[4]
+    output qCopy = UInt[4]
+    q := d
+    r := d
+    qCopy := q
+}
+def seqNoInitHoldCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqNoInitHold.create.tree.data))
+def seqNoInitHold_lowers: Eq (seqIsSome seqNoInitHoldCore) true = rfl
+println("=== seq-core: seqNoInitHold (no-init reg, domain has an init) ===")
+println(moduleTreeVLFromSeqCore(seqNoInitHold.create.tree))
+
+// --- 18. Seq-3：整域无初值 ⇒ 没有 reset 端口，次态就是 body（`always @(posedge clk)`）。
+
+module seqNoInitBare {
+    input d = UInt[4]
+    output reg q = UInt[4]
+    q := d
+}
+def seqNoInitBareCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqNoInitBare.create.tree.data))
+def seqNoInitBare_lowers: Eq (seqIsSome seqNoInitBareCore) true = rfl
+println("=== seq-core: seqNoInitBare (no-init reg, no reset in the domain) ===")
+println(moduleTreeVLFromSeqCore(seqNoInitBare.create.tree))
+
+// --- 19. Seq-3：Bool 内部寄存器（`reg flag = Bool;` → createReg，1 bit、无初值形式）。
+//         域里有初值 ⇒ 同样走 hold-through-reset 三目；次态是 typed hBool（eMux）。
+
+module seqBoolHold {
+    input a = Bool
+    input en = Bool
+    output reg r = UInt[2] init 1
+    reg flag = Bool
+    output flagOut = Bool
+    when en {
+        flag := a
+    }
+    r := r + 1
+    flagOut := flag
+}
+def seqBoolHoldCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqBoolHold.create.tree.data))
+def seqBoolHold_lowers: Eq (seqIsSome seqBoolHoldCore) true = rfl
+println("=== seq-core: seqBoolHold (Bool internal reg, hold through reset) ===")
+println(moduleTreeVLFromSeqCore(seqBoolHold.create.tree))
+
+// --- 20. Seq-3：Bool output reg（`output reg flag = Bool;` → createOutReg）。端口行就是
+//         `output reg flag`（没有宽度）；整域无初值 ⇒ 没有 reset 端口、没有三目。
+
+module seqBoolOutBare {
+    input a = Bool
+    input en = Bool
+    output reg flag = Bool
+    when en {
+        flag := a
+    }
+}
+def seqBoolOutBareCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqBoolOutBare.create.tree.data))
+def seqBoolOutBare_lowers: Eq (seqIsSome seqBoolOutBareCore) true = rfl
+println("=== seq-core: seqBoolOutBare (Bool output reg, no reset in the domain) ===")
+println(moduleTreeVLFromSeqCore(seqBoolOutBare.create.tree))
+
+// --- 21. Seq-3：SInt output reg 无初值（createSIntOutRegWidth）⇒ 没有 reset 端口。
+
+module seqSIntNoInitOut {
+    input inc = SInt[8]
+    output reg acc = SInt[8]
+    acc := acc + inc
+}
+def seqSIntNoInitOutCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSIntNoInitOut.create.tree.data))
+def seqSIntNoInitOut_lowers: Eq (seqIsSome seqSIntNoInitOutCore) true = rfl
+println("=== seq-core: seqSIntNoInitOut (SInt out-reg without init, no reset) ===")
+println(moduleTreeVLFromSeqCore(seqSIntNoInitOut.create.tree))
+
+// --- 22. Seq-3：1-bit 宽度形态的 out reg（`output reg q1 = UInt[1] init 1` →
+//         createOutRegWidthInit，w = 1）。声明保留宽度形态 `output reg [0:0]`（与 legacy
+//         同形），初值是 sized literal。
+
+module seqWidth1OutReg {
+    input d1 = UInt[1]
+    output reg q1 = UInt[1] init 1
+    q1 := d1
+}
+def seqWidth1OutRegCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqWidth1OutReg.create.tree.data))
+def seqWidth1OutReg_lowers: Eq (seqIsSome seqWidth1OutRegCore) true = rfl
+println("=== seq-core: seqWidth1OutReg (1-bit width out-reg with init) ===")
+println(moduleTreeVLFromSeqCore(seqWidth1OutReg.create.tree))
+
+// --- 23. 回退：mem（createMem / memWrite / memRead）不在切片，整 module 逐字回退。 -------
+
+module seqLegacyMem {
+    input addr = UInt[2]
+    input d = UInt[4]
+    input en = Bool
+    output out = UInt[4]
+    let ram = memUInt(4, 4)
+    ram.write(addr, d, en)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+def seqLegacyMemCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMem.create.tree.data))
+def seqLegacyMem_rejected: Eq (seqIsSome seqLegacyMemCore) false = rfl
+def seqLegacyMem_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMem.create.tree)) (moduleTreeVL(seqLegacyMem.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMem (mem -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMem.create.tree))
+
+// --- 24. 回退：部分写的 RHS 宽度与位段不匹配。自然的 `r.slice[2,1] := y` 在 surface
+//         上就过不了宽度转换，所以这里手工构造 regAssign(partsel(r, 2, 1), y)，y 是
+//         UInt[3]（位段要 2 位）。lowering 不能把 3 位截成 2 位，整 module 逐字回退。 ----
+
+def seqWidePartWrite(r: Expr, v: Expr): Unit =
+    let _ = createSignalExpr("", regAssign(partsel(r, literal(2), literal(1)), v));
+    unit
+
+module seqLegacyPartWide {
+    input y = UInt[3]
+    output reg r = UInt[4] init 0
+    seqWidePartWrite(r.expr, y.expr)
+}
+def seqLegacyPartWideCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyPartWide.create.tree.data))
+def seqLegacyPartWide_rejected: Eq (seqIsSome seqLegacyPartWideCore) false = rfl
+def seqLegacyPartWide_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyPartWide.create.tree)) (moduleTreeVL(seqLegacyPartWide.create.tree))) true = rfl
+println("=== seq-core: seqLegacyPartWide (width-mismatched partial value -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyPartWide.create.tree))
+
+// --- 25. 回退：时钟断言（assert → assertExpr）不在切片。 -----------------------------
+
+module seqLegacyAssert {
+    input d = UInt[4]
+    output reg q = UInt[4] init 1
+    q := d
+    assert(d < 8, "too big")
+}
+def seqLegacyAssertCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyAssert.create.tree.data))
+def seqLegacyAssert_rejected: Eq (seqIsSome seqLegacyAssertCore) false = rfl
+def seqLegacyAssert_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyAssert.create.tree)) (moduleTreeVL(seqLegacyAssert.create.tree))) true = rfl
+println("=== seq-core: seqLegacyAssert (clocked assert -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyAssert.create.tree))
+
+// --- 26. 回退：子模块实例（instance + 端口连接）不在切片。 ------------------------------
+
+module seqLegacyInstChild {
+    input a = UInt[4]
+    output y = UInt[4]
+    y := a
+}
+
+module seqLegacyInst {
+    input a = UInt[4]
+    output y = UInt[4]
+    output reg r = UInt[4] init 2
+    let u = seqLegacyInstChild.create
+    u.a := a
+    let c = u.y
+    r := c
+    y := c
+}
+def seqLegacyInstCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyInst.create.tree.data))
+def seqLegacyInst_rejected: Eq (seqIsSome seqLegacyInstCore) false = rfl
+def seqLegacyInst_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyInst.create.tree)) (moduleTreeVL(seqLegacyInst.create.tree))) true = rfl
+println("=== seq-core: seqLegacyInst (instance -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyInst.create.tree))
+
+// --- 27. 回退：用户自己声明 clk 端口（Verilog-compat 形态）。切片要求 clk/reset 是隐式
+//         端口（V6：值端口里出现 clockName/resetName ⇒ 回退）。 ----------------------------
+
+module seqLegacyUserClk {
+    input clk = Bool
+    input d = UInt[4]
+    output reg q = UInt[4] init 1
+    q := d
+}
+def seqLegacyUserClkCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyUserClk.create.tree.data))
+def seqLegacyUserClk_rejected: Eq (seqIsSome seqLegacyUserClkCore) false = rfl
+def seqLegacyUserClk_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree)) (moduleTreeVL(seqLegacyUserClk.create.tree))) true = rfl
+println("=== seq-core: seqLegacyUserClk (user-declared clk port -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree))
