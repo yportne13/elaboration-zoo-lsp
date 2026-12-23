@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 #![cfg(feature = "l13-twin")]
 // Twin-engine LSP wiring tests (stage 3a/4 of docs/lsp-twin-wiring-2026-09.md).
 //

@@ -37,7 +37,7 @@ t_all=$SECONDS
 
 # 每套件例数下限（与 tools/gate_l13.ps1 的 -MinLib/-MinHdl042 对齐）。被 feature 门关掉的套件会编译成**空 crate**，
 # 此时 `test result: ok. 0 passed` 依旧 exit 0，所以每个套件都设下限。
-MIN_LIB="${GATE_MIN_LIB:-500}"
+MIN_TESTS="${GATE_MIN_TESTS:-150}"
 MIN_HDL042="${GATE_MIN_HDL042:-2}"
 
 run_suite() {
@@ -64,9 +64,8 @@ run_suite() {
     fi
 }
 
-run_suite lib        "$MIN_LIB"    cargo test --lib L13_namespace:: "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
-# HDL042 的**双引擎**钉子（hdl042_engine_tests）。它在集成 target 里跑。
-run_suite hdl042     "$MIN_HDL042" cargo test --test hdl042_engine_tests "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
+run_suite tests      "$MIN_TESTS"  cargo test --tests "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
+# HDL042 / parity / twin 的参考版钉子已随 L13 封印（2026-12-23）；复核时用 --features l13-ref 单独跑。
 
 echo "== gate_l13: total $((SECONDS - t_all))s, fail=$fail, logs: $LOGDIR"
 exit "$fail"

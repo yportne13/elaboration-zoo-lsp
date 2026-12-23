@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // Error-recovery (cascade) regression tests — 错误级联修复的行为钉。
 //
 // docs/l13-quirks-analysis-2026-10.md §3.1 的三个修复面，经 Backend

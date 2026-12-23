@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // R1 regression pins (2026-10-11 review round 1): parser surface fixes.
 // 1. empty / comment-only files parse to zero declarations (was: "expected
 //    at least one element");

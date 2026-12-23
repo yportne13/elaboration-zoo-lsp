@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 #![cfg(feature = "l13-twin")]
 //! 孪生引擎在 examples 上的**判定层**门禁（2026-11-27 R15）。
 //!

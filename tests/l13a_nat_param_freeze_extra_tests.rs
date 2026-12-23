@@ -221,14 +221,19 @@ fn casts_and_uint_sint_bits_chains_keep_the_instantiated_width() {
         b.starts_with("Bits[16]::Bits.mk("),
         "bits chain result: {b}"
     );
+    // 2026-12-23: Bits 的 `^ & | ^` 链现在进 typed core（`eUBin` + `eBitsLit`），
+    // 不再是 4 个 legacy `Expr::binary`。这条把**更强的**形状钉住：算子种类 + 宽度一致。
     assert_eq!(
         b.matches("Expr::binary").count(),
-        4,
-        "bits chain ops (^, &, |, ^): {b}"
+        0,
+        "bits chain must be typed, not legacy binary: {b}"
     );
+    assert_eq!(b.matches("UBinOp::ubXor").count(), 2, "bits xor twice: {b}");
+    assert_eq!(b.matches("UBinOp::ubAnd").count(), 1, "bits and: {b}");
+    assert_eq!(b.matches("UBinOp::ubOr").count(), 1, "bits or: {b}");
     assert!(
-        b.contains(", ^, ") && b.contains(", &, ") && b.contains(", |, "),
-        "bits op chain: {b}"
+        b.matches("hBits(16)").count() >= 1 && b.matches("[16]").count() >= 4,
+        "bits chain keeps width 16 everywhere: {b}"
     );
     assert_no_meta_leak(&out, "cast/sint/bits chains");
 }

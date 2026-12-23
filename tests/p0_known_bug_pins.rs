@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // P0 known-bug pins (2026-11-09): **trait redefinition must not panic**.
 //
 // Background (P0 engine parity report, docs/optimal-design/P0-parity-report.md):

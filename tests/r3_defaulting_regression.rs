@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // R3 regression pin (2026-10-11 review round 3): Nat-defaulting visibility.
 //
 // `def t: Type 0 = _` used to elaborate silently with the type-valued meta

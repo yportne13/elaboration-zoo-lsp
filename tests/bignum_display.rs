@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // Big-Nat display compression regression tests — R4 修复钉
 // （docs/l13-quirks-analysis-2026-10.md §4 R4）。
 //

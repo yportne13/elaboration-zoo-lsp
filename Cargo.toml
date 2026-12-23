@@ -235,6 +235,11 @@ l09-twin = []
 l10-twin = []
 l11-twin = []
 l12-twin = []
+# L13 参考实现（Reference）封印（2026-12-23）：L13 不再维护，只维护 L13a。
+# 打开本 feature 才会编译/运行 Reference 专属的测试与引擎分支（复核用）。
+# 注意：`src/L13_namespace` 模块本身仍默认编译——它是 Backend/LSP 的共享管道（parser、prelude 表、
+# 观察面、诊断），L13a 也用；封印的是「Reference 精化引擎 + 它的测试面」。
+l13-ref = []
 # L13 孪生封印（2026-11-23，与 L07-L12 一致）：ref↔孪生逐字节 parity 不再作默认门禁。
 # 2026-12-22：L13 twin 不再维护——twin 测试（twin_engine_tests、l13_twin_examples_gate、
 # bump_spine_iter 的 in-crate test module）已 cfg 到本 feature（默认不编译），

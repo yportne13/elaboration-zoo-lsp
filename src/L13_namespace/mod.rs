@@ -488,66 +488,66 @@ pub fn prof_count(n: &'static std::sync::atomic::AtomicU64) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod legacy_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod module_probe_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_assert_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_fsm_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_check_graph_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod verilog_compat_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_stream_fix_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod class_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod module_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_enum_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod hdl_blackbox_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod calc_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_stdlib_tests;
 
 // 2026-10 prelude 完善轮：按 owner 分文件的 prelude 行为钉（每个 owner 独占一个文件，
 // 避免多 agent 并发写同一测试文件）。见 docs/prelude-round-2026-10b.md。
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_core_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_data_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_hdl_a_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_hdl_b_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prelude_hdl_c_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod eval_budget_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod bare_ctor_member_tests;
 
 #[cfg(test)]
@@ -556,14 +556,14 @@ mod debug_test;
 #[cfg(test)]
 mod struct_refine_probe;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod prim_safety_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod cong_projection_tests;
 mod deep_chain_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
 mod termination_check_tests;
 
 type Rc<T> = std::rc::Rc<T>;

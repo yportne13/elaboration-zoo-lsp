@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // R5 regression pins (2026-10-11 review round 5): typeclass fixes.
 // 1. #[derive(Show)] on a single-case enum with ctor args used the struct
 //    `this.field` projection path (fields are positional on enum values) and

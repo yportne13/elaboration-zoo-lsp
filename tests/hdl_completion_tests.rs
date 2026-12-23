@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 //! HDL prelude completion regressions (2026-12-17).
 //!
 //! Three real gaps of the HDL typort prelude were closed:

@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // P0-1: engine parity report harness (branch `p0-p1-baseline-cleanup`).
 //
 // Purpose (docs/optimal-design/FRAMEWORK.md §2 / D7 §8 P0): produce a

@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // Round-2 engine-quirks diagnostic pins (task-18).
 //
 // Pins the targeted, error-path-only diagnostic for the *unsupported*

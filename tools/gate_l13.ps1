@@ -112,7 +112,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Label = "gate",
-    [string[]]$Suites = @("lib", "hdl042"),
+    [string[]]$Suites = @("tests"),
     [switch]$SkipTwin,
     [switch]$Full,
     [string]$CargoTargetDir = "",
@@ -122,6 +122,9 @@ param(
     [int]$RetryWaitSec = 20,
     [int]$KillStaleSec = 0,
     [int]$MinLib = 500,
+    # L13 Reference 封印后（2026-12-23），默认门禁跑 `cargo test --tests`（全部集成 target；
+    # 被封存的套件是空 crate，不计入）。下限取保守值。
+    [int]$MinTests = 150,
     # 2026-11-24: the twin seal left this target compiled to zero tests; with
     # --features l13-twin restored (see the suite table) the real count is back.
     [int]$MinParity = 15,
@@ -138,6 +141,20 @@ $ErrorActionPreference = "Continue"
 # --- locate the repo root from this script's own path (tools/..) -------------
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+# .cargo/config.toml adds `-C link-arg=/STACK:67108864`, so rustc invokes the linker by
+# NAME; on hosts where a GNU `link.exe` (git/usr/bin) sits earlier on PATH, every relink fails
+# with `link: extra operand`. Pin the MSVC linker explicitly unless the caller already did.
+if (-not $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER) {
+    $msvcLink = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\link.exe' -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if ($msvcLink) {
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $msvcLink.FullName
+        Write-Host "== linker: $($msvcLink.FullName)"
+    } else {
+        Write-Host '== !! no MSVC link.exe found; relinks may fail if a GNU link.exe shadows it'
+    }
+}
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Write-Host "!! cargo not found on PATH -- cannot run the gate"
@@ -187,6 +204,7 @@ function Get-MinForSuite {
     param([string]$Name)
     switch ($Name) {
         "lib"    { return $MinLib }
+    "tests"  { return $MinTests }
         "parity" { return $MinParity }
         "twin"   { return $MinTwin }
         "hdl042" { return $MinHdl042 }
@@ -211,17 +229,17 @@ foreach ($entry in @($Suites)) {
         if ($part.Trim() -ne "") { $suiteNames += $part.Trim() }
     }
 }
-if ($suiteNames.Count -eq 0) { $suiteNames = @("lib", "hdl042") }
+if ($suiteNames.Count -eq 0) { $suiteNames = @("tests") }
 
 $table = @()
-$table += [pscustomobject]@{ Name = "lib";     Argv = @("test", "--lib", "L13_namespace::") + $CargoArgs }
+$table += [pscustomobject]@{ Name = "tests";   Argv = @("test", "--tests") + $CargoArgs }
 # 2026-11-24 (docs/compare-l07-l13-shared/UPGRADE-L13-PLAN.md P4): tests/l13_fast_parity.rs
 # starts with `#![cfg(feature = "l13-twin")]`, and the twin seal (7a68abc7 / 80f7cbc1)
 # left that feature OFF by default. Without the flag this target compiles to ZERO
 # tests, and the gate correctly reports NO-TESTS -- i.e. the default gate has been
 # red since 2026-11-23. Parity IS the ref<->twin suite, so it must always turn the
 # feature on.
-$table += [pscustomobject]@{ Name = "hdl042";  Argv = @("test", "--test", "hdl042_engine_tests") + $CargoArgs }
+# hdl042/parity/twin 的参考版钉子已随 L13 封印（2026-12-23）；需要复核时用 --features l13-ref 单独跑。
 # P4 (2026-11-24, docs/compare-l07-l13-shared/UPGRADE-L13-PLAN.md): the ref<->twin
 # default gate therefore certifies a suite that ran nothing. This suite restores
 
@@ -234,7 +252,7 @@ if ($SkipTwin -and ($selected | Where-Object { $_.Name -eq "twin" })) {
     $selected = @($selected | Where-Object { $_.Name -ne "twin" })
 }
 if ($selected.Count -eq 0) {
-    Write-Host "!! no suite selected; known suites: lib hdl042"
+    Write-Host "!! no suite selected; known suites: tests"
     exit 2
 }
 

@@ -4771,7 +4771,8 @@ mod engine_default_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "l13-ref"))]
+// L13 Reference 专属：package/import 命名空间层只在参考引擎里实现（2026-12-23 封印测试面）。
 mod namespace_l2_tests {
     use super::*;
     use crate::client::CliClient;

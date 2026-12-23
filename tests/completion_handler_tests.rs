@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// 成员/import 补全只在 L13 Reference 实现里存在（2026-12-23 随参考引擎封印）。
 // End-to-end completion handler tests: drive the REAL `completion_at` handler
 // body on a live `Backend` (prelude loaded + file processed) instead of
 // re-implementing its filtering logic.  CompletionParams with a raw byte

@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // HDL042 on BOTH engines — review-1 F1 pin (Lead probe 2026-09-29).
 //
 // WHY AN INTEGRATION TEST: the HDL checker tests in

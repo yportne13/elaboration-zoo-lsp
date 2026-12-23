@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // Ignored-by-default measurement of the LSP per-kick cost under each engine
 // (stage 3a seed-cost baseline requested by docs/lsp-twin-wiring-2026-09.md).
 //

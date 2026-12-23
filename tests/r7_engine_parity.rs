@@ -1,3 +1,5 @@
+#![cfg(feature = "l13-ref")]
+// L13 Reference 已封印（2026-12-23）：本套件针对参考引擎/参考版 parity，默认不编译。
 // R7 (2026-10-11): reference-vs-twin engine parity on a compact matrix.
 //
 // Each case is elaborated through BOTH engines (Backend::on_change with
