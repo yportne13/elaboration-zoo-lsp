@@ -55,6 +55,13 @@ enum SCmpOp {
     scGe
 }
 
+/// Unary reduction tags (result hBool): Verilog `&a` / `|a` / `^a`.
+enum RedOp {
+    rAnd
+    rOr
+    rXor
+}
+
 /// Internal three-way comparison result for structural signed ordering.
 enum Cmp {
     cLt
@@ -124,6 +131,15 @@ enum TExpr(t: HType) {
     eSIntRem[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
     eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
+    /// Unary bit reduction `&a` / `|a` / `^a`: fold every bit of the operand's
+    /// DECLARED width into one Bool. This is a primitive node, not a desugared
+    /// eAnd/eOr/eXor chain: the fold length is the operand's width INDEX, so
+    /// unfolding it needs w-many eBitSel nodes plus an arithmetic proof that
+    /// peeling one bit leaves width k (not available for a generic `w`). The
+    /// node also keeps semantics and rendering in lockstep: cirEval is the
+    /// Verilog reduction identity for every width, coreVAnf prints the same
+    /// single Verilog reduction operator (`(&cv0)`).
+    eRed[w: Nat](op: RedOp, a: TExpr (hBits w)) -> TExpr hBool
 }
 
 /// Semantic value domain, indexed by HType. Width-carrying kinds share the
@@ -211,6 +227,22 @@ def bitsXor[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = matc
 def bitsNot[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = match x {
     case nil => nil
     case cons(a, xs) => cons (a.not) (bitsNot xs)
+}
+
+/// Verilog unary-reduction folds over LSB-first bits. The empty-vector cases
+/// are Verilog's reduction identities (all-ones of no bits is true, any-one
+/// and parity of no bits are false), so the semantics is total at width 0.
+def bitsAndR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => true
+    case cons(a, xs) => a && (bitsAndR xs)
+}
+def bitsOrR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => a || (bitsOrR xs)
+}
+def bitsXorR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => a ^ (bitsXorR xs)
 }
 
 /// Unindexed carry result for structural ripple addition (List carrier).
@@ -416,6 +448,17 @@ def ucmpVal[w: Nat](op: UCmpOp, a: HVal (hBits w), b: HVal (hBits w)): Boolean =
 }
 def unotVal[w: Nat](a: HVal (hBits w)): HVal (hBits w) = match a {
     case vBits(_, x) => vBits(w, bitsNot x)
+}
+
+/// Denotation of one reduction node: the op selects the fold, the operand's
+/// declared width is the fold domain (Verilog reductions ignore signedness and
+/// widen nothing, so the hBits carrier is exactly the right domain).
+def redVal[w: Nat](op: RedOp, a: HVal (hBits w)): HVal hBool = match a {
+    case vBits(_, bits) => match op {
+        case rAnd => vBool (bitsAndR bits)
+        case rOr => vBool (bitsOrR bits)
+        case rXor => vBool (bitsXorR bits)
+    }
 }
 
 // ---------- SInt (signed) structural semantics ----------
@@ -665,6 +708,11 @@ def ucmpOpStr(op: UCmpOp): String = match op {
     case ucGt => ">"
     case ucGe => ">="
 }
+def redOpStr(op: RedOp): String = match op {
+    case rAnd => "&"
+    case rOr => "|"
+    case rXor => "^"
+}
 /// Semantic equality on values of the same HType.
 def hvalEq[t: HType](x: HVal t, y: HVal t): Boolean = match t {
     case hBool => match x {
@@ -721,6 +769,7 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eUNot(a) => unotVal (cirEval a env)
         case eUBin(op, a, b) => ubinVal op (cirEval a env) (cirEval b env)
         case eUCmp(op, a, b) => vBool (ucmpVal op (cirEval a env) (cirEval b env))
+        case eRed(op, a) => redVal op (cirEval a env)
         case eBitSel(a, idx) => match cirEval a env {
             case vBits(_, bits) => vBool (bitsBitAt bits idx)
         }
@@ -817,6 +866,10 @@ def cirVL[t: HType](e: TExpr t): String =
         case eUNot(a) => "~" + (cirVL a)
         case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
         case eUCmp(op, a, b) => "($unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + "))"
+        // No parentheses: this is the same text the legacy `unary("&", a)` arm
+        // emitted, and Verilog's unary reduction binds tighter than any binary
+        // operator, so the legacy byte-for-byte output is preserved.
+        case eRed(op, a) => (redOpStr op) + (cirVL a)
         case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
         case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
         case eWord1(a) => match a {
@@ -892,6 +945,7 @@ def cirKey[t: HType](e: TExpr t): String =
         case eUNot(a) => "Un(" + (cirKey a) + ")"
         case eUBin(op, a, b) => "UB[" + (ubinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
         case eUCmp(op, a, b) => "UC[" + (ucmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eRed(op, a) => "Red[" + (redOpStr op) + "](" + (cirKey a) + ")"
         case eBitSel(a, idx) => "B(" + (cirKey a) + "," + (nat_to_dec idx) + ")"
         case eSlice(a, hi, lo) => "S(" + (cirKey a) + "," + (nat_to_dec hi) + "," + (nat_to_dec lo) + ")"
         case eWord1(a) => "W1(" + (cirKey a) + ")"
@@ -948,6 +1002,7 @@ def cirReadsRev[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eUNot(a) => cirReadsRev a acc
         case eUBin(_, a, b) => cirReadsRev b (cirReadsRev a acc)
         case eUCmp(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eRed(_, a) => cirReadsRev a acc
         case eBitSel(a, _) => cirReadsRev a acc
         case eSlice(a, _, _) => cirReadsRev a acc
         case eWord1(a) => cirReadsRev a acc
@@ -2170,6 +2225,24 @@ def tcoreUNot[w: Nat](a: Expr): Expr =
     match toCoreBitsOp[w] a {
         case Some(x) => tcore(corePack[hBits w] (eUNot(x)))
         case None => unary("~", a)
+    }
+
+/// Unary reduction on a raw-bit operand. The typed node is emitted only when
+/// the operand converts; otherwise the legacy `unary` node is kept, so the
+/// module stays outside the verified subset instead of being guessed.
+def tcoreRed[w: Nat](a: Expr, op: RedOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBool] (eRed(op, x)))
+        case None => unary(legacyOp, a)
+    }
+
+/// SInt reduction: Verilog reduces the bit pattern and ignores signedness, so
+/// the typed operand is viewed through eSIntToBits (an explicit kind cast, not
+/// a width change). The fallback is the same legacy unary node.
+def tcoreSIntRed[w: Nat](a: Expr, op: RedOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hBool] (eRed(op, eSIntToBits x)))
+        case None => unary(legacyOp, a)
     }
 
 def tcoreUCmp[w: Nat](a: Expr, b: Expr, op: UCmpOp, legacyOp: String): Expr =

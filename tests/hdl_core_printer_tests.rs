@@ -157,6 +157,34 @@ fn core_printer_guards_division_against_a_zero_divisor() {
 }
 
 #[test]
+fn core_printer_emits_reductions_with_explicit_width() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvRed8 (reductions) ===")
+        .nth(1)
+        .expect("reduction section missing");
+    // Every reduction is a typed eRed node: its operand is sealed into an
+    // explicitly-widthed ANF temp, and the reduction lands in its own 1-bit temp.
+    // Bits / UInt reduce their raw hBits carrier directly.
+    assert!(section.contains("assign cv2 = (&b);"), "UInt andR temp missing: {section}");
+    assert!(section.contains("assign cv3 = (^a);"), "Bits xorR temp missing: {section}");
+    assert!(section.contains("assign cv4 = (|b);"), "UInt orR temp missing: {section}");
+    assert!(section.contains("assign cv5 = (&a);"), "Bits andR temp missing: {section}");
+    // The SInt reduction reduces the bit pattern: $unsigned(c) is sealed first,
+    // then the parity reduction runs over that explicit-width atom.
+    assert!(section.contains("assign cv0 = $unsigned(c);"), "SInt bit view missing: {section}");
+    assert!(section.contains("assign cv1 = (^cv0);"), "SInt xorR temp missing: {section}");
+    // hBool results are declared as 1-bit wires, never width-carrying ones.
+    assert!(section.contains("wire cv1;"), "1-bit reduction result not declared as Bool: {section}");
+    // The outputs read the reduction temps: the core path, not the legacy
+    // `assign allOnes = &a;` fallback text.
+    assert!(section.contains("assign allOnes = cv5;"), "andR result wiring missing: {section}");
+    assert!(section.contains("assign sParity = cv1;"), "xorR result wiring missing: {section}");
+    assert!(!section.contains("assign allOnes = &a;"), "reduction fell back to legacy: {section}");
+}
+
+#[test]
 fn core_printer_emits_three_levels_and_dedupes_a_repeated_child() {
     let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
         .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");

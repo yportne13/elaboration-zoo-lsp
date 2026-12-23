@@ -7,7 +7,9 @@
 // hBits+hBool, eEq/eNeq, eUCmp (4), eSIntLit/eBitsToSInt/eSIntToBits,
 // eSIntNot/eSIntNeg, eSIntBin (6), eSIntCmp (4), constant+variable shifts,
 // eSIntResize, eUDiv/eURem/eSIntDiv/eSIntRem, eInstOut (39 of 40 constructors).
-// Only eUIntLit (not rendered by coreVAnf) emits None.
+// eUIntLit and eRed (the reduction node, added to the core after this model was
+// written) emit None: both are OUTSIDE the modelled subset. The product printer
+// does render eRed; extending VExpr with a reduction node is separate proof work.
 //
 // The printer emits one assign per compound node (ANF): each node's
 // operands are already-sealed atoms (wires), and the assignment context
@@ -25,7 +27,7 @@
 //   main : emitPreserves, structural induction on e with the printability
 //          premise Eq (optIsSome (emitE e)) true, stating
 //          Eq (vevalOpt (emitE e) env) (Some (cirEval e env)).
-// The single unsupported TExpr constructor (eUIntLit) emits None; its induction
+// Unsupported TExpr constructors (eUIntLit, eRed) emit None; their induction
 // arm is closed by 0 = 1 absurdity (no trusted, no axiom, no weakening).
 // ============================================================
 
@@ -982,6 +984,9 @@ def emitPreserves[t: HType](e: TExpr t, env: CoreEnv, h: Eq (optIsSome (emitE e)
         case eResize(a, w2) => emitStepResize a w2 env (emitPreserves a env (optSomeOne (mVResize w2) (emitE a) h))
         case eMux(c, a, b) => emitStepMux c a b env (emitPreserves c env (optSomeTripleL mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves a env (optSomeTripleM mVMux (emitE c) (emitE a) (emitE b) h)) (emitPreserves b env (optSomeTripleR mVMux (emitE c) (emitE a) (emitE b) h))
         case eUIntLit(_, _) => absurd (falseNotTrue h)
+        // eRed is outside the modelled subset (emitE returns None for it), so the
+        // printability premise is 0 = 1 exactly like the eUIntLit arm.
+        case eRed(_, _) => absurd (falseNotTrue h)
         case eSIntLit(w, bits) => rfl
         case eEq(a, b) => emitStepEq a b env (emitPreserves a env (optSomePairL mkVEq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVEq (emitE a) (emitE b) h))
         case eNeq(a, b) => emitStepNeq a b env (emitPreserves a env (optSomePairL mkVNeq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVNeq (emitE a) (emitE b) h))

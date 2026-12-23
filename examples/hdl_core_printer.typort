@@ -161,6 +161,25 @@ module cvDivS4 {
     sr := sa % sb
 }
 
+// 5b. 归约：Bits / UInt / SInt 的 &a / |a / ^a 走 typed core
+//    （每个归约一条同宽临时 wire，打印成 Verilog 归约原语 `(&cvN)`）；
+//    SInt 归约先经 eSIntToBits 取位模式（归约与符号性无关）。
+module cvRed8 {
+    input a = Bits[8]
+    input b = UInt[8]
+    input c = SInt[8]
+    output allOnes = Bool
+    output anyOne = Bool
+    output parity = Bool
+    output uAll = Bool
+    output sParity = Bool
+    allOnes := a.andR
+    anyOne := b.orR
+    parity := a.xorR
+    uAll := b.andR
+    sParity := c.xorR
+}
+
 // 6. 时序：寄存器（不在 slice 1 → legacy 回退）
 module cvReg4 {
     input d = UInt[4]
@@ -188,5 +207,7 @@ println("=== core printer: cvDivU4 (guarded division) ===")
 println(moduleTreeVLFromCore(cvDivU4.create.tree))
 println("=== core printer: cvDivS4 (guarded signed division) ===")
 println(moduleTreeVLFromCore(cvDivS4.create.tree))
+println("=== core printer: cvRed8 (reductions) ===")
+println(moduleTreeVLFromCore(cvRed8.create.tree))
 println("=== core printer: cvReg4 (legacy fallback) ===")
 println(moduleTreeVLFromCore(cvReg4.create.tree))

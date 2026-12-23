@@ -149,15 +149,22 @@ impl[width: Nat] SInt[width] {
 
 // --- Bits bitwise ---
 
+// Bits is the RAW hBits carrier of the typed core: the lowering registers every
+// unsigned-width declaration as hBits (hdl-core's coreRecordStmt), so eUNot /
+// eUBin are exactly the Bits operation semantics and no new core node is needed.
+// Only this wrapper was still emitting legacy `unary`/`binary` nodes, which kept
+// Bits-only modules (e.g. examples/hdl/03-bitwise's bitwiseOps) outside the
+// typed subset. cirVL renders these nodes byte-identically to the legacy text
+// (`~a`, `(a & b)`), so the legacy printer output is unchanged.
 impl[width: Nat] Bits[width] {
     def not: Bits[width] =
-        Bits.mk(None, unary("~", this.expr))
+        Bits.mk(None, tcoreUNot[width] this.expr)
     def &(that: Bits[width]): Bits[width] =
-        Bits.mk(None, binary(this.expr, "&", that.expr))
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubAnd "&")
     def |(that: Bits[width]): Bits[width] =
-        Bits.mk(None, binary(this.expr, "|", that.expr))
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubOr "|")
     def ^(that: Bits[width]): Bits[width] =
-        Bits.mk(None, binary(this.expr, "^", that.expr))
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubXor "^")
 }
 
 // --- UInt bitwise ---
@@ -392,29 +399,29 @@ impl Xor[Bool, Bool] for Bool {
 
 impl[width: Nat] Bits[width] {
     def andR: Bool =
-        Bool.mk(None, unary("&", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rAnd "&")
     def orR: Bool =
-        Bool.mk(None, unary("|", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rOr "|")
     def xorR: Bool =
-        Bool.mk(None, unary("^", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rXor "^")
 }
 
 impl[width: Nat] UInt[width] {
     def andR: Bool =
-        Bool.mk(None, unary("&", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rAnd "&")
     def orR: Bool =
-        Bool.mk(None, unary("|", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rOr "|")
     def xorR: Bool =
-        Bool.mk(None, unary("^", this.expr))
+        Bool.mk(None, tcoreRed[width] this.expr rXor "^")
 }
 
 impl[width: Nat] SInt[width] {
     def andR: Bool =
-        Bool.mk(None, unary("&", this.expr))
+        Bool.mk(None, tcoreSIntRed[width] this.expr rAnd "&")
     def orR: Bool =
-        Bool.mk(None, unary("|", this.expr))
+        Bool.mk(None, tcoreSIntRed[width] this.expr rOr "|")
     def xorR: Bool =
-        Bool.mk(None, unary("^", this.expr))
+        Bool.mk(None, tcoreSIntRed[width] this.expr rXor "^")
 }
 
 // ============================================================

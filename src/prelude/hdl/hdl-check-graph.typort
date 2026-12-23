@@ -1859,6 +1859,7 @@ def oobScanT[t: HType](mname: String, decls: List[GDecl], e: TExpr t): Unit = ma
     case eUCmp(_, a, b) =>
         let _ = oobScanT mname decls a;
         oobScanT mname decls b
+    case eRed(_, a) => oobScanT mname decls a
     case eBitSel(a, idx) =>
         let _ = oobCheckTIdx mname decls a idx;
         oobScanT mname decls a

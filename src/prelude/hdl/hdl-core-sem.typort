@@ -120,6 +120,7 @@ def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e
     case eUNot(a) => coreExprFacts core a
     case eUBin(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
     case eUCmp(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eRed(_, a) => coreExprFacts core a
     case eBitSel(a, _) => coreExprFacts core a
     case eSlice(a, _, _) => coreExprFacts core a
     case eWord1(a) => coreExprFacts core a
@@ -557,6 +558,7 @@ def coreEvalQuery[t: HType](core: CombCore, env: CoreEnv, q: CoreQuery t): HVal 
         case eUNot(a) => unotVal (coreEvalQuery core env (qExpr a))
         case eUBin(op, a, b) => ubinVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
         case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eRed(op, a) => redVal op (coreEvalQuery core env (qExpr a))
         case eBitSel(a, idx) => match coreEvalQuery core env (qExpr a) {
             case vBits(_, bits) => vBool (bitsBitAt bits idx)
         }
@@ -826,6 +828,12 @@ def coreVSCmpOp(op: SCmpOp): String = match op {
     case scGe => ">="
 }
 
+def coreVRedOp(op: RedOp): String = match op {
+    case rAnd => "&"
+    case rOr => "|"
+    case rXor => "^"
+}
+
 /// Emit one temporary wire for an already-rendered right-hand side.
 def coreVTemp(acc: String, k: Nat, t: HType, rhs: String): Tuple3[String, String, Nat] =
     let nm = cvCat2("cv", nat_to_dec k);
@@ -908,6 +916,13 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
                 case None => None
                 case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat7("($unsigned(", r._2, ") ", (coreVUCmpOp op), " $unsigned(", q._2, "))")))
             }
+        }
+        // Unary reduction: the operand's ANF temp is an explicitly-widthed wire,
+        // so printing the Verilog reduction over that atom is width-exact; the
+        // hBool result lands in its own 1-bit temp (`wire cvN;`).
+        case eRed(op, a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat4("(", (coreVRedOp op), r._2, ")")))
         }
         case eEq(a, b) => match coreVAnf a acc k {
             case None => None
