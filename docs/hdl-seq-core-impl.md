@@ -505,3 +505,105 @@ $env:RUST_MIN_STACK='67108864'
 cargo test --lib L13_namespace::
 cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir
 ```
+
+## 10. task-25：07-registers / 16-counter 回退诊断（2026-12-23）
+
+覆盖报告里 `07-registers`（`regBasic`）与 `16-counter`（`counterFree`）长期被记为
+`FALLBACK`（`core == legacy`）。诊断把两个文件分开：一个是**覆盖探针误判**，另一个是
+**真实的 typed-core 转换缺口**。
+
+### 10.1 07-registers `regBasic`：没有任何谓词拒绝，探针误判
+
+`regBasic`（`output reg r = UInt[8]`、`input a = UInt[8]`、`r := a`，域里无初值）逐层检查：
+
+```text
+seqDomainSupported md.cd          = true   (Async / RisingEdge / ActiveHigh)
+seqScanRegs md es lnil            = Some [ r : hBits 8, dOut, init=None ]
+seqCombOf md es                   = Some CombCore (sigs = [a], defs = [])
+seqScanUpds es regs lnil          = Some [ unconditional full write r := a ]
+seqBuildNexts regs upds false     = Some [ r <= a, reset=None ]
+seqCoreValid S                    = true
+lowerSeqCore md                   = Some S      // 打印器走 SeqCore
+```
+
+所以它是**已经 lowering 成功**的 SeqCore 模块：`moduleTreeVLFromSeqCore` 打印
+`always @(posedge clk) r <= a;`，只是整段正文没有任何复合节点，ANF 临时名个数为 **0**。
+旧覆盖测试把「0 个 `cvN`」当成回退，又把 comb printer 的 `core == legacy` 当作证据，
+因而把这一行误判为 FALLBACK。修复落在覆盖探针（改为直接探 `lowerSeqCore`/`seqVL`），
+不在 SeqCore lowering；example 新增 case 28（`seqOutRegBare`，无条件无初值 out-reg）与
+case 29（`seqOutRegWhenBare`，`when` 门控的无初值 out-reg；无复位三目、hold mux 仍在），
+`tests/hdl_seq_core_tests.rs` 加对应两条断言，并用 example 的 `rfl` 合同钉住 `Some`。
+
+### 10.2 16-counter `counterFree`：真实缺口在 helper 构造的 legacy 表达式
+
+`counterFree` 的 `counter(8)` 生成 `createRegWidth`（无初值内部寄存器，Seq-3 已支持）：
+寄存器声明、无复位域的 `seqAnyInit` 规则、自引用读（reg-leaf widening）都**不是**拒绝点。
+逐步探针给出：
+
+```text
+seqScanRegs md es lnil = Some [ cnt : hBits 8, dInternal, init=None ]   // 声明 OK
+seqCombOf md es        = None   // seqCombFold 的 supported = false
+seqScanUpds es regs    = None   // seqUpdScan 有一条 seqUpdBad
+lowerSeqCore md        = None   => FALLBACK
+```
+
+两个拒绝点都在 `toCore*` 对 **raw legacy Expr** 的转换上（不是声明形态）：
+
+- `counter` 用 `binary(unary("~", v.expr), "==", literal(0))` 构造 `willOverflow`：
+  `wrap := cnt.willOverflow` 进 `coreRecordStmt` 时 `toCoreBool` 没有 `unary`/`binary`
+  构造子，`supported=false`，于是 `seqCombOf` 返回 `None`；
+- `counter` 用 `binary(v.expr, "+", literal(1))` 构造自增写入：`seqUpdKindOf` 的
+  `toCore[hBits 8]` 同样读不懂 raw `binary`，`seqScanUpds` 返回 `None`。
+
+这不是 `hdl-seq-core` 的谓词写错，也不是 Seq-3 的无初值规则，而是**prelude helper 没有走
+typed 运算符层**：surface `+` / `.not` / `===` / `&&` 的 impl 会发出 `tcore` 节点，
+而 `counter` 直接用了 legacy 构造子。尝试把 `counter` / `counterInc` 改成 typed surface
+运算符后，`counterFree` 与 `counterGated` 都能 lowering（实测 `lowerSeqCore = Some`，
+legacy 打印逐字不变），但**Reference 引擎（`L13_namespace`）在 `quote_inner` 的
+`lvl2ix` 处 `DanglingLevel` panic**：helper 把含有 `tcore CoreBox` 的 `Counter` 结构值
+返回给调用方，Reference 的 quote/lvl 路径无法抽象该层。该改动已按 lead 要求
+**整体回退**（`git checkout HEAD -- src/prelude/hdl/hdl-signals.typort`），`16-counter`
+因此**保持 FALLBACK**；这是当前切片外的已知限制，不是被悄悄修好的行。
+
+诚实记录：要再修 16-counter，需要让 `counter` 在不破坏 Reference quote 的前提下构造
+typed 表达式（例如让 `Counter` 值只携带裸名字/不携带 `CoreBox`，或给 Reference 的
+quote 路径补齐 tcore 层），这超出 task-25 的 hdl-seq-core 范围，另开切片。
+
+### 10.3 覆盖分类器（不在本任务修改范围）
+
+旧 `tests/hdl_core_coverage_tests.rs` 以「有 ANF 临时名」判定 CORE，因此 0 temp 的
+核心打印（07 `regBasic`）必须被误判。task-25 的诊断证明该判据不成立；分类器改由直接
+探测 `lowerCombCore`/`lowerSeqCore` + 发射器成功与否，由 lead 指定的另一任务落地。
+本任务不编辑 `tests/hdl_core_coverage_tests.rs` 与 `docs/hdl-core-printer-coverage.md`。
+
+### 10.4 验证（最终树，2026-12-23）
+
+```text
+target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
+  -> {"parse_errors":0,"verdict":"Ok","error":""}
+
+cargo test --test hdl_seq_core_tests
+  -> 32 passed; 0 failed; 0 ignored; finished in 19.44s
+
+$env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir
+  -> 1 passed; 0 failed; 0 ignored; 1538 filtered out; finished in 78.00s
+
+$env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::
+  -> 602 passed; 0 failed; 13 ignored; 924 filtered out; finished in 249.16s
+```
+
+`16-counter` 最终仍为 FALLBACK（真实缺口如实记录在 §10.2，修复尝试已回退）；
+`07-registers` 的 SeqCore 文本由新增 example case 28/29 与两条测试钉住。
+未提交、未 push。
+
+当前 HEAD 分类器（temp 判据）在最终树上的实测：
+
+```text
+cargo test --test hdl_core_coverage_tests -- --nocapture
+  -> TOTALS: 28 files -> CORE 13, FALLBACK 12, SKIP 3
+```
+
+其中 `03-bitwise` 因并行 task-26 的 typed reduction/Bits wrapper 已生效而 CORE；
+`07-registers` 仍被 temp 判据记成 FALLBACK。若改用「直接探 lowering」判据，
+`07-registers` 应记 CORE（即 14 CORE / 11 FALLBACK / 3 SKIP）；分类器重写与 floor
+由 lead 指定的另一任务落地，本任务不再改那两个文件。

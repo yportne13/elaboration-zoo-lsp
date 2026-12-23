@@ -479,3 +479,35 @@ def seqLegacyUserClk_rejected: Eq (seqIsSome seqLegacyUserClkCore) false = rfl
 def seqLegacyUserClk_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree)) (moduleTreeVL(seqLegacyUserClk.create.tree))) true = rfl
 println("=== seq-core: seqLegacyUserClk (user-declared clk port -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree))
+
+// --- 28. 07-registers 形态：无初值 `output reg` + 无复位域（regBasic）。
+//         域里没有任何初值 ⇒ 没有 reset 端口，次态就是 body；端口行即声明。
+//         这一形态此前被覆盖探针记成 FALLBACK，因为它不需要任何 ANF 临时名
+//         （无 temp ≠ 回退）；lowerSeqCore 返回 Some，打印器确实是 SeqCore。
+
+module seqOutRegBare {
+    input a = UInt[8]
+    output reg r = UInt[8]
+    r := a
+}
+def seqOutRegBareCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqOutRegBare.create.tree.data))
+def seqOutRegBare_lowers: Eq (seqIsSome seqOutRegBareCore) true = rfl
+println("=== seq-core: seqOutRegBare (07: no-init out reg, no reset) ===")
+println(moduleTreeVLFromSeqCore(seqOutRegBare.create.tree))
+
+// --- 29. 07f 形态：when 包住无初值 out reg。无复位域 ⇒ 没有复位三目；
+//         Seq-1 的 hold fallback 仍然生效：未使能时保持 r（`en ? a : r`）。
+
+module seqOutRegWhenBare {
+    input a = UInt[8]
+    input en = Bool
+    output reg r = UInt[8]
+    when en {
+        r := a
+    }
+}
+def seqOutRegWhenBareCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqOutRegWhenBare.create.tree.data))
+def seqOutRegWhenBare_lowers: Eq (seqIsSome seqOutRegWhenBareCore) true = rfl
+println("=== seq-core: seqOutRegWhenBare (07f: gated no-init out reg, no reset) ===")
+println(moduleTreeVLFromSeqCore(seqOutRegWhenBare.create.tree))
+

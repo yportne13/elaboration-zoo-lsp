@@ -669,3 +669,50 @@ fn seq_core_falls_back_for_a_user_declared_clock_port() {
     assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
     assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
 }
+
+// ---------------- CHECK: the 07-registers shapes (coverage follow-up) ----------------
+
+/// `07-registers` `regBasic`: an init-less `output reg` in a domain with no
+/// initialised register. Seq-3 already accepted the declaration; the coverage
+/// report used to call it FALLBACK only because the canonical body needs no
+/// compound node (`r <= a;` => zero `cvN`), not because lowering failed.
+/// This case pins lowering + the reset-less canonical text.
+#[test]
+fn seq_core_lowers_an_init_less_out_reg_in_a_reset_less_domain() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqOutRegBare (07: no-init out reg, no reset) ===");
+    assert!(s.contains("module seqOutRegBare ("), "header missing: {s}");
+    // `output reg` port row IS the declaration; the domain has no init, so no
+    // reset value and therefore no reset port / reset edge / reset ternary.
+    assert!(s.contains("  output reg [7:0] r,"), "reg port missing: {s}");
+    assert!(s.contains("  input wire clk\n);"), "reset-less port list wrong: {s}");
+    assert!(!s.contains("reset"), "reset leaked into a reset-less domain: {s}");
+    assert!(
+        s.contains("  always @(posedge clk) begin\n"),
+        "canonical reset-less always header missing: {s}"
+    );
+    assert!(s.contains("    r <= a;\n"), "plain next-state assignment missing: {s}");
+    assert_eq!(s.matches("r <=").count(), 1, "one assignment per register: {s}");
+    // The fully core-printed body needs no compound node: no ANF temp at all.
+    assert!(!s.contains("assign cv"), "no compound node => no ANF temp expected: {s}");
+    assert!(!s.contains("if ("), "legacy if leaked: {s}");
+}
+
+/// `07-registers` `regInWhen` shape: a `when`-driven init-less out-reg in a
+/// reset-less domain. Seq-1 still folds the enable into the explicit hold mux
+/// (`en ? a : r`), but with no reset there is no reset ternary.
+#[test]
+fn seq_core_lowers_a_gated_init_less_out_reg_with_the_hold_mux() {
+    let out = output();
+    let s = section(&out, "=== seq-core: seqOutRegWhenBare (07f: gated no-init out reg, no reset) ===");
+    assert!(s.contains("module seqOutRegWhenBare ("), "header missing: {s}");
+    assert!(s.contains("  output reg [7:0] r,"), "reg port missing: {s}");
+    assert!(!s.contains("reset"), "reset leaked into a reset-less domain: {s}");
+    // The false arm of the enable mux is the register itself (hold fallback).
+    assert!(s.contains("  wire [7:0] cv0;\n"), "fold ANF temp missing: {s}");
+    assert!(s.contains("  assign cv0 = (en ? a : r);"), "hold mux missing: {s}");
+    assert!(s.contains("    r <= cv0;\n"), "plain next-state assignment missing: {s}");
+    assert!(!s.contains("if (en)"), "legacy enable branch leaked: {s}");
+    assert_eq!(s.matches("r <=").count(), 1, "one assignment per register: {s}");
+}
+
