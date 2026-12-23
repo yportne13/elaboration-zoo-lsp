@@ -35,6 +35,15 @@ mkdir -p "$LOGDIR"
 fail=0
 t_all=$SECONDS
 
+# .cargo/config.toml adds `-C link-arg=/STACK:67108864`, so rustc invokes the linker by NAME;
+# where a GNU `link.exe` (git/usr/bin) shadows the MSVC one on PATH, every relink fails with
+# `link: extra operand`. Pin the MSVC linker when we can find it and the caller did not.
+if [ -z "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:-}" ]; then
+    for cand in "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC"/*/bin/Hostx64/x64/link.exe; do
+        [ -x "$cand" ] && export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER="$(cygpath -w "$cand" 2>/dev/null || echo "$cand")" && break
+    done
+fi
+
 # 每套件例数下限（与 tools/gate_l13.ps1 的 -MinLib/-MinHdl042 对齐）。被 feature 门关掉的套件会编译成**空 crate**，
 # 此时 `test result: ok. 0 passed` 依旧 exit 0，所以每个套件都设下限。
 MIN_TESTS="${GATE_MIN_TESTS:-150}"
