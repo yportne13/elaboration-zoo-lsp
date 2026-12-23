@@ -510,6 +510,11 @@ def scanExpr(e: Expr, acc: ModFacts): ModFacts = match e {
     case instanceWithPorts(_, _, _) => acc
     // blackbox parameter marker: pure emission-channel payload, zero reads
     case bbMarkerExpr(_, _) => acc
+    // ORDER: coreBoxReads is SOURCE order (hdl-core's `cirReads` convention).
+    // mfAddReads walks it front-to-back and PREPENDS each name, exactly like the
+    // legacy arms above do through mfAddRead; the newest-first `reads`
+    // accumulator therefore reverses it within this statement. No list_reverse
+    // belongs here - the source-order convention lives in hdl-core only.
     case tcore(box) => mfAddReads(coreBoxReads(box), acc)
     case _ =>
         let nm = exprName(e);

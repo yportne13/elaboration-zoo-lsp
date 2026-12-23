@@ -872,6 +872,12 @@ def scanExprEx(e: Expr, leaves: List[NegLeaf], eqs: List[EqTerm], acc: GraphAcc)
     case block(h, t) =>
         let a1 = scanExprEx(h, leaves, eqs, acc);
         scanExprEx(t, leaves, eqs, a1)
+    // ORDER: coreBoxReads is SOURCE order (hdl-core's `cirReads` convention).
+    // addPendingNames walks it front-to-back and PREPENDS each name into the
+    // pending / DriveSrc.srcs accumulator, exactly like the legacy named-leaf
+    // arm below does; that insertion order is what domain propagation
+    // (domRoundSrcs) and HDL036's message order depend on. No list_reverse
+    // belongs here - the source-order convention lives in hdl-core only.
     case tcore(box) => addPendingNames(coreBoxReads(box), leaves, eqs, acc)
     case _ =>
         let nm = exprName(e);

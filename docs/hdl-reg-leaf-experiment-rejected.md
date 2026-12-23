@@ -16,7 +16,7 @@ Seq-0 的 `r := r + 1` 需要 typed 算子路径接受 `create*Reg*` 叶子；�
 
 1. **hdl036_domain_mix**：typed box 的 `cirReads` 是 newest-first（`cirReads` 对 `eUBin` 先 a 后 b 但 cons 在前），
    typed 读集合进入图统计后 HDL036 的域集消息顺序翻转（`clkB/clkA` vs `clkA/clkB`）。
-   可以在两处消费点 `list_reverse` 修好，但说明这是**全局读序**语义面。
+   当时的补丁方向是在两处消费点 `list_reverse` 修好；本切片改为从源头定序、消费点一律不再补偿（见文末「切片 2 落地」），这也说明这是**全局读序**语义面。
 2. **verilog_compat m2_comb_reg_assign_routed_into_always_block**：`t[3:0] = a[7:4]` 的 LHS 经 `.slice` 变 tcore eSlice，
    `isRegExpr` 没有 tcore 臂 → 左侧被判成非 reg → 打印机发连续赋值（对 reg 非法）。
    可行的修法是让 hdl-ops 的 `.slice/.apply/.msb/.lsb` 在 **寄存器基座**时回退 legacy select；实测这又会牵动
@@ -34,7 +34,7 @@ Seq-0 的 `r := r + 1` 需要 typed 算子路径接受 `create*Reg*` 叶子；�
 要真正做这件事，正确顺序是先把这三件事作为**独立切片**推进：
 1. 让 `isRegExpr`/打印侧能识别 tcore 左侧（例如引入 `CoreLhs` 或 `coreBoxLhsRegName`），而不是让 hdl-ops 回退；
    **（已完成，见文末「切片 1 落地」）**
-2. typed 读集合的**源序**约定固定下来（`cirReads` 输出序 + 消费点约定），并加一条顺序钉住测试；
+2. typed 读集合的**源序**约定固定下来（`cirReads` 输出序 + 消费点约定），并加一条顺序钉住测试；**（已完成，见文末「切片 2 落地」）**
 3. 再把寄存器叶子塞进转换器，最后同步 golden。
 
 在那之前，SeqCore 的 natural-form 支持不划算。
@@ -89,4 +89,86 @@ Seq-0 的 `r := r + 1` 需要 typed 算子路径接受 `create*Reg*` 叶子；�
 - 驱动事实层（hdl-check/hdl-check-graph）对 tcore 左值的识别仍未跟进：`b[0] <= x` 这类只驱动部分位的
   写法仍报 HDL003「output port never driven」（修复前发连续赋值时同样报，非本切片引入；属于驱动事实的
   另一个切片）。
-- 剩余顺序不变：读集合源序约定（切片 2）之后再让转换器接受寄存器叶子（切片 3），golden 同步一并做。
+- 剩余顺序不变：读集合源序约定（切片 2，**已完成**）之后再让转换器接受寄存器叶子（切片 3），golden 同步一并做。
+
+## 切片 2 落地：typed 读集合的源序约定（2026-12-23，本轮）
+
+上面「正确顺序」第 2 条已作为**独立切片**落地：没有动六个 typed 转换器，没有改任何打印文本，只把读序的
+**唯一来源**固定在 `cirReads`，并禁止消费点再做补偿。
+
+### 约定（单一来源）
+
+`cirReads e acc`（hdl-core）返回 `e` 的读名字列表：**源码/从左到右顺序**，`acc` 接在整个前缀之后；返回列表
+的头就是 `e` 的第一个读。例如 `eUBin(a,b)` -> a 在 b 前；`eMux(c,t,f)` -> c、t、f；`eConcat(a,b)` -> a、b；
+`eInstOut(inst,port)` -> 单个 `inst_port`。
+
+实现：`cirReadsRev` 保持原来的 cons 递归（newest-first 的收集 worker），`cirReads` 在边界 `list_reverse`
+一次再 `list_append` 到 `acc`。Reverse 只出现在这一个 def 里；`cirReadsRev` 的文档明文禁止消费点补偿。
+
+### 消费点（两处，均不补偿）
+
+两个公开消费点本来就**逐名 PREPEND**（与 legacy `Expr` walker 完全同构），所以不需要也不允许再 `list_reverse`：
+
+- `hdl-check` 的 `mfAddReads(coreBoxReads box, acc)`：`tcore` 臂把源序列表逐名 prepend 进 newest-first 的
+  `reads`，HDL001 的迭代顺序与 legacy leaf 一致；
+- `hdl-check-graph` 的 `addPendingNames(coreBoxReads box, ...)`：prepend 进 `pending` / `DriveSrc.srcs`；
+  `domRoundSrcs` 按该顺序访读、`domUnionOne` 前插域，于是有效域集（和 HDL036 消息）恢复成源码顺序——
+  **typed 路径现在与 legacy 路径输出同一顺序**（本切片前 typed 输出 `clkB/clkA`，legacy 是 `clkA/clkB`）。
+
+HEAD（f8309309）的两处 `tcore` 臂本来就没有 `list_reverse`（被拒实验已回退）；本切片把「禁止消费点补偿」
+写进两处代码注释，并保持调用形态不变。`cirReads` 的其余消费（hdl-core-sem 的 `coreConnReads` /
+`coreReaches` / `coreAcyclic`、hdl-seq-core 的三条 predicate）只使用集合/布尔结果，源序同样安全。
+
+### 钉住测试
+
+新套件 `tests/hdl_read_order_tests.rs`（5 条，L13a `run_with_full_prelude`）：全部通过 check-graph 可见的
+HDL036 域集消息断言**顺序**，并断言反向串不出现：
+
+| # | 形状 | 读（源码序） | HDL036 消息 |
+|---|---|---|---|
+| 1 | `eUBin`：`q := wa + wb` | wa, wb | `clkA/clkB` |
+| 2 | 嵌套 `eConcat`：`q := (wa ## wb) ## wc` | wa, wb, wc | `clkA/clkB/clkC` |
+| 3 | `eMux`：`q := (sel.mux(wa, wb).into) + wc` | sel, wa, wb, wc | `clkA/clkB/clkC` |
+| 4 | `eInstOut`：`q := (u.y + wb) >> 1` | u_y, wb | `clkA/clkB` |
+| 5 | 混合：`q := (((sel.mux(wa, wb).into) + wc) ## wd) >> 1` | sel, wa, wb, wc, wd | `clkA/clkB/clkC` |
+
+操作数是 `let w = UInt[8]`（`createWidth` 叶子，`toCoreBitsOp` 无条件转换），所以 typed 转换是构造性保证的；
+带 `>> 1` 的两条用打印出的 `$unsigned(...)` 作为 typed-core 的独立取证。负控制：把 `cirReads` 临时换回
+worker 的 newest-first 输出时 5 条全红（`clkB/clkA` / `clkC/clkB/clkA`），恢复后全绿——证明它们钉住的正是
+这个唯一约定来源。
+
+### 已知 caveat
+
+- **eInstOut 的可观测性**：`eInstOut` 的读名是平坦名 `inst_port`（`cirReads`），而域表按名字索引、跨实例域
+  不传播。测试用一个同名声明 wire（`u_y`，由 clkA 寄存器驱动）把该名字的**位置**暴露给 HDL036；它钉的是
+  `cirReads` 的 eInstOut 叶子位置，不是跨模块域传播（后者本来就不存在）。未声明的平坦名仍会让 HDL001 报
+  "read but never driven"（先前已知粗糙面，本切片未修）。
+- **Cd 寄存器**：六个 typed 转换器仍不接受寄存器声明叶子（本切片没动；见切片 1 的 caveat），所以
+  `ra + rb` 这类直接读 reg 的表达式仍走 legacy；`isRegDeclLeaf` 也仍不含四个 `*Cd` 构造子。测试因此用
+  「reg -> wire -> typed 表达式」的形状。
+- **HDL003**：tcore 左值的驱动事实仍未被 hdl-check(-graph) 识别（切片 1 的已知限制），本切片没有触碰。
+- **打印面**：`cirReads` 只服务 selfcheck 的 read 集合，不参与 `cirVL`/`exprVL` 渲染；本切片不改任何打印
+  文本（Reference golden `legacy_tests::test_examples_hdl_dir` 不受影响）。
+
+### 测试与门禁（本轮实测）
+
+- `target/debug/l13a.exe check examples/hdl/01-basics.typort --full-prelude --json`：`verdict: Ok`（基线 sanity）。
+- `cargo test --test hdl_read_order_tests`：5 passed / 0 failed。
+- 负控制（临时改坏 `cirReads` 后跑同一套件）：5 failed / 0 passed；恢复后 5 passed / 0 failed。
+- `cargo test --lib L13_namespace::hdl_check_graph_tests`：30 passed / 0 failed / 1 ignored（31 条，1 条按基线 ignored）。
+- `cargo test --lib L13_namespace::prelude_hdl_a_tests`：0 passed / 0 failed / 3 ignored（本套件 3 条在基线即 ignored：Reference Nat-param freeze）。
+- 全量 `cargo test --lib L13_namespace::`：602 passed / 0 failed / 13 ignored（与基线一致）。
+- `cargo test --test hdl_l13a_examples_gate`：1 passed / 0 failed（42.34s）。
+
+全部命令都在 `RUST_MIN_STACK=67108864` 下运行，与门禁脚本口径一致。
+
+最终复跑（冻结树）：共享 target 目录在一次并行 feature 构建后出现过 `link.exe` LNK2019（incremental 缓存混用，
+与本切片源码无关）；`cargo clean -p elaboration-zoo-lsp` + `CARGO_INCREMENTAL=0` 干净重建后，
+`cargo test --lib L13_namespace::` 仍为 **602 passed / 0 failed / 13 ignored**（编译 5m13s + 运行 151.86s），
+同树上 `hdl_check_graph_tests` 30/0/1、`prelude_hdl_a_tests` 0/0/3 ignored、`hdl_l13a_examples_gate` 1/0、
+`hdl_read_order_tests` 5/0、`l13a check examples/hdl/01-basics.typort` verdict=Ok 全部复跑通过。
+
+时序说明：本轮验证与 task-20（Seq-2）在同一共享工作树上并行进行；该 agent 同时修改
+`src/prelude/hdl/hdl-seq-core.typort` / `examples/hdl_seq_core.typort` / 其 docs+test（**本切片没有动这些文件**）。
+上面的全量门禁是这些并行改动也绿的快照；随后单独复跑 `hdl_check_graph_tests`（会重编译最新源码）为
+30 passed / 0 failed / 1 ignored，仍绿。两个切片的写集不相交（只有 .typort prelude 的 include_str 共享编译单元）。

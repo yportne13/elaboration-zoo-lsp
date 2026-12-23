@@ -920,50 +920,84 @@ def cirKey[t: HType](e: TExpr t): String =
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
-/// Signal names read by a core expression (for legacy selfcheck's read sets).
-def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
+/// Worker of `cirReads`: collects the reads of `e` by prepending each operand
+/// in TEXPR-OPERAND order, so the raw accumulator order is NEWEST-FIRST
+/// (reverse source order: `eUBin(a,b)` -> [b, a, acc]). This worker is the only
+/// place that shape exists; `cirReads` below reverses it exactly once.
+///
+/// Keeping the cons-shape worker separate from the source-order boundary also
+/// keeps the structural-recursion shape the termination checker already accepts
+/// (a direct `list_append` at every binary node would re-seed `lnil` and walk
+/// the prefix repeatedly).
+///
+/// Do NOT reverse the result at a consume site: `cirReads` is the one public
+/// order convention (see its doc).
+def cirReadsRev[t: HType](e: TExpr t, acc: List[String]): List[String] =
     match e {
         case eBool(_) => acc
         case eBitsLit(_, _) => acc
         case eUIntLit(_, _) => acc
         case eSIntLit(_, _) => acc
         case eVar(name) => lcons(name, acc)
-        case eNot(a) => cirReads a acc
-        case eAnd(a, b) => cirReads b (cirReads a acc)
-        case eOr(a, b) => cirReads b (cirReads a acc)
-        case eXor(a, b) => cirReads b (cirReads a acc)
-        case eEq(a, b) => cirReads b (cirReads a acc)
-        case eNeq(a, b) => cirReads b (cirReads a acc)
-        case eUNot(a) => cirReads a acc
-        case eUBin(_, a, b) => cirReads b (cirReads a acc)
-        case eUCmp(_, a, b) => cirReads b (cirReads a acc)
-        case eBitSel(a, _) => cirReads a acc
-        case eSlice(a, _, _) => cirReads a acc
-        case eWord1(a) => cirReads a acc
-        case eConcat(a, b) => cirReads b (cirReads a acc)
-        case eResize(a, _) => cirReads a acc
-        case eShl(a, _) => cirReads a acc
-        case eShr(a, _) => cirReads a acc
-        case eShlVar(a, amount) => cirReads amount (cirReads a acc)
-        case eShrVar(a, amount) => cirReads amount (cirReads a acc)
-        case eSIntShl(a, _) => cirReads a acc
-        case eSIntShr(a, _) => cirReads a acc
-        case eSIntShlVar(a, amount) => cirReads amount (cirReads a acc)
-        case eSIntShrVar(a, amount) => cirReads amount (cirReads a acc)
-        case eSIntNot(a) => cirReads a acc
-        case eSIntNeg(a) => cirReads a acc
-        case eSIntBin(_, a, b) => cirReads b (cirReads a acc)
-        case eSIntCmp(_, a, b) => cirReads b (cirReads a acc)
-        case eSIntResize(a, _) => cirReads a acc
-        case eBitsToSInt(a) => cirReads a acc
-        case eSIntToBits(a) => cirReads a acc
-        case eUDiv(a, b) => cirReads b (cirReads a acc)
-        case eURem(a, b) => cirReads b (cirReads a acc)
-        case eSIntDiv(a, b) => cirReads b (cirReads a acc)
-        case eSIntRem(a, b) => cirReads b (cirReads a acc)
+        case eNot(a) => cirReadsRev a acc
+        case eAnd(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eOr(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eXor(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eEq(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eNeq(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eUNot(a) => cirReadsRev a acc
+        case eUBin(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eUCmp(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eBitSel(a, _) => cirReadsRev a acc
+        case eSlice(a, _, _) => cirReadsRev a acc
+        case eWord1(a) => cirReadsRev a acc
+        case eConcat(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eResize(a, _) => cirReadsRev a acc
+        case eShl(a, _) => cirReadsRev a acc
+        case eShr(a, _) => cirReadsRev a acc
+        case eShlVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eShrVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntShl(a, _) => cirReadsRev a acc
+        case eSIntShr(a, _) => cirReadsRev a acc
+        case eSIntShlVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntShrVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntNot(a) => cirReadsRev a acc
+        case eSIntNeg(a) => cirReadsRev a acc
+        case eSIntBin(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntCmp(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntResize(a, _) => cirReadsRev a acc
+        case eBitsToSInt(a) => cirReadsRev a acc
+        case eSIntToBits(a) => cirReadsRev a acc
+        case eUDiv(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eURem(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntDiv(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntRem(a, b) => cirReadsRev b (cirReadsRev a acc)
         case eInstOut(inst, port) => lcons (inst + "_" + port) acc
-        case eMux(c, a, b) => cirReads b (cirReads a (cirReads c acc))
+        case eMux(c, a, b) => cirReadsRev b (cirReadsRev a (cirReadsRev c acc))
     }
+
+/// Signal names read by a core expression (for legacy selfcheck's read sets).
+///
+/// ORDER CONVENTION (pinned by tests/hdl_read_order_tests.rs):
+///   `cirReads e acc` returns the reads of `e` in SOURCE (left-to-right)
+///   order appended to `acc`. The head of the returned list is the FIRST read
+///   of `e` (eUBin(a,b) -> a before b; eMux(c,t,f) -> c before t before f;
+///   eConcat(a,b) -> a before b; eInstOut -> its single `inst_port` name),
+///   and `acc` follows that whole prefix unchanged.
+///
+/// The public consumers accumulate by PREPEND, exactly as they do for legacy
+/// Expr leaves:
+///   - hdl-check's `mfAddReads(coreBoxReads(box), acc)` walks source order and
+///     prepends each name, so its newest-first `reads` accumulator ends up
+///     reversed within a statement - the same shape as the legacy `scanExpr`;
+///   - hdl-check-graph's `addPendingNames(coreBoxReads(box), ...)` likewise
+///     prepends into `pending` / `DriveSrc.srcs`, so the domain-insertion
+///     order (and thus HDL036's message order) matches the legacy path.
+/// No consume site may `list_reverse` this list: the convention lives HERE only.
+/// (docs/hdl-reg-leaf-experiment-rejected.md precondition 2 records the
+/// decision and the rejected `list_reverse` compensation.)
+def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
+    list_append (list_reverse (cirReadsRev e lnil)) acc
 
 // ---------- decidable equality for Nat / HType + transport (S2c) ----------
 // These let core storage be type-indexed (CoreBox/CoreBind/CoreDef) and let
