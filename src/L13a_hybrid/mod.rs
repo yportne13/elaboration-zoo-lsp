@@ -936,6 +936,9 @@ impl std::error::Error for Error {}
 
 pub struct Infer {
     meta: Vec<MetaEntry>,
+    /// 诊断（`L13A_WHO_HOLDS=1`）：类参/bn 的 rigid 创建点旁路表 `(lvl, 标签)`。
+    /// 不参与语义：只用于把 `lvl2ix` 越界值反查到「哪个类/参数的 neutral 轮」。
+    pub(crate) rigid_origins: RefCell<Vec<(u32, String)>>,
     /// meta 覆写的撤销轨迹（性能评审 P0-2）：每次把既有槽从 Unsolved 覆写为
     /// Solved 前，把旧条目 **move** 进这里（零拷贝）。快照 = 记录
     /// `(meta_undo.len(), meta.len())` 两个水位（O(1)，不再全量深拷贝已解
@@ -1349,7 +1352,8 @@ impl Infer {
             macro_invocation_spans: vec![],
             current_span: None,
             source_path_id: None,
-            mutable_map: RefCell::new(FxHashMap::default()),
+    mutable_map: RefCell::new(FxHashMap::default()),
+    rigid_origins: RefCell::new(Vec::new()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
             match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
@@ -1406,7 +1410,8 @@ impl Clone for Infer {
             macro_invocation_spans: self.macro_invocation_spans.clone(),
             current_span: None,
             source_path_id: self.source_path_id,
-            mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
+        mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
+        rigid_origins: RefCell::new(self.rigid_origins.borrow().clone()),
             simpl_cache: RefCell::new(FxHashMap::default()),
             unify_fuel: std::cell::Cell::new(self.unify_fuel.get()),
             match_cmp_budget: std::cell::Cell::new(self.match_cmp_budget.get()),
@@ -3004,7 +3009,23 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             // 链式 VSub 由递归消化，不会产生 Tm::U 垃圾
             Val::VSub(v, _) => self.quote(decl, l, (*v).clone()),
             Val::Flex(m, sp) => self.quote_sp(decl, l, Tm::Meta(m), sp),
-            Val::Rigid(x, sp) => self.quote_sp(decl, l, Tm::Var(lvl2ix(l, x)), sp),
+            Val::Rigid(x, sp) => {
+                if x.0 >= l.0 && std::env::var_os("L13A_WHO_HOLDS").is_some() {
+                    let total = self.rigid_origins.borrow().len();
+                    let hits: Vec<String> = self
+                        .rigid_origins
+                        .borrow()
+                        .iter()
+                        .filter(|(lvl, _)| *lvl == x.0)
+                        .map(|(_, tag)| tag.clone())
+                        .collect();
+                    eprintln!(
+                        "[who] quote l={:?} Rigid({:?}) spine={} origins_total={} same_lvl={:?}",
+                        l, x, sp.len(), total, hits
+                    );
+                }
+                self.quote_sp(decl, l, Tm::Var(lvl2ix(l, x)), sp)
+            }
             Val::Decl(name, sp) => {
                 if let Some(e) = decl.get(&name) {
                     if let Some(names) = &e.prim_names {

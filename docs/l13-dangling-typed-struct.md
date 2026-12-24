@@ -173,3 +173,43 @@ panic 仍在（只是更快）。
    现在的结果说明打印用的值来自**另一次带 rigid 的求值**（很可能是声明期自检之外的另一条 `force`）。
 
 这条路径的正确修法仍然在「`force`/缓存点只保存闭值」一侧，而不是删某个全局。
+
+## 2026-12-24 第三次：rigid 身份表 —— **点名成功**
+
+在 `elaboration.rs` 造类参/bn rigid 的两处加旁路身份表（`Infer::rigid_origins`，只在
+`L13A_WHO_HOLDS=1` 时记录，零语义影响），越界时打印该层级的所有创建点：
+
+```text
+[who] quote l=Lvl(0) Rigid(Lvl(0)) spine=0 origins_total=1 same_lvl=["smoke.bn"]
+```
+
+**结论：悬空 rigid 就是 `module smoke` 的隐式 `bn`（`elaboration.rs:752` 的 `Val::Rigid(a_cxt.lvl)`），
+而且全进程只创建过 1 个 0 层 rigid** —— 也就是说：
+
+- 被打印的设计记录，是**在类声明上下文里（`bn` 还是 rigid）求值 `create` 体**时构造的；
+- 由于只有一个 origin，可以确定不是「真实例化」那次（那次 `bn` 是 `BindingName.mk ""` 的闭值）。
+
+### 由此推定的机制（与所有实验一致）
+
+宏体（`module`/`blackbox`）在类声明轮被求值时，`create` 体里的 `checkModuleTreeAll` → `registerModuleTree`
+把**中立轮**的 `ModuleDef` 写进 `ModuleRegistry`（FIRST-WINS）；真实例化轮再来时被 FIRST-WINS 丢弃。
+于是设计记录里永远留着中立轮的 def，它的 `bn.name` 等字段是 `Obj(Rigid(0), …)` 这类卡住投影。
+这解释了为什么：删 blackbox 注册（不同全局）、回滚 `mutable_map`、跳过 Rust 侧自检 pass 都无效 ——
+写点在**宏体里的 `checkModuleTreeAll`**，而它属于 prelude 代码，不在我改的那三处。
+
+### 修法（下一步，二选一）
+
+**(1) 给引擎加一个原语 `typort_neutral_value(x): Boolean`**（值是否为/含 `Rigid`），宏在求 `create` 体前算出
+`neutral = neutral_value(bn)`，把中立标记传进 `checkModuleTreeAll(...)`，中立轮**只跑检查不登记**；
+ground 轮照常登记。这是「注册的是设计里真正用到的 ground def」这一语义的直接实现。
+
+**(2) `registerModuleTree` 改 LAST-WINS**：ground 轮的 def 覆盖中立轮。缺点是「只声明不实例化」的模块仍留
+中立 def（虽然不会被打印，但注册表脏），且 `num` 计数需要额外汇总逻辑。
+
+(1) 更干净，但要在 L13a 注册一个新 prim（`cxt.rs` 的 prim 表和 `prim_reduce` 各一处）并在宏里穿一个参数；
+(2) 改动最小但留下脏数据。**建议做 (1)**，并把 `isNeutralValue` 做成 prelude 可用的公开谓词。
+
+### 诊断工具已保留（env-gated，零开销）
+
+`Infer::rigid_origins` + 两处记录点 + `quote_arm` 越界分支的打印，全部只在 `L13A_WHO_HOLDS=1` 时生效；
+全量 lib 门禁 `1076 passed / 0 failed / 13 ignored` 不受影响。以后同类问题可以直接用它点名。
