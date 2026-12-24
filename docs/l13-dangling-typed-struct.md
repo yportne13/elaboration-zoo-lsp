@@ -251,3 +251,48 @@ ground 轮照常登记。这是「注册的是设计里真正用到的 ground de
 
 在此之前**不要再改引擎或 prelude**：四次都是「改了一个合理的点、panic 不动」，说明我们还没找到真正的
 求值链，继续改就是猜（AGENTS.md 明确禁止）。
+
+## 2026-12-24 第五次测量（`nf` 追踪）—— **根因定位到 trait 字典实例**
+
+在 `nf` 里（`L13A_NF_TRACE=1`）打印被归一化的项、值链、以及项里每个 meta 的解，得到：
+
+```text
+[nf] l=Lvl(0) instr=App(Decl("designVL"),
+        App(App(Let("$tree" @ …,
+              Pi("Self" @ …, Impl, AppPruning(Meta(MetaVar(22533)), []),
+              Pi("$$" @ …, Impl, App(Decl("$trait_name$smoke"), Var(Ix(0)), Impl), …))))
+[nf] meta 22533 SOLVED chain   U(0)
+[nf] value chain:  Decl(string_concat) spine=2
+…panic lvl2ix at Lvl(0)…
+```
+
+读法：
+
+1. `println(designVL(smoke.create.tree))` 被 elaboration 展开成
+   **`App(Decl("designVL"), App(App(Let("$tree", …), …), …))`** —— `smoke.create.tree`
+   走的是 **class-as-trait 的字典实例**（`$trait_name$smoke`），而不是直接调 `create`。
+2. 求值结果是 **卡住的 prim 应用 `Decl(string_concat) spine=2`**（`designVL` 的体本身是
+   `string_concat`，两个实参里第二个是设计记录）。也就是说 `designVL` 没被归约 —— 它的实参里有
+   **卡住的值**，其中就有 `Match(… Rigid(0) …)`（与 agent 早先的路径扫描
+   `sp>Match>Match>…>Obj(expr)>…>Obj(name)` 一致）。
+3. 由此 `Rigid(0)`（= `smoke.bn`，`rigid_origins` 已点名）是**在字典实例的值里**被带过来的 ——
+   实例在**类声明轮**（`bn` 还是 rigid）就已经求解/缓存，之后每次 `smoke.create.tree` 都复用这份实例。
+
+**这才是根因**：它属于 `docs/l13-typeclass-instance-nat-param-bug.md` 记录的同一族
+「trait 字典实例在创建处求值、把创建处的 rigid 冻结进解值」；`2212886c` 修的是 Nat 参数那一例
+（在创建处的 env 里 eval），但**隐式 `bn` 这条例外没覆盖**。前面五次改引擎/全局/登记表都无效，
+因为它们都不在「字典实例的求解与缓存」这条路径上。
+
+### 修法（下一刀，正确位置）
+
+沿用 `TraitMetaInfo.template` 的机制（hdl 里已有的 `TraitMetaInfo { goal, scope, template }`）：
+给**每个** trait 实例求解点记录「创建处 scope」，并在实例解值里把 `bn` 这类**隐式实参**也纳入
+template 重化（现在只做了 Nat 参数/方法闭包那一层）。验收：
+1. `typort build`（L13a）对平凡模块 exit 0、生成 `module smoke`、stderr 无 `lvl2ix`；
+2. 全量 lib 门禁 1076/0/13；
+3. `--features l13-ref` 下的历史测试不受影响（它们已封存，不作门禁）。
+
+### 说明
+
+`nf` 的这次追踪是临时插桩（每次 `nf` 读环境变量，热路径不可接受），已 `git checkout HEAD` 回退；
+结论写在这里。保留的诊断是 `Infer::rigid_origins`（只在类参/bn 创建点按 env 变量记录，见上一节）。
