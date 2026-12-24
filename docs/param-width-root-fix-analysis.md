@@ -218,3 +218,60 @@ mixed #(.w(8)) u (.a(x), .c(z), .o(s), .d(t));
 
 `portw_probe` 原语、相位 thread-local、9 个工厂的探针、宏里的包裹已 `git checkout HEAD` 全部回退；
 结论保留在本文。复现方式：把 `nat_is_ground(w)` + 值形状在端口工厂入口打一行（约 30 行）。
+
+## 7. 槽位核对（第二组测量）
+
+1. **`.create` 的 Π 顺序**（`L13A_PARAM_TRACE` 打印）：
+
+   ```text
+   [param] mixed.create : w(impl) bn(impl)
+   [param] top.create   : bn(impl)
+   ```
+
+   即 `mixed.create : Π(w: Nat, impl) → Π(bn: BindingName, impl) → mixed[w]`；`top` 无参数，只有 `bn`。
+
+2. **调用点确实走全局 def**（不是字典投影）：
+
+   ```text
+   [use] global def lookup: mixed.create
+   ```
+
+3. **端口工厂在 runtime 相位拿到的是 `Rigid(Lvl(1))`**（见 §6 的 27×）。
+
+4. **纯 Typort 的 class 参数是对的**（无 HDL）：
+
+   ```typort
+   class Box[n: Nat] { def val: Nat = n   def twice: Nat = n + n }
+   println(Box.create[8].val)     // 8
+   println(Box.create[8].twice)   // 16
+   ```
+
+   所以缺陷**不是**「class 参数在实例化整体失效」，而是 **HDL module class 这一条**特有的。
+
+### 由这些事实推出的一致解释
+
+`mixed.create` 是**有参且 effectful** 的 def：`elaboration.rs` 的 Def 臂对「有参 def」走
+`self.force(self.eval(cxt, &t_tm))`（**声明期就把 λ 求值成闭包并 force**）。若该闭包捕获的
+`cxt.env` 里含有 class 参数的 rigid（即 `create` 的体是在**类声明上下文**里被检查的），
+那么应用 `create` 到 `8` 时，β 只替换**项里**的绑定变量，而**值层闭包捕获的 rigid** 不会被替换 ——
+端口工厂拿到的就是那个 rigid（`Lvl(1)` 恰好是「类参 + bn」链里的内层/外层之一）。
+
+这与 §5.3 的结论一致：**问题在「值层闭包捕获了创建期 rigid」**，而不是项层 β 代换。
+纯 Typort 的 `Box` 没有 effectful 体，走的还是同样的 Def 臂，为什么它没问题？
+因为 `Box.create` 的体里没有任何**副作用原语**去消费参数——参数只作为普通项被 β 替换；
+而 HDL 的端口工厂是**在声明期就被求值执行**的（检查期求值 effectful builtin），
+于是它把当时的 rigid **物化进了 `Expr`**（`createInWidth(name, Rigid)`），这个值此后不可能再被替换。
+
+## 8. 下一步（唯一方向）
+
+把「**端口工厂不得在声明期求值**」这条约束落实（或让求值结果 throwaway 到**值**层，而不只是全局）：
+
+- 现状：`check` 会求值 effectful builtin（这是为了算类型必须的），于是端口 `Expr` 被建出来；
+  这些 `Expr` 一旦被**写入值**（结构体字段/字典/`ModuleTree` 全局）就冻结。
+- 全局那条已被 `4a975f27` 堵住；**值那条**（`ModuleTree` 值的传递、类字段值）还没有。
+- 具体做法：让「声明期检查」的求值结果整体 **throwaway**（包括它产生的值），
+  即 `check` 期间创建的端口 `Expr` 不得进入任何**持久**结构；运行时 `create` 的求值才是唯一的产出者。
+
+这一步可以直接验证：在 `update` 之前加一个「端口 `Expr` 只允许在 runtime 相位创建」的断言
+（env-gated），若在 `selfcheck` 相位触发，就说明来源确定；再决定是在 `create` 的 replay 里重建，
+还是禁止检查期求值端口工厂。
