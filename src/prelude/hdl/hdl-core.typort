@@ -9,6 +9,13 @@
 // HType/TExpr/HVal are the core's type-indexed syntax and value domain;
 // cirEval is the denotation on expressions. General CombCore lowering and
 // Satisfies/Verified live in hdl-core-sem.typort (loaded after hdl-verilog).
+//
+// Declaration recording follows the legacy emitter's port-precedence rule: a
+// port declaration supersedes a same-named wire declaration left behind by a
+// Bundle factory rebuild (`X.create.asMaster` / the in_u / out_u helpers create
+// directed ports while the plain `X.create` wires are already in the module
+// tree; the Verilog generator drops the same-named wire lines). Lowering then
+// sees the port, not a stale dInternal entry. See coreAddSig.
 // ============================================================
 
 /// Core types: kind + width (width is part of the value-level type index).
@@ -2675,11 +2682,75 @@ def coreSigAssignable(sigs: List[CoreSig], name: String): Option[CoreSig] =
         }
     }
 
+/// Decidable direction equality (the 4x4 matrix of SigDir).
+def coreSigDirEq(a: SigDir, b: SigDir): Boolean = match a {
+    case dIn => match b {
+        case dIn => true
+        case _ => false
+    }
+    case dOut => match b {
+        case dOut => true
+        case _ => false
+    }
+    case dInOut => match b {
+        case dInOut => true
+        case _ => false
+    }
+    case dInternal => match b {
+        case dInternal => true
+        case _ => false
+    }
+}
+
+/// Replace a same-named sig IN PLACE (the declaration slot is preserved, so the
+/// typed core's prepend-recorded order stays the order every declaration gets).
+def coreSigReplaceInPlace(xs: List[CoreSig], nm: String, ty: HType, dir: SigDir): List[CoreSig] = match xs {
+    case lnil => lnil
+    case lcons(s, t) => match str_eq(s.name, nm) {
+        case true => lcons (CoreSig.mk(nm, ty, dir)) t
+        case false => lcons s (coreSigReplaceInPlace t nm ty dir)
+    }
+}
+
+/// The ONE declaration funnel of the typed core, with the legacy emitter's
+/// port-precedence rule. Bundle factories create plain wires first and then
+/// rebuild the same-named fields as directed ports, and the Verilog generator
+/// suppresses the shadowed wire lines (collectPortNames / wiresVL in
+/// hdl-verilog.typort): the surviving signal is the PORT. The typed core must
+/// model exactly that, or the stale dInternal entry would make
+/// coreSigsWellFormed reject the module for a port with no def (or, for the
+/// Bool path, keep a duplicate contradictory sig).
+///
+/// Boundaries (a shape outside them still flips supported=false, never guessed):
+///  - a same-named WIRE re-declaration keeps the first entry (the identical
+///    declaration repeated is one signal);
+///  - a PORT declaration after a wire DECLARATION of the same name replaces the
+///    wire entry in place (the legacy emitter's port-wins rule); the winning
+///    port declaration supplies the recorded HType;
+///  - a wire declaration after a port declaration keeps the port (the wire line
+///    is suppressed by the emitter just the same);
+///  - two PORT declarations of one name whose directions CONFLICT are rejected:
+///    the emitter would produce two contradictory declarations, which this slice
+///    must never render as a guessed single direction.
 def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigFind c.sigs name {
-        case Some(_) => c
         case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
+        case Some(old) => match old.dir {
+            case dInternal => match dir {
+                case dInternal => c
+                case _ =>
+                    let sigs2 = coreSigReplaceInPlace c.sigs name ty dir;
+                    CoreCtl.mk(true, sigs2, c.cur, c.frames, c.insts)
+            }
+            case _ => match dir {
+                case dInternal => c
+                case _ => match coreSigDirEq old.dir dir {
+                    case true => c
+                    case false => coreUnsupported c
+                }
+            }
+        }
     }
 }
 def coreInstOutAt[t: HType](inst: String, port: String): TExpr t = eInstOut inst port
@@ -2751,7 +2822,8 @@ def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match r
     case _ => None
 }
 /// Record one statement/declaration into the typed core state. Bool declarations
-/// are recorded here; width-carrying declarations are registered here too —
+/// and width-carrying declarations are both registered through the single
+/// declaration funnel coreAddSig (port-after-wire shadowing included) —
 /// unsigned-width leaves are raw hBits w (legacy Expr cannot distinguish Bits
 /// from UInt), SInt leaves keep hSInt w. Assignments look up the declared signal
 /// type and convert the RHS at that expected HType. Anything outside the slice
@@ -2759,7 +2831,7 @@ def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match r
 def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigOfBoolDecl e {
-        case Some(sig) => CoreCtl.mk(true, lcons sig c.sigs, c.cur, c.frames, c.insts)
+        case Some(sig) => coreAddSig c sig.name sig.ty sig.dir
         case None => match e {
             case assign(lhs, rhs) => match lhs {
                 case subSignal(inst, port) => coreRecordConn c inst port rhs
@@ -2808,13 +2880,9 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
     }
 }
 
-def coreCtlDeclare(c: CoreCtl, ty: HType, name: String, dir: SigDir): CoreCtl = match c.supported {
-    case false => c
-    case true => match coreSigFind c.sigs name {
-        case Some(_) => c
-        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
-    }
-}
+/// Typed declaration funnel (same precedence rule as coreAddSig): the ONE place
+/// a declaration enters the typed core, so shadowing cannot be modelled twice.
+def coreCtlDeclare(c: CoreCtl, ty: HType, name: String, dir: SigDir): CoreCtl = coreAddSig c name ty dir
 
 /// Register a typed declaration from a factory that knows the kind (reserved
 /// for the UInt-arithmetic slice; coreRecordStmt currently uses raw hBits).

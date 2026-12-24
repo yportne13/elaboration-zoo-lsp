@@ -240,3 +240,67 @@ println("=== core printer: cvInOut8 (declaration-only inout ports) ===")
 println(moduleTreeVLFromCore(cvInOut8.create.tree))
 println("=== core printer: cvInOutDrive (inout driven inside -> legacy fallback) ===")
 println(moduleTreeVLFromCore(cvInOutDrive.create.tree))
+
+// 8. Bundle 批量赋值（10-bundle / 11-bundle-deep 的切片外形态）：`X.create` 先建出
+//    普通 wire，`asMaster` / `asSlave` 再把同名字段重建成方向化端口，`:=` 逐字段
+//    赋值（LHS 是 input 端口的那一条被自动跳过，所以每个叶子只被驱动一次）。
+//    旧发射器按「端口声明遮蔽同名 wire」处理这些重复声明（hdl-verilog 的
+//    collectPortNames / wiresVL），类型化核心必须采纳同一条规则（coreAddSig），
+//    否则遗留的 dInternal wire 条目会让该模块的端口没有 def 而整块回退。
+//    这里所有 assign 都是裸 wire 拷贝，因此核心路径 0 条 ANF 临时 wire。
+#[derive(Bundle)]
+struct CvBus {
+    addr: UInt[8]
+    valid: Bool
+    ready: Bool
+}
+impl IMasterSlave for CvBus {
+    def asMaster: CvBus =
+        let _ = out(this.addr);
+        let _ = out(this.valid);
+        let _ = in(this.ready);
+        this
+}
+module cvBundle {
+    let master = CvBus.create.asMaster
+    let slave = CvBus.create.asSlave
+    master := slave
+    slave := master
+}
+
+// 8b. 嵌套 Bundle（11-bundle-deep 的同款递归展开）:父 bundle 的字段是子 bundle,
+//     工厂递归展开成同名前缀的叶子信号；核心路径同样按叶子端口处理（端口声明
+//     遮蔽同名 wire）。
+#[derive(Bundle)]
+struct CvInner {
+    data: UInt[4]
+    last: Bool
+}
+#[derive(Bundle)]
+struct CvOuter {
+    ch: CvInner
+    ready: Bool
+}
+impl IMasterSlave for CvInner {
+    def asMaster: CvInner =
+        let _ = out(this.data);
+        let _ = out(this.last);
+        this
+}
+impl IMasterSlave for CvOuter {
+    def asMaster: CvOuter =
+        let _ = out(this.ch);
+        let _ = in(this.ready);
+        this
+}
+module cvBundleNested {
+    let master = CvOuter.create.asMaster
+    let slave = CvOuter.create.asSlave
+    master := slave
+    slave := master
+}
+
+println("=== core printer: cvBundle (Bundle bulk assignment -> core path, 0 temps) ===")
+println(moduleTreeVLFromCore(cvBundle.create.tree))
+println("=== core printer: cvBundleNested (nested Bundle -> core path) ===")
+println(moduleTreeVLFromCore(cvBundleNested.create.tree))

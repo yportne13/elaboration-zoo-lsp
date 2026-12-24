@@ -234,3 +234,69 @@ $env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::    -> 602 passe
 $env:RUST_MIN_STACK='67108864'; cargo test --lib L13_namespace::legacy_tests::test_examples_hdl_dir
                                                                     -> 1 passed; 0 failed (75.04s)
 ```
+## Update 2026-12-25 (Bundle bulk assignment / port shadowing)
+
+The two Bundle files (`10-bundle`, `11-bundle-deep`) and `20-misc` (`miscTriState`) flipped to CORE. The blocker was NOT a missing statement/aggregate slice: the typed-core declaration table was modelling the module's signal set differently from the Verilog emitter.
+
+### Diagnosis (measured, not inferred)
+
+A read-only probe over the first module of `examples/hdl/10-bundle.typort` (`bundleTop`) printed the builder state and every `lowerCombCore` validation predicate:
+
+```text
+supported=1   framesNil=1   gate=None
+sigsWF=0      defsWF=1      defsTyped=1   refsDecl=1   instOK=1   acyclic=1   instCnt=1
+sigs: slave_wready:out, slave_wvalid:in, slave_awready:out, slave_awvalid:in,
+      slave_wready:int, slave_wvalid:int, slave_wdata:int, slave_awready:int,
+      slave_awvalid:int, slave_awaddr:int, master_wready:in, master_wvalid:out,
+      master_awready:in, master_awvalid:out, master_wready:int, ... (12 stale ints)
+defs: slave_wready, slave_awready, master_wvalid, master_wdata, master_awvalid, master_awaddr
+```
+
+So the rejection was exactly one predicate: `coreSigsWellFormed`. The builder was `supported=1` (nothing outside the subset), and the module is a pure wire-copy network (0 ANF temps).
+
+Root cause: a `#[derive(Bundle)]` factory records a plain wire for every field (`X.create` -> `createWidth`) and then rebuilds the same-named fields as directed ports (`asMaster`/`asSlave` -> `createInWidth`/`createOutWidth`; the `in_u`/`out_u` helpers do the same via the `new*Named` factories). The legacy Verilog emitter keeps only the PORT: `collectPortNames` counts the port declaration and `wiresVL` drops the same-named wire line (`hdl-verilog.typort` documents this port-wins rule). The typed-core declaration path did not: `coreAddSig` kept the FIRST declaration (so a wire-then-port field stayed `dInternal`, and the input side of a master/slave pair then has no driver -> `coreSigsWellFormed` fails), while the Bool path (`coreSigOfBoolDecl`) prepended every declaration, leaving duplicate contradictory sigs (`slave_ready:out` plus a stale `slave_ready:int`).
+
+### Fix
+
+One declaration funnel `coreAddSig` now applies the legacy emitter's port-precedence rule (`src/prelude/hdl/hdl-core.typort`):
+
+- a PORT declaration after a same-named wire DECLARATION replaces the wire entry IN PLACE (declaration slot preserved: the printed port order is unchanged, and the winning port supplies the recorded `HType`);
+- a wire declaration after a same-named port keeps the port (the emitter suppresses the wire line just the same);
+- a same-named WIRE re-declaration keeps the first entry;
+- two PORT declarations of one name with CONFLICTING directions flip `supported=false` (the emitter would print two contradictory lines; this printer never guesses one direction). `coreCtlDeclare` (the typed-factory funnel) delegates to the same function so the rule exists once.
+
+`coreSigOfBoolDecl` still classifies the Bool declaration, but its result now enters through `coreAddSig` like every width-carrying declaration. Modules whose declaration set has no shadowing are unaffected (the old keep-first behaviour for a repeated wire declaration is preserved). The seq-core reader replays declarations through the same `coreRecordStmt`, so SeqCore inherits the rule for free.
+
+### Changed rows
+
+| file | was | now | why |
+|---|---|---|---|
+| 10-bundle | FALLBACK | CORE | `bundleTop` lowers through the comb core (0 ANF temps, all copies): 12 leaf ports (6 output / 6 input, per asMaster/asSlave) and 6 plain assigns - exactly the legacy signal set, printed by the core path |
+| 11-bundle-deep | FALLBACK | CORE | `bundleDeep`: the same rule under three-level nesting (`m_aw_lane_data` / `s_aw_lane_data` ...), 0 ANF temps |
+| 20-misc | FALLBACK | CORE | `miscTriState`: the same gate. The earlier note ("drives its inout fields") was wrong: the `TriStateBits` master fields are `in_b`/`out_b`/`out_bool` (not inout), and the blocker was the shadowed `t_read` wire. Core text: `input wire [7:0] t_read` / `output wire [7:0] t_write` / `output wire t_we`, `wire [7:0] r`, three assigns - identical semantics to the legacy text |
+
+Comb and seq classifiers: `10`/`11`/`20` are comb-core CORE with `seq fell back` because `lowerSeqCore` returns `None` for a module with no register declarations (`seqLowerWith`): the seq slice is exactly `SeqCore`, so a comb-only module stays on the comb printer and the file verdict is CORE through the comb path.
+
+Measured totals (2026-12-25):
+
+```text
+28 files -> CORE 18, FALLBACK 7, SKIP 3
+```
+
+- CORE (18): `02 03 04 05 06 07 08 10 11 13 14 15 17 20 23 24 27 28`
+- FALLBACK (7): `12` (Mem), `16` (typed counter helper blocked by the Reference engine), `18` utils / `19` stream / `22` widthadapter / `25` verilog-reset / `26` assert - each still needs a different statement/aggregate slice
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 14` to `CORE >= 17` (measured 18, one file of slack; never lowered).
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                              -> Ok
+l13a check examples/hdl/10-bundle.typort --full-prelude --json      -> Ok, no errors
+l13a check examples/hdl/11-bundle-deep.typort --full-prelude --json -> Ok, no errors
+l13a check examples/hdl_core_printer.typort --full-prelude --json   -> Ok, no errors (new cvBundle / cvBundleNested sections)
+cargo test --test hdl_core_printer_tests                            -> 17 passed; 0 failed (new bundle text + boundary tests)
+cargo test --test hdl_core_coverage_tests -- --nocapture            -> 1 passed; 0 failed (28 -> CORE 18 / FALLBACK 7 / SKIP 3)
+cargo test --test hdl_l13a_examples_gate                            -> 1 passed; 0 failed (49 examples)
+```

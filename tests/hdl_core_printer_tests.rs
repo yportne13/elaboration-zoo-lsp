@@ -381,3 +381,138 @@ fn core_printer_example_has_no_errors_on_l13a() {
         .collect();
     assert!(errs.is_empty(), "L13a reported errors: {errs:?}");
 }
+
+/// Bundle bulk assignment (`master := slave` / `slave := master`) had a core-gate
+/// blocker that is NOT semantic: the Bundle factory records a plain wire for every
+/// field (`X.create`) and then rebuilds the same-named fields as directed ports
+/// (`asMaster` / `asSlave`). The legacy Verilog emitter keeps only the PORT
+/// (collectPortNames / wiresVL drop the shadowed wire lines); the typed core must
+/// adopt that same precedence in its declaration funnel (coreAddSig), or the stale
+/// dInternal wire entry leaves the port with no def and coreSigsWellFormed rejects
+/// the module (`core == legacy` fallback, exactly what 10-bundle.typort hit).
+/// This test pins the core-printed text, whose port order is the core printer's
+/// reversed declaration order - text the legacy printer cannot produce.
+#[test]
+fn core_printer_prints_bundle_bulk_assignment_with_port_shadowing() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvBundle (Bundle bulk assignment -> core path, 0 temps) ===")
+        .nth(1)
+        .expect("cvBundle section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    let expected = "\
+module cvBundle (
+  output wire slave_ready,
+  input wire slave_valid,
+  input wire [7:0] slave_addr,
+  input wire master_ready,
+  output wire master_valid,
+  output wire [7:0] master_addr
+);
+  assign slave_ready = master_ready;
+  assign master_valid = slave_valid;
+  assign master_addr = slave_addr;
+endmodule";
+    let got = section.trim();
+    assert_eq!(got, expected, "bundle bulk assignment core text changed: {section}");
+    // Every leaf is a bare wire copy: zero ANF temporaries, and no stale internal
+    // wire declarations (the shadowed `X.create` wires must not leak into the body).
+    assert!(!section.contains("cv0"), "unexpected ANF temp on a copy-only bundle: {section}");
+    assert!(!section.contains("wire [7:0] master_addr;"), "shadowed wire leaked: {section}");
+    assert!(!section.contains("wire [7:0] slave_addr;"), "shadowed wire leaked: {section}");
+    assert!(!section.contains("wire master_ready;"), "shadowed wire leaked: {section}");
+}
+
+/// The same port-shadowing rule under recursion: a nested Bundle flattens to
+/// `<bundle>_<path>` leaf ports, each rebuilt as a directed port after its plain
+/// wire, and the bulk assignments drive exactly one side per leaf.
+#[test]
+fn core_printer_prints_a_nested_bundle_through_the_core() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let section = out
+        .split("=== core printer: cvBundleNested (nested Bundle -> core path) ===")
+        .nth(1)
+        .expect("cvBundleNested section missing")
+        .split("=== core printer:")
+        .next()
+        .unwrap();
+    let expected = "\
+module cvBundleNested (
+  output wire slave_ready,
+  input wire slave_ch_last,
+  input wire [3:0] slave_ch_data,
+  input wire master_ready,
+  output wire master_ch_last,
+  output wire [3:0] master_ch_data
+);
+  assign slave_ready = master_ready;
+  assign master_ch_last = slave_ch_last;
+  assign master_ch_data = slave_ch_data;
+endmodule";
+    assert_eq!(section.trim(), expected, "nested bundle core text changed: {section}");
+}
+
+/// The positive half of the shadowing rule (a same-named port declaration
+/// supersedes the earlier wire declaration) must NOT be confused with a genuinely
+/// contradictory declaration: two PORT declarations of one name with different
+/// directions stay outside the slice (the legacy emitter would print two
+/// contradictory lines), so lowering must return None instead of guessing one.
+#[test]
+fn core_printer_rejects_conflicting_port_directions_for_one_name() {
+    let src = r#"
+module cvPortShadowProbe {
+    input a = UInt[8]
+    output y = UInt[8]
+    let d = newUIntNamed("dup", 8)
+    let p = out_u(d)
+    p := a
+    y := a
+}
+module cvPortConflictProbe {
+    input a = UInt[8]
+    output y = UInt[8]
+    let d = newUIntNamed("dup", 8)
+    let _ = out_u(d)
+    let _ = in_u(d)
+    y := a
+}
+def boolToStrShadow(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def lowerOkShadow(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("SHADOW_LOWER|")
+println(boolToStrShadow(lowerOkShadow(cvPortShadowProbe.create.tree)))
+println("CONFLICT_LOWER|")
+println(boolToStrShadow(lowerOkShadow(cvPortConflictProbe.create.tree)))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("port shadow / conflict probes must elaborate");
+    let shadow = out
+        .split("SHADOW_LOWER|")
+        .nth(1)
+        .expect("shadow flag missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    assert_eq!(shadow, "1", "port-after-wire must lower (port wins): {out}");
+    let conflict = out
+        .split("CONFLICT_LOWER|")
+        .nth(1)
+        .expect("conflict flag missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    assert_eq!(conflict, "0", "conflicting port directions must stay a fallback: {out}");
+}
