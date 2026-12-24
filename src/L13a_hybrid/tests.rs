@@ -4648,3 +4648,32 @@ println run
     // 经传递扫描把 run 也标成 effectful）。
     assert_eq!(out, "a!\n");
 }
+
+/// 声明期「检查」不是程序求值（2026-12-24，docs/l13-dangling-typed-struct.md）：
+/// 检查 def 体时为了让类型检查算值而执行的 effectful builtin 写入，
+/// **不得留在全局存储**里。
+///
+/// 旧行为：参数按 rigid 绑定的 def 体在检查期执行 `create_global`/`change_mutable`
+/// 族，把**含创建处刚性变量**的开放值写进全局（设计侧实测：`registerModuleTree`
+/// 体检查把 `headModuleDef(t.data)` 的卡住投影写进 `ModuleRegistry`）；后续按 0 层
+/// `quote` 打印设计记录时 `lvl2ix` 越界 panic（`typort build` 的 L13a 路径）。
+/// 修法见 `check_globals_snapshot` / `check_globals_restore`（检查器通道 CheckIssues、ModuleSigs 保留）。
+#[test]
+fn test_check_time_global_writes_are_discarded() {
+    let src = r#"
+def spew(x: String): Type 0 = create_global "inspect_me" x
+"#;
+    let ast = parser::parser_with_span(&preprocess(src), 0).expect("parse");
+    let mut infer = Infer::new();
+    let mut cxt = Cxt::new(&infer);
+    for d in ast {
+        let (_, _, nc) = infer
+            .infer_owned(cxt, d)
+            .unwrap_or_else(|e| panic!("check failed: {}", e.0));
+        cxt = nc;
+    }
+    assert!(
+        infer.mutable_map.borrow().get("inspect_me").is_none(),
+        "检查期的 effect 写入必须被丢弃；旧行为会写入 `Rigid(0)`（开放值）"
+    );
+}

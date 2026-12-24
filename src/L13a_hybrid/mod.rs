@@ -3117,6 +3117,48 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
         self.quote(decl, l, self.eval(decl, env, &t))
     }
 
+    /// 声明期「检查」不是程序求值（2026-12-24, docs/l13-dangling-typed-struct.md）：
+    /// 检查期间为了算值而对全局存储的写入是检查器的**临时状态**，检查结束必须丢弃。
+    /// 否则参数按 rigid 绑定的 def 体检查会把「带创建处刚性变量的开放值」写进设计
+    /// 状态全局（实测：`registerModuleTree` 的体检查把 `headModuleDef(t.data)` 的
+    /// 卡住投影写进了 `ModuleRegistry`），后续按 0 层 quote 打印设计记录时触发
+    /// `lvl2ix`；也会让后续读者拿到错值。检查期的求值只是类型检查的中间手段，不是
+    /// 程序执行——运行时 effect 只在 `create` / def 被真正应用（含 def-replay）时发生。
+    ///
+    /// 保留的只有检查器的**输出/历史通道**（[`Self::CHECK_KEEP_GLOBALS`]）：
+    /// - `CheckIssues`：已报告的行（LSP 按 decl 排水，声明期 HDL 告警的通道）；
+    /// - `ModuleSigs`：HDL042 的跨轮签名历史（首个 ground 轮记录、后续轮比对）；
+    ///   丢掉它会让 `08-control-flow` 的 forUnroll/forNested 碰撞告警与 Reference
+    ///   引擎分叉（Reference 同样报，且位于 module 输出之前）。
+    /// 两者只被检查器读写、不进设计记录，故保留不违反「全局只存设计状态」的纪律。
+    /// 新增同类通道必须加进该表；设计状态全局（ModuleTree / ModuleRegistry /
+    /// BlackBox* / WhenStack / HdlLoopIdx / FsmCtx / CombCtx / CompatCD 等）**不得**
+    /// 经检查期写入持久化。
+    const CHECK_KEEP_GLOBALS: [&'static str; 2] = ["CheckIssues", "ModuleSigs"];
+
+    pub(crate) fn check_globals_snapshot(&self) -> rustc_hash::FxHashMap<SmolStr, Val> {
+        self.mutable_map.borrow().clone()
+    }
+
+    pub(crate) fn check_globals_restore(&self, snap: rustc_hash::FxHashMap<SmolStr, Val>) {
+        let keep: Vec<(SmolStr, Option<Val>)> = Self::CHECK_KEEP_GLOBALS
+            .iter()
+            .map(|k| (SmolStr::new(*k), self.mutable_map.borrow().get(*k).cloned()))
+            .collect();
+        let mut map = self.mutable_map.borrow_mut();
+        *map = snap;
+        for (k, v) in keep {
+            match v {
+                Some(v) => {
+                    map.insert(k, v);
+                }
+                None => {
+                    map.remove(&k);
+                }
+            }
+        }
+    }
+
     fn close_val(&self, decl: &Decls, cxt: &Cxt, t: Val) -> Closure {
         Closure(cxt.env.clone(), Rc::new(self.quote(decl, cxt.lvl + 1, t)))
     }

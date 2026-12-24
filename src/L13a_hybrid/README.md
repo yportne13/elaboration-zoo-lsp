@@ -72,6 +72,15 @@ feature `l13a` 只保留为 `cargo build --features l13a --bin l13a` 判定矩�
   （`val` 存 `Val::Decl` 占位），body 存 `Infer.def_replay_body`，每次 `Tm::Decl`
   lookup 重放（env 置空）；`def_effectful` 集合供传递查表。无 per-name memo。
   详见 `docs/l13a-def-replay-2026-12-18.md`。
+- **声明期检查不写设计状态全局（2026-12-24）**：`Infer::check_globals_snapshot` /
+  `check_globals_restore` 在 **def 体检查**、class Phase A 字段检查、声明期 Module
+  自检 pass 前后对 `mutable_map` 做快照/回滚。理由：**检查不是程序求值**——为了让类型
+  检查算值，检查会真的执行 effectful builtin（`create_global` / `change_mutable*`），
+  而检查上下文里 def 参数是 rigid，写进全局的就是**含刚性变量的开放值**；这些值既会
+  让后续读者拿到错值，也会在 0 层 `quote` 打印设计记录时触发 `lvl2ix`（`typort build`
+  的 L13a 路径）。运行时 effect 不变（它们只在真正求值 / def-replay 时执行）。
+  保留的只有检查器的输出/历史通道（`CHECK_KEEP_GLOBALS`：`CheckIssues`、`ModuleSigs`；
+  新增同类通道必须加进该表）。详见 `docs/l13-dangling-typed-struct.md`。
 - **终止性检查（2026-12-18）**：`termination.rs`，Def 臂 `check` 后、trait 求解/求值前。
   模式节点父链（字段边 cost 1 / 同值重锚 cost 0）+ 构造子按字段重建（不要求同名，
   tuple 等构造子 scrutinee 的字段直接锚回实参）+ `let` 别名传播；每个自调用建

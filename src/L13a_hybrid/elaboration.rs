@@ -796,7 +796,11 @@ impl Infer {
                                 // 字段值在这里只做**校验**并解出它的类型（写进 ty_val 的
                                 // meta）：检查出的 Tm 不保留，create 体里会按声明序重新
                                 // 检查并绑定字段值。
+                                // 同一格检查期求值：为算字段类型而执行的 effectful
+                                // builtin 写入不得留在全局存储（见 check_globals_restore）。
+                                let globals_before = self.check_globals_snapshot();
                                 let v_checked = self.check(&a_cxt, v.clone(), ty_val.clone());
+                                self.check_globals_restore(globals_before);
                                 self.binding_name = saved_bn;
                                 v_checked?;
                                 let solved = self.force(&a_cxt.decl, ty_val.clone());
@@ -971,7 +975,12 @@ impl Infer {
                         if let Some(bv) = bn_val {
                             v = self.v_app(cxt.decl(), v, bv, Icit::Impl);
                         }
+                        // 声明期自检 pass 也是「检查」：它的设计状态全局写入
+                        // （ModuleTree / ModuleRegistry / BlackBox* …）是检查器的临时状态，
+                        // 运行时 create 会重新产生；只有诊断/历史通道保留。
+                        let globals_before = self.check_globals_snapshot();
                         let _ = self.force(cxt.decl(), v);
+                        self.check_globals_restore(globals_before);
                     }
                 }
                 // 3) 头部每个 `impl Trait` 生成一个 **class 派生** 的 trait impl。
@@ -1052,7 +1061,13 @@ impl Infer {
                         val: Val::Decl(SmolStr::new(&name.data), List::new()),
                     },
                 );
-                let t_tm = self.check(&cxt, bod, vtyp.clone())?;
+                // 声明期检查不是程序求值：检查期间为算值写入全局存储的内容在检查
+                // 结束后丢弃（诊断/历史通道 CheckIssues、ModuleSigs 除外，见
+                // `check_globals_restore` 的说明）。
+                let globals_before = self.check_globals_snapshot();
+                let t_tm = self.check(&cxt, bod, vtyp.clone());
+                self.check_globals_restore(globals_before);
+                let t_tm = t_tm?;
                 // L13a 终止性检查（健全的 size-change 判据；见 termination.rs）。
                 // 体检查通过后、求值缓存 / 副作用重放 / trait 求解之前执行。
                 // 仅显式 `//#[trusted]` 标注的 def 或合成 trait 字典记录 def 跳过。

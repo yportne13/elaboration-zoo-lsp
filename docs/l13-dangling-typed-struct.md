@@ -1,7 +1,8 @@
 # Reference `DanglingLevel` on typed values inside defs（诊断，2026-12-23）
 
-> 状态：**未修**。本轮修引擎的实验在共享树上曾把编译打断约 20 分钟，已回退；
-> 诊断本身是有效的，记在这里供后续切片。
+> 状态：**已修**（2026-12-24，根因与修法见文末「2026-12-24 修复：检查期 effect 不是程序状态」）。
+> 本文前半部分保留的是**排查过程**（六次失败尝试 + 逐次测量）作为该 bug 的完整档案；
+> 其中「`lookup_hit` 兜底造 rigid」的猜测**不是**根因——决定性证据见文末的 `[leak]` 差分。
 
 ## 最小复现
 
@@ -362,3 +363,95 @@ template 重化（现在只做了 Nat 参数/方法闭包那一层）。验收�
   CLI 正常以 exit 1 结束（`607a6a68`）。
 - 因此「把引擎级也封印、把 `typort build` 也切到 L13a」的前提是修好这条；在那之前，引擎代码继续编译、
   Reference 仅作冻结的 build/emit 路径，测试面已封存。
+
+## 2026-12-24 修复：检查期 effect 不是程序状态
+
+> 状态：**已修**（同日）。上一节「`lookup_hit` 的 `vvar` 兜底造 rigid」的猜测**不是**根因；
+> 决定性的证据是 Def 臂 `check` 前后的 `mutable_map` 差分（见下）。
+
+### 决定性测量（`[leak]` 差分）
+
+在 `elaboration.rs` 的 Def 臂 `self.check(&cxt, bod, vtyp)` 前后对 `mutable_map` 做快照/差分
+（env-gated `L13A_RIGID_TRACE=1`），一次 `typort build` 得到（节选）：
+
+```text
+[leak] def `whenBegin` check wrote global `WhenStack` with Rigid(0) at .data[0].data[0]hit
+[leak] def `whenElseBegin` check wrote global `WhenStack` with Rigid(0) at .data[0].data[0]hit
+[leak] def `registerModuleTree` check wrote global `ModuleRegistry` with Rigid(0) at .data[1].data[1].scrut.datahit
+[leak] def `bbCtxAdd` check wrote global `BlackBoxCtx` with Rigid(0) at .data[0].data[0].data[0]hit
+[leak] def `bbRegisterLast` check wrote global `BlackBoxRegistry` with Rigid(0) at .data[0].data[0].data[0]hit
+```
+
+即：**检查 `registerModuleTree` 的体时，`change_mutable_default("ModuleRegistry", …)` 真的执行了**，
+把 `headModuleDef(t.data)`（`t` = 该 def 的第一个参数 = `Rigid(0)`）的卡住投影写进了全局存储。
+
+### 机制
+
+1. L13a 的 `check` 必须**求值** `let` 绑定与函数应用（算类型、绑定 `Define` 局部），因此检查 def 体时
+   effectful builtin（`create_global` / `change_mutable*`）会真的跑；
+2. def 参数在检查上下文里由 `cxt.bind` 绑成 rigid（`Val::vvar(lvl)`）——顶层 def 的第一个参数正是 `Rigid(0)`；
+3. 这些写入**留在**全局存储，且在 `Lvl(0)` 的读者看来是「含自由变量的开放值」；
+4. `typort build` 追加的 `println(designVL(top.create.tree))`：`designVL` 读 `ModuleRegistry`
+   （`change_mutable_default(…, x => x, …)` 保留既有值），walk 到那些含 `Rigid(0)` 的 `ModuleDef`，
+   在 `l = Lvl(0)` 的 `quote` 里 `lvl2ix` 越界。
+
+这同时解释了此前六次「改全局/登记表」的尝试为什么全部无效：**写入点在检查器的求值插桩，不在任何一处的
+登记语义**；被污染的值确实在全局里，但全局只是「容器」，不是「生产者」。
+
+### 修法（已落地）
+
+`Infer::check_globals_snapshot()` / `check_globals_restore(snap)`：检查前克隆 `mutable_map`，检查后整
+体恢复；只保留检查器的输出/历史通道（`CHECK_KEEP_GLOBALS`：`CheckIssues`、`ModuleSigs`）。
+三处调用点都在 `src/L13a_hybrid/elaboration.rs`：
+
+| 调用点 | 覆盖 | 为什么 |
+|---|---|---|
+| Def 臂 `self.check(&cxt, bod, vtyp)` 前后 | 所有 `def` / `impl` 方法 / class 的 `create` 体 | 泄漏点就在这里（`registerModuleTree` 等） |
+| class Phase A 未注解字段的 `check` 前后 | class 体字段值 | 同一求值插桩，参数是类参 rigid |
+| 声明期 Module 自检 pass（`force(create[rigid…])`）前后 | 模块声明期检查轮 | 该轮本来就是「检查」，不是 create 的运行时 |
+
+- 保留 `CheckIssues`：检查器的**输出**，LSP 按 decl 排水（声明期 HDL 告警通道）。
+- 保留 `ModuleSigs`：HDL042 的**跨轮签名历史**（首个 ground 轮记录、后续轮比对）。丢掉它会让
+  `08-control-flow` 的 forUnroll/forNested 碰撞告警与 Reference 引擎分叉（Reference 同样报，且必须位于
+  module 输出之前——`prelude_load_tests::control_flow_for_unroll_warnings` 钉住了这一点）。
+
+### 为什么正确
+
+**检查不是程序求值。** 程序语义里 effect 只在 `create` / def 被真正应用（含 def-replay）时执行；检查期
+为了算类型而做的求值，其全局写入不构成程序状态——后续任何读者读到它们都是错的（那些值还是开放的）。
+把检查期的写入当成程序状态，正是本次 bug 的根因。
+
+### 验收（实测 2026-12-24）
+
+1. §1 的 repro：`TYPORT_LSP_ENGINE=l13a typort build` → **exit 0**；`target_typort/smoke.v` 为正确
+   Verilog（8 位端口 + `assign y = a`），stderr 为空。修复后 test profile 下整条命令约 **1 s**；
+   修复前同一条命令实测 **87.8 s**（大部分时间花在 panic 之前对污染记录的渲染展开上）。
+2. 单元回归 `src/L13a_hybrid/tests.rs::test_check_time_global_writes_are_discarded`（检查一个带参 def
+   体的 `create_global` 后，全局里不得有该键）。
+3. 集成回归 `tests/l13a_build_engine_tests.rs`（子进程 `typort build`，L13a；断言 exit 0 /
+   `module smoke` / 无 `lvl2ix`、`panicked`）。test profile 实测约 1 s（旧文档里的 50–70 s 是污染态的开销）。
+4. 门禁：`cargo test --lib` = **1077 passed / 0 failed / 13 ignored**（84 s）；
+   `cargo test --tests` = **154 个 `test result` 行全部 ok，合计 5117 passed / 0 failed**（含新建的
+   `tests/l13a_build_engine_tests.rs`）。
+5. 诊断插桩（`L13A_RIGID_TRACE`、`[leak]` 差分、`nf` 的越界 walker、`quote` 路径栈）全部移除；
+   `lvl2ix` 的 `assert!(x.0 < l.0)` 断言保留（内部不变量守卫，不降级为 `Ix(0)`）。
+
+### 诚实边界
+
+- **运行时 effect 不变**：`create_global` / `change_mutable*` / def-replay 的语义不变；改变的只有「检查期
+  为了算值而执行的写入不再持久」。
+- 若有 prelude 代码依赖「检查期写全局、后续读者读」这条通道，它的行为会变；全量 lib/tests 门禁与
+  examples gate 未发现这样的依赖。
+- `ModuleSigs` 的记录里仍可能带检查轮的 rigid 名字——这正是 declaration 轮与 create 轮签名不同的来源，
+  Reference 亦然；保留它是为了 HDL042 行为与 Reference 一致，不是新的语义保证。
+- **回滚边界**只覆盖「检查/自检的求值段」：def 体 `check`、class Phase A 字段 `check`、声明期 Module 自检
+  `force`。trait 求解（`solve_multi_trait`）与 def 值的求值（`force(eval(t_tm))`，含声明序副作用的语义）
+  不在其内——前者会 force 字典方法体（已有注释记录的提前副作用），后者按设计就该在声明序发生。
+  若未来发现求解期写入也把开放值带进设计状态，应把回滚边界扩到求解段。
+- 孪生 `bump_spine_iter`（`l12-twin`，默认封印）没有同步此修复；L13 参考版的同类路径（本文开头的
+  `incT[w]` `DanglingLevel`）**仍未修**，属另一条记录（`docs/l13-ref-sealed.md`）。
+- **新暴露的既有问题（不属于本修复）**：L13a 的 build/emit 路径此前一直 panic，因此从没被比对过输出。修复后
+  首次可跑 `typort emit examples/hdl/09-hierarchy.typort --top myAdder[8]`：Reference 输出 8 位端口
+  （`input wire [7:0] a`），L13a 输出 1 位（`input wire a`）——这是 prelude 自己会报 HDL004 的
+  「宽度非 ground ⇒ 退化成 1 bit（frozen width）」行为（`docs/l13-typeclass-instance-nat-param-bug.md`
+  同族），与本修复无关，仍是 L13a 待修的独立缺口。
