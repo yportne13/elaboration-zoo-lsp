@@ -275,3 +275,51 @@ mixed #(.w(8)) u (.a(x), .c(z), .o(s), .d(t));
 这一步可以直接验证：在 `update` 之前加一个「端口 `Expr` 只允许在 runtime 相位创建」的断言
 （env-gated），若在 `selfcheck` 相位触发，就说明来源确定；再决定是在 `create` 的 replay 里重建，
 还是禁止检查期求值端口工厂。
+
+## 9. 修好了（2026-12-24）：自检 pass 的快照位置错位
+
+### 决定性测量
+
+1. `designWidthGuard(p.create[8].tree)` 单模块也报 bad，而 `moduleTreeVL(p.create[8].tree)` 打 [7:0]；
+2. 文件里只在 `module p` 声明之后直接读 `get_global_default("ModuleRegistry", …)` 就已有 p 的 def 且宽度非 ground（**还没调用任何 create**）；
+3. 用 `L13A_NO_SELFCHECK=1` 跳过声明期自检 pass ⇒ registry 干净。
+
+### 根因
+
+`4a975f27` 把 `check_globals_snapshot/restore` 加在了自检 pass 的 `force` 前后：
+
+```rust
+let mut v = e.val.clone();
+for (...) { v = self.v_app(cxt.decl(), v, pv, *icit); }   // ← 这里就开始求值 create 体（λ 应用）
+if let Some(bv) = bn_val { v = self.v_app(cxt.decl(), v, bv, Icit::Impl); }
+let globals_before = self.check_globals_snapshot();       // 太晚了
+let _ = self.force(cxt.decl(), v);
+self.check_globals_restore(globals_before);
+```
+
+`v_app` 对 `Val::Lam` 是 `closure_apply`——**立刻求值体**，所以到 `force` 时整段已经跑完，
+快照只盖了个空 force。自检 pass 用 fresh rigid 类参跑 `create` 体写进 `ModuleRegistry` 的
+`p` def（宽度是 `Rigid`）就留在全局里；`ModuleRegistry` 是 FIRST-WINS，之后真实例化轮
+（ground 宽度 8）登记同名 def 反而被丢弃。
+
+### 修法（`src/L13a_hybrid/elaboration.rs`，1 处）
+
+把快照上移到 `v_app` 之前、restore 放到整个 pass 之后：
+
+```rust
+if has_module {
+    let globals_before = self.check_globals_snapshot();
+    ... v_app 应用 ... force ...
+    self.check_globals_restore(globals_before);
+}
+```
+
+这样声明期自检 pass 的全部全局写入（不止 `force` 那一行）都被回滚；`CheckIssues`/`ModuleSigs`
+照旧保留（`CHECK_KEEP_GLOBALS`）。
+
+### 验证
+
+- `reg_probe`（声明 p 后直接读 registry）→ 空；`designWidthGuard(p.create[8].tree)` → `GUARD:OK`；
+- `designVL(top.create.tree)`：`p` 端口 `input wire [7:0] a` / `output wire [7:0] o`（两模块的场景也对了）；
+- 新回归 `tests/l13a_param_width_tests.rs`（2 条）通过；
+- `cargo test --lib` 1077 passed / 0 failed / 13 ignored；`cargo test --tests` 全绿（154 套件）。

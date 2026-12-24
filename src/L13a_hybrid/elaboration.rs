@@ -964,6 +964,12 @@ impl Infer {
                 // class 的 create 体副作用语义在 L13a 测试中仍按 create 期求值
                 // （class/derive 面），不能在此提前重放。
                 if has_module {
+                    // 自检 pass 全程都是「检查」：**从第一次应用 create 起**就会求值模块体
+                    // （v_app 的 λ 应用直接展开体），所以快照必须在 v_app 之前。
+                    // 快照若只放在 force 前，前两次 v_app 已把带 rigid 的 ModuleDef 写进
+                    // ModuleRegistry（FIRST-WINS 留下来）——正是参数化模块端口 1 位的冻结
+                    // （docs/param-width-root-fix-analysis.md §6-§8）。
+                    let globals_before = self.check_globals_snapshot();
                     let create_key = format!("{}.create", name.data);
                     if let Some(e) = cxt.decl().get(create_key.as_str()).cloned() {
                         let mut v = e.val.clone();
@@ -978,10 +984,9 @@ impl Infer {
                         // 声明期自检 pass 也是「检查」：它的设计状态全局写入
                         // （ModuleTree / ModuleRegistry / BlackBox* …）是检查器的临时状态，
                         // 运行时 create 会重新产生；只有诊断/历史通道保留。
-                        let globals_before = self.check_globals_snapshot();
                         let _ = self.force(cxt.decl(), v);
-                        self.check_globals_restore(globals_before);
                     }
+                    self.check_globals_restore(globals_before);
                 }
                 // 3) 头部每个 `impl Trait` 生成一个 **class 派生** 的 trait impl。
                 //    from_class=true 让 impl 臂先丢弃 trait 未声明的方法（它们归
