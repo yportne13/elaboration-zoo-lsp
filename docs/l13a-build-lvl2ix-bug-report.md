@@ -230,3 +230,41 @@ L13a 的 emit 路径此前一直 panic，从未被比对过输出。修复后 `t
  --top myAdder[8]`：Reference 输出 8 位端口（`input wire [7:0] a`），L13a 输出 1 位（`input wire a`）。
 这是 prelude 自己报 HDL004 的「宽度非 ground ⇒ 退化成 1 bit（frozen width，见
 `docs/l13-typeclass-instance-nat-param-bug.md`）」行为，与本修复无关，是 L13a 待修的独立缺口。
+
+## 12. 后续（同日）：参数化模块的静默 1 位端口 → 出码前显式拒绝
+
+`4a975f27` 修好 build 后，第一次 L13a emit 暴露了一个**既有的独立缺口**（不是该修复引入的）：
+参数化模块（`module m[w: Nat]`）的端口宽度在声明期就被冻在端口 `Expr` 里，
+`width_range` 数不出 `succ` 链 → 返回空串 → 端口**静默降成 1 位**。
+与 `docs/l13-typeclass-instance-nat-param-bug.md` 同一族；固定宽度模块不受影响。
+
+**对照实验**（同一份源码、同一引擎，只有端口宽度写法不同）：
+
+```text
+module fixedPort[w: Nat] { input a = UInt[8] …  }   ->  input wire [7:0] a    正确
+module paramPort[w: Nat] { input a = UInt[w] …  }   ->  input wire a          1 位
+```
+
+### 落地的止损（堵静默）
+
+- `hdl-check.typort` 新增 `designWidthGuard(t: ModuleTree)`：复用既有的 `widthProbe` / `widthScanAll`
+  扫描**头部 def + 注册表里所有 def** 的宽度携带声明；任一宽度 `nat_is_ground` 为 false 就返回一行拒绝原因，
+  否则返回 `"OK"`。
+- `src/emit.rs`：`emit_design` 的追加请求先打 `designWidthGuard(...)`，输出不是 `"OK"` 就
+  `Err(EmitError::Elaboration(["refusing to emit Verilog: …"])`，**不写文件**。
+
+实测：
+
+| 场景 | 结果 |
+|---|---|
+| L13a + `paramPort[w]`（端口用 `w`） | **exit 1**，消息点名 `module paramPort: signal `a` … docs/…` |
+| L13a + 固定宽度 | exit 0，输出不变 |
+| Reference + `paramPort[w]` | exit 0，输出 `input wire [7:0] a`（参考版本来就对） |
+
+门禁：`cargo test --lib` 1077 passed / 0 failed / 13 ignored；`cargo test --tests` 全绿。
+
+### 仍然待做的根治
+
+拒绝出码只是把「静默错码」变成「显式失败」。真正的根治要让**meta 解能表达「随消费点参数化」**
+（Term/延迟形态），即 `MetaEntry::Solved(Rc<Val>)` 接口的扩展 —— 与 `docs/l13-typeclass-instance-nat-param-bug.md`
+「根治需要…」一节的结论一致。修好之后，`paramPort[w]` 在 L13a 上应直接输出 `[7:0]`，本守卫自然放行。

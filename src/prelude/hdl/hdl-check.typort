@@ -866,6 +866,55 @@ def widthScanAll[ne: Nat](es: Vec[Expr] ne, acc: WidthScan): WidthScan = match e
     case cons(h, t) => widthScanAll(t, widthScanStep(h, acc))
 }
 
+// ── 出码前宽度守卫（2026-12-24）───────────────────────────────────────────
+// HDL004 只是**告警**，而且它按「同模块至少有一个 ground 宽度」门控（为了压掉
+// Phase-A 一次性树的误报）。但对**出码**来说，「端口宽度数不出来」就是错码：
+// `width_range` 会返回空串，端口静默降成 1 位（参数化 `module m[w: Nat]` 的
+// 声明期 rigid 被冻在端口 Expr 里，见 docs/l13-typeclass-instance-nat-param-bug.md）。
+// 这里把它变成**显式拒绝**：emit 打一行 designWidthGuard，结果不是 "OK" 就不写文件。
+
+/// 一个模块的宽度诊断行；有用 offender 时返回一行消息，否则返回 ""。
+def widthGuardMsg(modName: String, bad: List[String]): String = match bad {
+    case lnil => ""
+    case lcons(n, _) =>
+        let pre = string_concat("module ", modName);
+        let s1 = string_concat(pre, ": signal `");
+        let s2 = string_concat(s1, n);
+        let s3 = string_concat(s2, "` has a width that is not a ground Nat at emit time (it would be emitted as 1 bit). ");
+        string_concat(s3, "This is the parameterised-module width freeze - see docs/l13-typeclass-instance-nat-param-bug.md")
+}
+/// 逐个注册的 def 找第一个 offender（找到即返回，避免长消息）。
+def widthGuardDefs[n: Nat](defs: Vec[ModuleDef] n, acc: String): String = match defs {
+    case nil => acc
+    case cons(md, rest) => match str_eq(acc, "") {
+        case false => acc
+        case true => widthGuardDefs(rest,
+            widthGuardMsg(md.name, (widthScanAll(md.expr, WidthScan.mk(0, lnil))).bad))
+    }
+}
+
+/// ground 空注册表种子（不用多态 `nil`：全局/默认值必须是 ground 值）。
+def bareRegistry: ModuleRegistry =
+    let empty: Vec[ModuleDef] 0 = nil;
+    ModuleRegistry.mk(0, empty)
+
+/// emit 的宽度守卫："OK" 表示可以出码；其它内容是拒绝原因。
+def designWidthGuard(t: ModuleTree): String =
+    let top = headModuleDef(t.data);
+    match str_eq(top.name, "") {
+        case true => "OK"
+        case false =>
+            let reg: ModuleRegistry = get_global_default("ModuleRegistry", bareRegistry);
+            let selfMsg = widthGuardMsg(top.name, (widthScanAll(top.expr, WidthScan.mk(0, lnil))).bad);
+            let children = widthGuardDefs(reg.defs, "");
+            match str_eq(selfMsg, "") {
+                case false => selfMsg
+                case true => match str_eq(children, "") {
+                    case true => "OK"
+                    case false => children
+                }
+            }
+    }
 /// Emits one HDL004 diagnostic per non-ground width name via chkReport, recursing to lnil; the empty list is a no-op.
 /// The message names the module, the signal and the doc docs/l13-typeclass-instance-nat-param-bug.md, and only ruleWidthGround's gated branch ever calls it.
 def reportBadWidths(mname: String, bad: List[String]): Unit = match bad {

@@ -141,12 +141,17 @@ pub fn emit_design(
     }
     let expr = top_create_expr(top)?;
     // Leading newline terminates a trailing `//` comment in the source file.
-    let mut request = format!("\nprintln(designVL({expr}.tree))\n");
+    // The width guard runs FIRST: a module whose width-carrying declarations are not
+    // ground Nats would be emitted with silently truncated (1-bit) signals — the
+    // parameterised-module width freeze (docs/l13-typeclass-instance-nat-param-bug.md).
+    // It answers "OK" or a one-line refusal; anything else abort the emit.
+    let mut request = format!("\nprintln(designWidthGuard({expr}.tree))\n");
+    request.push_str(&format!("println(designVL({expr}.tree))\n"));
     let expected = if want_manifest {
         request.push_str(&format!("println(designManifestVL({expr}.tree))\n"));
-        2
+        3
     } else {
-        1
+        2
     };
     let last_uri = files.last().unwrap().0.clone();
 
@@ -190,8 +195,14 @@ pub fn emit_design(
         return Err(EmitError::NoOutput);
     }
     let ours: Vec<String> = outputs[outputs.len() - expected..].to_vec();
-    let verilog = ours[0].clone();
-    let manifest = if expected == 2 { Some(ours[1].clone()) } else { None };
+    let guard = ours[0].trim().to_string();
+    if guard != "OK" {
+        return Err(EmitError::Elaboration(vec![format!(
+            "refusing to emit Verilog: {guard}"
+        )]));
+    }
+    let verilog = ours[1].clone();
+    let manifest = if expected == 3 { Some(ours[2].clone()) } else { None };
     Ok(EmitOutput { verilog, manifest })
 }
 
