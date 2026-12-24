@@ -1829,12 +1829,72 @@ def muxOf[t: HType](c: TExpr hBool, tv: Option[TExpr t], fv: Option[TExpr t]): O
         }
     }
 
+// Legacy Bool operator -> typed Bool node bridge.
+//
+// The typed Bool surface wrappers (hdl-ops `Bool &&` / `||` / `!` / `^` and the
+// `tboolBin` / `tboolUn` helpers) already emit eAnd/eOr/eXor/eNot/eEq/eNeq when
+// their operands convert. Prelude helpers written against the legacy Expr
+// constructors (e.g. the Stream pipe helpers' `binary(outReady, "||",
+// unary("!", rValid))`) never reach those wrappers, so the whole module used to
+// fall back even though the operand shapes convert. These arms close exactly
+// that gap for a WHITELISTED operator set, mapping to the SAME typed node the
+// wrappers emit (denotation stays in lockstep with tboolBin/tboolUn).
+//
+// Everything else stays `None`: an operator outside the whitelist, or any
+// operand `toCoreBool` cannot convert, keeps the module on the legacy printer
+// (never a guessed node).
+
+/// Typed node for one whitelisted legacy Bool binary operator, or None. The
+/// whitelist is exactly `==` / `!=`; see `toCoreBoolOpNode` for the rest.
+def toCoreBoolOpCmp(op: String, x: TExpr hBool, y: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "==") {
+        case true => Some (eEq x y)
+        case false => match str_eq(op, "!=") {
+            case true => Some (eNeq x y)
+            case false => None
+        }
+    }
+
+/// `||` -> eOr, `&&` -> eAnd, `^` -> eXor, then the comparison arms. Kept flat
+/// (each operator is one str_eq level) so the prelude parser's brace depth stays
+/// well inside its limit.
+def toCoreBoolOpNode(op: String, x: TExpr hBool, y: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "||") {
+        case true => Some (eOr x y)
+        case false => match str_eq(op, "&&") {
+            case true => Some (eAnd x y)
+            case false => match str_eq(op, "^") {
+                case true => Some (eXor x y)
+                case false => toCoreBoolOpCmp op x y
+            }
+        }
+    }
+
+/// Unary counterpart: exactly `!` maps to eNot; every other unary operator is
+/// outside the whitelist (None).
+def toCoreBoolUnOpNode(op: String, x: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "!") {
+        case true => Some (eNot x)
+        case false => None
+    }
+
 def toCoreBool(e: Expr): Option[TExpr hBool] =
     match e {
         case tcore(box) => coreBoxAt[hBool] box
         case mux(c, tv, fv) => match toCoreBool c {
             case None => None
             case Some(x) => muxOf[hBool] x (toCoreBool tv) (toCoreBool fv)
+        }
+        case unary(op, a) => match toCoreBool a {
+            case None => None
+            case Some(x) => toCoreBoolUnOpNode op x
+        }
+        case binary(a, op, b) => match toCoreBool a {
+            case None => None
+            case Some(x) => match toCoreBool b {
+                case None => None
+                case Some(y) => toCoreBoolOpNode op x y
+            }
         }
         case create(name) => Some (coreVar[hBool] name)
         case createIn(name) => Some (coreVar[hBool] name)
@@ -1853,6 +1913,17 @@ def toCoreBool(e: Expr): Option[TExpr hBool] =
         case literal(v) => Some (eBool (natNonZero v))
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
+    }
+
+/// Bool -> Bits[1] bridge at the expected width: a Bool is exactly one bit, so
+/// a Bool leaf lifts to hBits 1 through the SAME `eWord1` node
+/// `tcoreBoolToBits` emits. The width proof transports that hBits-1 node to the
+/// expected hBits w; a wider expected width stays None (narrowing a Bool into a
+/// multi-bit signal would be wrong, and the leaf carries no width to widen from).
+def coreBoolBitsLeaf[w: Nat](name: String): Option[TExpr (hBits w)] =
+    match natDecEq w 1 {
+        case no(_) => None
+        case yes(h) => Some (subst[HType, TExpr] (cong (x => hBits x) (symm h)) (eWord1 (coreVar[hBool] name)))
     }
 
 def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
@@ -1887,6 +1958,16 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
         case createRegWidthInitCd(n, w2, _, _) => coreRegBitsLeaf[w, w2] n
         case createOutRegWidth(n, w2) => coreRegBitsLeaf[w, w2] n
         case createOutRegWidthInit(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        // Bool leaves: one bit, so they lift to hBits 1 only (see
+        // coreBoolBitsLeaf). The typed factories keep a Bool register's carrier
+        // as hBits 1 (seqRegInit), so a Bool port written into one needs exactly
+        // this bridge.
+        case create(n) => coreBoolBitsLeaf[w] n
+        case createIn(n) => coreBoolBitsLeaf[w] n
+        case createOut(n) => coreBoolBitsLeaf[w] n
+        case createInOut(n) => coreBoolBitsLeaf[w] n
+        case createReg(n) => coreBoolBitsLeaf[w] n
+        case createOutReg(n) => coreBoolBitsLeaf[w] n
         case subSignal(inst, port) => Some (eInstOut inst port)
         case _ => None
     }

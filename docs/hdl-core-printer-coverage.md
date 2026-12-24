@@ -397,3 +397,98 @@ cargo test --test hdl_core_printer_tests                  -> 21 passed; 0 failed
 cargo test --test hdl_seq_core_tests                      -> 32 passed; 0 failed
 cargo test --test hdl_core_coverage_tests -- --nocapture  -> 1 passed; 0 failed (28 -> CORE 19 / FALLBACK 6 / SKIP 3)
 ```
+
+## Update 2026-12-25 (quick wins: `vecAtUInt` condition + legacy Bool/Bits[1] bridges)
+
+The two measured rows from `docs/hdl-core-fallback-blockers.md` now print through
+the core path. `22-widthadapter` (`vecIndex`) was a **producer-side** gap, not a
+converter hole: `vecAtUIntHelp` built the legacy comparison node
+`binary(idx.zz_expr, "==", literal(depth))`, which `toCoreBool` rejects, so the
+whole mux tree fell back. `19-stream` (`streamPipe`) was a **converter** gap with
+two halves: `toCoreBool` had no legacy Bool-operator arms, and `toCore[hBits 1]`
+had no Bool-leaf lift.
+
+### Fixes
+
+`src/prelude/hdl/hdl-ops.typort` — `vecAtUIntHelp` builds the typed comparator
+`idx === depth` (the same `tcoreCmp[hBits iw] eEq` node the rest of `hdl-ops`
+emits) and feeds `isSel.zz_expr` to `Expr.mux`. The compare literal is the
+recursion depth, a closed `Nat` at elaboration; the typed converter grounds it
+with `natToBits`, so each level prints a sized `2'dN` literal.
+
+`src/prelude/hdl/hdl-core.typort` — two conservative converter slices:
+
+1. `toCoreBool` gained legacy-operator arms that map **only** the whitelisted
+   shapes to the SAME typed nodes `tboolBin`/`tboolUn` emit (denotation stays in
+   lockstep): `unary("!", a)` -> `eNot`; `binary(a, op, b)` with `||`/`&&`/`^`/`==`/`!=`
+   -> `eOr`/`eAnd`/`eXor`/`eEq`/`eNeq`, converting BOTH operands with `toCoreBool`.
+   Any other operator, or an unconvertible operand, returns `None` (never a guessed
+   node). The dispatch lives in flat helper defs (`toCoreBoolOpNode` /
+   `toCoreBoolOpCmp` / `toCoreBoolUnOpNode`) so the prelude parser's brace depth
+   stays small; the operator set is exactly the one the when-context and the
+   Stream helpers emit.
+2. `toCoreBits` gained a `Bool` -> `Bits[1]` bridge: a Bool leaf (`create` /
+   `createIn` / `createOut` / `createInOut` / `createReg` / `createOutReg`) lifts
+   to `hBits 1` through the SAME `eWord1` node `tcoreBoolToBits` emits, transported
+   by the `natDecEq w 1` proof. Only `w = 1` converts; a Bool is exactly one bit, so
+   a wider expected width stays `None`. (The reverse `Bits[1]` -> Bool direction was
+   NOT needed by any measured shape and is deliberately not added; width-bearing
+   1-bit leaves already convert through the existing `create*Width` arms.)
+
+### Changed rows
+
+| file | was | now | why |
+|---|---|---|---|
+| 19-stream | FALLBACK | CORE | `streamPipe` lowers through SeqCore (11 seq ANF temps): `outValid = p1_valid || !p2_validN` and `push_ready = p1_ready || !p1_valid` become eOr/eNot temp chains, `p1_valid <= push_valid` becomes the `eWord1` lift, and the four registers print reset selectors. Comb core still falls back by design (register declarations are outside the comb slice) |
+| 22-widthadapter | FALLBACK | CORE | `vecIndex` lowers through the comb core (8 ANF temps): one sized `$unsigned(sel) == $unsigned(2'dN)` temp per level + one mux temp per level, `picked`/`out` wired. Legacy text was one nested inlined mux with unsized decimals |
+
+Measured totals (2026-12-25, shared tree):
+
+```text
+28 files -> CORE 21, FALLBACK 4, SKIP 3
+```
+
+- CORE (21): `02 03 04 05 06 07 08 10 11 13 14 15 17 19 20 22 23 24 26 27 28`
+  (19/22 newly CORE; no other row moved)
+- FALLBACK (4): `12` (Mem), `16` (typed counter helper blocked by the Reference
+  engine), `18` utils, `25` verilog-reset
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 18` to
+`CORE >= 20` (measured 21, one file of slack; never lowered).
+
+### New pinned regression coverage
+
+`examples/hdl_core_printer.typort` gained one module per gap and
+`tests/hdl_core_printer_tests.rs` pins their EXACT printed text:
+
+| module | printer | pinned text |
+|---|---|---|
+| `cvVecIndex` | `moduleTreeVLFromCore` | typed `2'dN` compare per level (natToBits grounding of the recursion depth), innermost mux first, 8 temps |
+| `cvStreamPipe` | `moduleTreeVLFromSeqCore` | eNot/eOr temp chains from the legacy Bool trees, the `cv5 = (push_valid)` `eWord1` lift, reset selectors on all four registers |
+
+Additional pins:
+
+- `core_bool_and_bits1_converters_are_exact` — converter micro-probe on hand-built
+  legacy `Expr`s: the six whitelisted operators convert, `&`/`|`/`~` and an
+  `==` whose operands are not Bool leaves do NOT, a Bool leaf converts at
+  `hBits 1` but not at `hBits 2`, and a 1-bit register leaf already converts
+  through its own arm;
+- `core_printer_falls_back_for_a_bool_operator_outside_the_whitelist` — a module
+  whose Bool op is `&` (outside the whitelist) keeps `lowerCombCore = None` and
+  `moduleTreeVLFromCore` returns the legacy text verbatim (the negative pin: never
+  guess a node).
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                    -> Ok (pinned MSVC linker)
+l13a check examples/hdl/22-widthadapter.typort --full-prelude --json -> Ok, no errors
+l13a check examples/hdl/19-stream.typort --full-prelude --json       -> Ok, no errors
+l13a check examples/hdl_core_printer.typort --full-prelude --json   -> Ok, no errors
+cargo test --test hdl_core_printer_tests                  -> 25 passed; 0 failed
+cargo test --test hdl_core_coverage_tests -- --nocapture  -> 1 passed; 0 failed (28 -> CORE 21 / FALLBACK 4 / SKIP 3)
+cargo test --test hdl_l13a_examples_gate                  -> 1 passed; 0 failed
+cargo test --lib                                          -> 1077 passed; 0 failed; 13 ignored
+cargo test --tests                                        -> 155 suites, all green (0 failures)
+```

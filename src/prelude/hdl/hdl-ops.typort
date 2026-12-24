@@ -730,9 +730,15 @@ def switchOnExpr(selExpr: Expr): SwitchBuilder =
 def vecAtUIntHelp[w: Nat][n: Nat][iw: Nat](v: Vec[UInt[w]] n, idx: UInt[iw], depth: Nat, dflt: UInt[w]): UInt[w] = match v {
     case nil => dflt
     case cons(x, xs) =>
-        let isSel = binary(idx.zz_expr, "==", literal(depth));
+        // The mux condition is the TYPED `UInt === Nat` comparator (the same
+        // tcoreCmp[hBits iw] eEq node the rest of hdl-ops emits). The legacy
+        // `binary(idx, "==", literal)` node is outside the typed core, so the
+        // whole mux tree used to fall back (docs/hdl-core-fallback-blockers.md
+        // §3). The compare literal is the recursion depth, a closed Nat at
+        // elaboration; the typed converter grounds it with natToBits.
+        let isSel = idx === depth;
         let rest = vecAtUIntHelp(xs, idx, depth + 1, dflt);
-        UInt.mk(None, Expr.mux(isSel, x.zz_expr, rest.zz_expr))
+        UInt.mk(None, Expr.mux(isSel.zz_expr, x.zz_expr, rest.zz_expr))
 }
 
 // 公开接口：vec.atUInt(idx, default)

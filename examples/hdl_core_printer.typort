@@ -346,3 +346,44 @@ println("=== core printer: cvAssertSeqCd (assertCd dropped, cd clock port gone) 
 println(moduleTreeVLFromSeqCore(cvAssertSeqCd.create.tree))
 println("=== core printer: cvAssertOnly (assert-only module -> legacy fallback) ===")
 println(moduleTreeVLFromCore(cvAssertOnly.create.tree))
+
+// 10. Vec 硬件索引（22-widthadapter 首模块 `vecIndex` 的同款）：
+//     `vecAtUIntHelp` 的 mux 条件必须是 typed 比较（`UInt === Nat`），legacy
+//     `binary(idx, "==", literal(depth))` 条件让整棵 mux 树落在 typed core 外
+//     （docs/hdl-core-fallback-blockers.md §22/§3）。零寄存器 → comb core。
+module cvVecIndex {
+    input a0 = UInt[8]
+    input a1 = UInt[8]
+    input a2 = UInt[8]
+    input a3 = UInt[8]
+    input sel = UInt[2]
+    output out = UInt[8]
+    let arr = cons a0 (cons a1 (cons a2 (cons a3 nil)))
+    let picked = vecAtUInt(arr, sel, UInt.mk(None, literal(0)))
+    out := picked
+}
+
+// 11. Stream 管线（19-stream 首模块 `streamPipe` 的同款）：Stream helper 内部的
+//     legacy Bool 操作树（`outReady || !rValid`）由 toCoreBool 的白名单桥接
+//     （`||`/`&&`/`^`/`==`/`!=`/`!` 只映射到既有 typed 节点，其余算子仍回退）；
+//     Bool 端口写 1-bit 寄存器（`p1_valid <= push_valid`）由 eWord1 桥接。
+//     模块有寄存器 → 走 seq core（comb core 按契约仍回退，register 声明不在
+//     其 slice 内）。
+module cvStreamPipe {
+    input push_valid = Bool
+    output push_ready = Bool
+    input push_data = UInt[8]
+    input p2_ready = Bool
+    let push = Stream.mk(push_valid, push_ready, push_data)
+    let p1 = streamM2sPipeUInt(push)
+    let p2 = streamS2mPipeUInt(p1)
+    output outValid = Bool
+    output outData = UInt[8]
+    outValid := p2.valid
+    outData := p2.payload
+}
+
+println("=== core printer: cvVecIndex (Vec hardware index -> typed mux condition) ===")
+println(moduleTreeVLFromCore(cvVecIndex.create.tree))
+println("=== core printer: cvStreamPipe (Stream pipe -> seq core; legacy Bool ops + Bool->Bits[1]) ===")
+println(moduleTreeVLFromSeqCore(cvStreamPipe.create.tree))

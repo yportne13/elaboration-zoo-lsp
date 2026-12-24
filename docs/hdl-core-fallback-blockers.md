@@ -7,6 +7,15 @@ Line numbers below are HEAD line numbers: a concurrent task was editing
 `src/prelude/hdl/hdl-seq-core.typort` while this was written, so those numbers drift in
 the working tree even though the *function names* cited are stable.
 
+> **Status update 2026-12-25 (task-35, landed).** §2 (`19-stream`) and §3
+> (`22-widthadapter`) are FIXED: `vecAtUIntHelp` now emits the typed `UInt === Nat`
+> comparator, and `toCoreBool` gained the legacy Bool-operator whitelist
+> (`!` / `||` / `&&` / `^` / `==` / `!=`) plus the `Bool` -> `Bits[1]` `eWord1`
+> bridge in `toCoreBits`. Both files are CORE in
+> `docs/hdl-core-printer-coverage.md` (28 -> CORE 21 / FALLBACK 4 / SKIP 3). The
+> measurements below are kept as the original diagnosis. §1 (`18-utils`) and
+> §4 (`25-verilog-reset`) remain open.
+
 Goal: for each of `examples/hdl/18-utils.typort` (`utilsRev`), `19-stream.typort`
 (`streamPipe`), `22-widthadapter.typort` (`vecIndex`) and the file the coverage table
 calls "25-compose", determine the EXACT reason `lowerCombCore` (and, where the module
@@ -547,4 +556,3 @@ was modified, so the five gates are untouched by this task.
 | 19-stream | `streamPipe` | comb: `supported=false` at first reg decl; seq: `seqCombOf=None` (seqCombStep) | legacy Bool `binary("\|\|")`/`unary("!")` from `Stream` helpers; plus `p1_valid` (hBits 1) written from a Bool leaf | `toCoreBool` legacy Bool-op arms + `Bool`<->`Bits[1]` bridge (`eWord1`) | small-medium |
 | 22-widthadapter | `vecIndex` | `supported=false` at the `picked` assignment | mux condition = legacy `binary(sel, "==", literal)`, built in `vecAtUIntHelp` | none new - use the existing `UInt === Nat` typed comparator in the helper | small |
 | 25-verilog-reset | `vCntAsync` | comb: `supported=false` at `q` reg decl; seq: `seqDomainSupported=false` (ActiveLow) | async-reset branch + `sizedLiteral` RHS / `sizedLiteral` in `+` operand / `clk`,`rst_n` sigs shadowing cd names | explicit reset-branch -> `SeqReset`; `sizedLiteral` arms; clock/reset port dedupe | medium |
-

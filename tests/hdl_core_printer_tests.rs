@@ -725,3 +725,256 @@ fn section<'a>(out: &'a str, title: &'a str) -> &'a str {
         .next()
         .unwrap()
 }
+
+/* ====================================================================
+ * Quick-win gap (a): 22-widthadapter — the vec-index mux condition.
+ *
+ * `vecAtUIntHelp` used to build the LEGACY comparison node
+ * `binary(idx.zz_expr, "==", literal(depth))`, which `toCoreBool` rejects
+ * (no legacy-operator arm), so the whole mux tree fell back to the legacy
+ * printer. The helper now emits the typed `UInt === Nat` comparator (the
+ * same `tcoreCmp[hBits iw] eEq` node every other hdl-ops comparison uses),
+ * and the comb core lowers all four levels of the tree.
+ * ==================================================================== */
+#[test]
+fn core_printer_prints_a_vec_index_mux_tree_with_a_typed_condition() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvVecIndex (Vec hardware index -> typed mux condition) ===");
+    // Exact core text: a typed compare per index (sized 2-bit literals) and one
+    // mux temp per level, innermost (index 3) first. The legacy printer cannot
+    // produce this text (it would inline `(sel == 0) ? ... ` as one nested assign
+    // with unsized decimal literals), so this pins BOTH the lowering and the
+    // typed-`===` producer-side fix.
+    let expected = r#"module cvVecIndex (
+  output wire [7:0] out,
+  input wire [1:0] sel,
+  input wire [7:0] a3,
+  input wire [7:0] a2,
+  input wire [7:0] a1,
+  input wire [7:0] a0
+);
+  wire [7:0] picked;
+  assign out = picked;
+  wire cv0;
+  assign cv0 = ($unsigned(sel) == $unsigned(2'd0));
+  wire cv1;
+  assign cv1 = ($unsigned(sel) == $unsigned(2'd1));
+  wire cv2;
+  assign cv2 = ($unsigned(sel) == $unsigned(2'd2));
+  wire cv3;
+  assign cv3 = ($unsigned(sel) == $unsigned(2'd3));
+  wire [7:0] cv4;
+  assign cv4 = (cv3 ? a3 : 8'd0);
+  wire [7:0] cv5;
+  assign cv5 = (cv2 ? a2 : cv4);
+  wire [7:0] cv6;
+  assign cv6 = (cv1 ? a1 : cv5);
+  wire [7:0] cv7;
+  assign cv7 = (cv0 ? a0 : cv6);
+  assign picked = cv7;
+endmodule"#;
+    assert_eq!(s.trim(), expected, "vec-index core text changed: {s}");
+    // The four compare literals were grounded at elaboration (`2'd0`..`2'd3`);
+    // an unsized decimal would mean the natToBits grounding regressed.
+    assert_eq!(s.matches("$unsigned(2'd").count(), 4, "sized compare literals missing: {s}");
+}
+
+/* ====================================================================
+ * Quick-win gap (b): 19-stream — legacy Bool trees + Bool<->Bits[1].
+ *
+ * `streamM2sPipeUInt` / `streamS2mPipeUInt` build legacy Bool operator
+ * trees (`outReady || !rValid`), and a Bool port is written into the 1-bit
+ * Bool register (`p1_valid <= push_valid`). Both were rejected by the typed
+ * converter (`toCoreBool` had no legacy operator arms; `toCore[hBits 1]` had
+ * no Bool-leaf lift), so the module fell back. Now `toCoreBool` bridges the
+ * whitelisted operators to the existing eOr/eAnd/eXor/eEq/eNeq/eNot nodes
+ * and `toCoreBits[1]` lifts a Bool leaf through `eWord1`.
+ * ==================================================================== */
+#[test]
+fn core_printer_prints_a_stream_pipe_through_the_seq_core() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvStreamPipe (Stream pipe -> seq core; legacy Bool ops + Bool->Bits[1]) ===");
+    // Exact seq-core text. The inner `wise` wires are the legacy Bool operator
+    // trees (eNot / eOr temp per node), `cv5 = (push_valid)` is the eWord1
+    // Bool->Bits[1] lift, and the four registers are printed with their reset
+    // selectors (init-less registers hold through reset).
+    let expected = r#"module cvStreamPipe (
+  output wire [7:0] outData,
+  output wire outValid,
+  input wire p2_ready,
+  input wire [7:0] push_data,
+  output wire push_ready,
+  input wire push_valid,
+  input wire clk,
+  input wire reset
+);
+  wire p1_ready;
+  reg [0:0] p1_valid;
+  reg [7:0] p1_data;
+  reg [0:0] p2_validN;
+  reg [7:0] p2_data;
+  wire [7:0] cv0;
+  assign cv0 = (p2_validN ? p1_data : p2_data);
+  assign outData = cv0;
+  wire cv1;
+  assign cv1 = (!p2_validN);
+  wire cv2;
+  assign cv2 = (p1_valid || cv1);
+  assign outValid = cv2;
+  assign p1_ready = p2_validN;
+  wire cv3;
+  assign cv3 = (!p1_valid);
+  wire cv4;
+  assign cv4 = (p1_ready || cv3);
+  assign push_ready = cv4;
+  wire [0:0] cv5;
+  assign cv5 = (push_valid);
+  wire [0:0] cv6;
+  assign cv6 = (push_ready ? cv5 : p1_valid);
+  wire [7:0] cv7;
+  assign cv7 = (push_ready ? push_data : p1_data);
+  wire [0:0] cv8;
+  assign cv8 = (p1_valid ? 1'd0 : p2_validN);
+  wire [0:0] cv9;
+  assign cv9 = (p2_ready ? 1'd1 : cv8);
+  wire [7:0] cv10;
+  assign cv10 = (p2_validN ? p1_data : p2_data);
+  always @(posedge clk or posedge reset) begin
+    p1_valid <= (reset ? 1'd0 : cv6);
+    p1_data <= (reset ? p1_data : cv7);
+    p2_validN <= (reset ? 1'd1 : cv9);
+    p2_data <= (reset ? p2_data : cv10);
+  end
+endmodule"#;
+    assert_eq!(s.trim(), expected, "stream pipe seq-core text changed: {s}");
+    // The legacy Bool tree became typed nodes: `!` -> eNot, `||` -> eOr.
+    assert!(s.contains("assign cv1 = (!p2_validN);"), "eNot bridge missing: {s}");
+    assert!(s.contains("assign cv4 = (p1_ready || cv3);"), "eOr bridge missing: {s}");
+    // The Bool->Bits[1] bridge is the `(push_valid)` lift into `cv5`.
+    assert!(s.contains("assign cv5 = (push_valid);"), "eWord1 bridge missing: {s}");
+}
+
+/* ====================================================================
+ * Converter boundaries: the legacy Bool operator whitelist and the
+ * Bool->Bits[1] bridge are EXACT, measured on hand-built legacy Exprs.
+ * ==================================================================== */
+#[test]
+fn core_bool_and_bits1_converters_are_exact() {
+    let src = r#"def cwConvB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cwConvBool(e: Expr): Boolean = match toCoreBool e {
+    case None => false
+    case Some(_) => true
+}
+def cwConvBits1(e: Expr): Boolean = match toCore[hBits 1] e {
+    case None => false
+    case Some(_) => true
+}
+def cwConvBits2(e: Expr): Boolean = match toCore[hBits 2] e {
+    case None => false
+    case Some(_) => true
+}
+def cwConvRow(name: String, ok: Boolean): String = string_concat(name, string_concat("=", cwConvB2s(ok)))
+println("CWCONV|")
+println(cwConvRow("bool_or", cwConvBool(binary(createIn("a"), "||", createOut("b")))))
+println(cwConvRow("bool_and", cwConvBool(binary(createIn("a"), "&&", createOut("b")))))
+println(cwConvRow("bool_xor", cwConvBool(binary(createIn("a"), "^", createOut("b")))))
+println(cwConvRow("bool_eq", cwConvBool(binary(createIn("a"), "==", createOut("b")))))
+println(cwConvRow("bool_neq", cwConvBool(binary(createIn("a"), "!=", createOut("b")))))
+println(cwConvRow("bool_not", cwConvBool(unary("!", createIn("a")))))
+println(cwConvRow("bool_bitand_outside", cwConvBool(binary(createIn("a"), "&", createOut("b")))))
+println(cwConvRow("bool_bitor_outside", cwConvBool(binary(createIn("a"), "|", createOut("b")))))
+println(cwConvRow("bool_tilde_outside", cwConvBool(unary("~", createIn("a")))))
+println(cwConvRow("bool_eq_nonbool_ops", cwConvBool(binary(createInWidth("x", 2), "==", literal(0)))))
+println(cwConvRow("bits1_bool_leaf", cwConvBits1(createIn("a"))))
+println(cwConvRow("bits1_bool_reg1", cwConvBits1(createRegWidthInit("r", 1, literal(0)))))
+println(cwConvRow("bits2_bool_leaf", cwConvBits2(createIn("a"))))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("converter micro-probe must elaborate");
+    let rows = out
+        .split("CWCONV|")
+        .nth(1)
+        .expect("CWCONV rows missing")
+        .trim()
+        .to_string();
+    let expected = [
+        "bool_or=1",
+        "bool_and=1",
+        "bool_xor=1",
+        "bool_eq=1",
+        "bool_neq=1",
+        "bool_not=1",
+        "bool_bitand_outside=0",
+        "bool_bitor_outside=0",
+        "bool_tilde_outside=0",
+        "bool_eq_nonbool_ops=0",
+        "bits1_bool_leaf=1",
+        "bits1_bool_reg1=1",
+        "bits2_bool_leaf=0",
+    ]
+    .join("\n");
+    assert_eq!(rows, expected, "converter whitelist/bridge drifted: {out}");
+}
+
+/* ====================================================================
+ * Negative pin: a Bool operator OUTSIDE the whitelist must still fall back.
+ * ==================================================================== */
+#[test]
+fn core_printer_falls_back_for_a_bool_operator_outside_the_whitelist() {
+    let src = r#"module cvBoolWhitelistProbe {
+    input a = Bool
+    input b = Bool
+    output y = Bool
+    output z = Bool
+    y := Bool.mk(None, binary(a.zz_expr, "||", unary("!", b.zz_expr)))
+    z := Bool.mk(None, binary(a.zz_expr, "&", b.zz_expr))
+}
+def cwFlagB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cwFlagComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("CWNEGFLAGS|")
+println(cwFlagB2s(cwFlagComb(cvBoolWhitelistProbe.create.tree)))
+println("CWNEGLEGACY|")
+println(moduleTreeVL(cvBoolWhitelistProbe.create.tree))
+println("CWNEGCORE|")
+println(moduleTreeVLFromCore(cvBoolWhitelistProbe.create.tree))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("Bool-whitelist probe must elaborate");
+    let flag = out
+        .split("CWNEGFLAGS|")
+        .nth(1)
+        .expect("flag missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    assert_eq!(
+        flag, "0",
+        "an unwhitelisted `&` on Bools must keep the module a fallback: {out}"
+    );
+    let legacy = warning_free(out.split("CWNEGLEGACY|").nth(1).expect("legacy text missing").split("CWNEGCORE|").next().unwrap());
+    let core = warning_free(out.split("CWNEGCORE|").nth(1).expect("core text missing"));
+    // Fallback contract: the core printer returned the legacy text verbatim
+    // (it never guesses a typed node for an unwhitelisted operator).
+    assert_eq!(core.trim(), legacy.trim(), "unwhitelisted Bool op must fall back verbatim: {out}");
+}
+
+/// Strip the elaboration check warnings so two printed sections can be compared.
+fn warning_free(s: &str) -> String {
+    s.lines()
+        .filter(|l| !l.starts_with("[hdl][warning]") && !l.starts_with("[typort][warning]"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
