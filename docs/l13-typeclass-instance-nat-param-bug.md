@@ -1,6 +1,14 @@
 # Bug：trait 实例的 Nat 类型参数未在调用点实例化（typeclass elaboration）
 
 > 2026-08-26，由"表达式 let 物化命名 wire"任务（commit bcad744）实测发现。
+> 
+> **2026-12-25 状态更新（本条最重要）**：复现 B（class 参数化的**宽度冻结**）已在 **L13a** 修掉，
+> 两处根因都在「声明期/观察面的求值把 rigid 类参冻进了 `ModuleRegistry`」：
+> ① 声明期自检 pass 的全局快照位置错位（`097efb03`）；② `shape::shapes_for` 剥 λ 时真的求值 def 体（`376d759c`）。
+> 现在 `typort build`（L13a）对 `module m[w: Nat]` 的端口输出正确位宽，emit 守卫也会拒绝任何非 ground 宽度。
+> 详细过程（含六次失败/两次命中的证据链）见 **`docs/param-width-root-fix-analysis.md`**。
+> **仍未解决**：同一模块名被不同 ground 宽度实例化（`m[8]` + `m[16]`）会共用一份定义并静默截断
+> （L13a 与 Reference 同款，属设计记录按名去重的极限）——见同一文档 §11；根治需 Verilog `#(parameter)`。
 > **修复状态（同日晚些，commit 见 git log）**：
 > - **复现 A（顶层 + 固定宽度）已修**——根因是 `solve_trait` Phase 2 在 unify 解出
 >   实例参数**之前**就 `eval` 了实例引用，方法闭包捕获了未解 meta 的冻结环境；

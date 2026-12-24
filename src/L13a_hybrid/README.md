@@ -193,3 +193,16 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-termination-2026-12-18.md` — 终止性检查设计 / 信任指令 / 性能与边界；
 - `docs/l13a-canonical-quickfix-2026-12-18.md` — canonical iddfs/search + quickfix 的移植与性能 A/B；
 - `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。
+
+## 已知限制（2026-12-25）
+
+1. **参数化模块的同名不同宽度**：`module m[w: Nat]` 被 `m.create[8]` 与 `m.create[16]` 同时实例化时，
+   设计记录按**模块名**去重，只输出一份定义（取先登记的那份），另一侧的实例会**静默截断**。
+   L13a 与 Reference 同款，属设计记录模型的极限；根治需要 Verilog 参数化模块（`#(parameter)`）。
+   详见 `docs/param-width-root-fix-analysis.md` §11。
+2. **宽度冻结已修**：同一文档 §6–§10 记录了两处根因（声明期自检 pass 的全局快照位置、
+   `shape::shapes_for` 的观察面求值）与修复；`emit` 侧 `designWidthGuard` 作为最后防线，
+   任何「宽度不是 ground Nat」的设计都会被**拒绝出码**而不是写出 1 位端口。
+3. **class 参数化的其它同族症状**（`regNext` / `Mem.readSync` 等在参数化模块内）见
+   `docs/l13-typeclass-instance-nat-param-bug.md`：宽度冻结那一支已修，
+   其余（meta 解无法表达消费点参数化）仍需 `MetaEntry` 接口级改造。
