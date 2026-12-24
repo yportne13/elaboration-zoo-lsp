@@ -183,3 +183,38 @@ mixed #(.w(8)) u (.a(x), .c(z), .o(s), .d(t));
 2. 或在 `elaboration.rs` 的类体/create 入口用 env-gated 计数器 + 在 `Def` 臂打印「第几次求值」。
 
 结论：**先做这个实验，再决定 A-lite 的具体修点**，不要直接改参数绑定。
+
+## 6. 决定性实验（已做）：端口工厂拿到的宽度是什么
+
+在端口工厂（`newUIntInputNamed` 等 9 个）入口插入一个 identity 诊断原语
+`portw_probe`（`Nat -> Nat`，记录 `phase` + `nat_is_ground` + 值形状），跑混合端口 demo：
+
+```text
+27 × [portw] phase=runtime ground=false shape=Rigid(Lvl(1), [])
+ 6 × [portw] phase=runtime ground=false shape=Rigid(Lvl(0), [])
+54 × [portw] phase=runtime ground=true  shape=SumCase { … zero/succ 链 … }
+```
+
+### 结论（这次是直接证据，不是推断）
+
+1. **求值确实发生在 runtime 相位**（不是声明期自检；自检相位的行一条都没有）。
+2. **54 次是 ground**（字面宽度，如 `UInt[8]`）——说明该轮的求值是真的、逐次在跑。
+3. **33 次拿到的是 `Rigid`（Lvl(1) / Lvl(0)）** —— 即**由 class 参数派生的宽度在 runtime 轮里仍然是 rigid**。
+
+也就是说：**`mixed.create[8]` 的 β 代换没有把 `8` 送到端口工厂**；class 参在这个应用点绑成了 rigid。
+这正是 §5.3 的 (b1)，不是 (b2)（不是中立轮存货，因为 runtime 轮里字面宽度是 ground 的）。
+
+### 由此确定的修点（A-lite）
+
+要查的只有一处：**class-as-trait 字典 / `create` 的 class 参在应用点由谁提供**。
+- 若提供者是声明上下文的 rigid（`Rigid(Lvl(k))` 的层级对应某个外层 binder），就把它换成使用点实参；
+- 若提供者是 `insert_go` 合成的隐参（例如把 `bn` 错塞进 `w` 槽），修 `insert_go` 的槽位选择。
+
+两层 rigids（Lvl(0) 与 Lvl(1)）同时出现，提示**两个不同 binder**都可能被当成类参：
+这与「create 的参数是 `[w, bn]`（或 `[bn, w]` 顺序）+ 字典还有自己的参数」的层级叠加一致，
+需要按层对照 `create`/字典的 Π 顺序逐槽核对——这是下一步具体要做的。
+
+### 插桩已全部移除
+
+`portw_probe` 原语、相位 thread-local、9 个工厂的探针、宏里的包裹已 `git checkout HEAD` 全部回退；
+结论保留在本文。复现方式：把 `nat_is_ground(w)` + 值形状在端口工厂入口打一行（约 30 行）。
