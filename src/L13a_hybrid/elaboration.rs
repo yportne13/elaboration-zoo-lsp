@@ -741,11 +741,6 @@ impl Infer {
                     let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
                     let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
                     class_param_vals.push(Val::Rigid(a_cxt.lvl, List::new()));
-                    if std::env::var_os("L13A_WHO_HOLDS").is_some() {
-                        self.rigid_origins
-                            .borrow_mut()
-                            .push((a_cxt.lvl.0, format!("{}.{}", name.data, pname.data)));
-                    }
                     a_cxt = a_cxt.bind(pname.clone(), Rc::new(q), a_eval);
                 }
                 let mut bn_val: Option<Val> = None;
@@ -755,11 +750,6 @@ impl Infer {
                     let a_eval = self.eval(&a_cxt.decl, &a_cxt.env, &a_checked);
                     let q = self.quote(&a_cxt.decl, a_cxt.lvl, a_eval.clone());
                     bn_val = Some(Val::Rigid(a_cxt.lvl, List::new()));
-                    if std::env::var_os("L13A_WHO_HOLDS").is_some() {
-                        self.rigid_origins
-                            .borrow_mut()
-                            .push((a_cxt.lvl.0, format!("{}.bn", name.data)));
-                    }
                     a_cxt = a_cxt.bind(empty_span(SmolStr::new("bn")), Rc::new(q), a_eval);
                 }
                 for it in items.iter() {

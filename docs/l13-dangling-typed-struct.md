@@ -295,7 +295,8 @@ template 重化（现在只做了 Nat 参数/方法闭包那一层）。验收�
 ### 说明
 
 `nf` 的这次追踪是临时插桩（每次 `nf` 读环境变量，热路径不可接受），已 `git checkout HEAD` 回退；
-结论写在这里。保留的诊断是 `Infer::rigid_origins`（只在类参/bn 创建点按 env 变量记录，见上一节）。
+结论写在这里。。诊断代码（`Infer::rigid_origins`）已随清理移除；`nf` 追踪也已回退。结论保留在本文与
+`docs/l13a-build-lvl2ix-bug-report.md`（交给专家的问题记录）。
 
 ## 2026-12-24 第六步：为什么「跳过自检 pass」也没用 —— 待验证的两个候选
 
