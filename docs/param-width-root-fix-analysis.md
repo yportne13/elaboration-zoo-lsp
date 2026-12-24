@@ -25,12 +25,16 @@ module top { … let u = mixed.create[8] … }
 module mixed: groundWidths=2, first non-ground signal `a`
 ```
 
-**结论（重要）**：
+**读到的事实（更正版）**：
 
-1. 被打印的 def **不是**「声明期中立树的残留」——如果是，`UInt[8]` 的两个端口也会是非 ground；
-   实际上它们是 **ground**，所以这个 def 来自**实例化轮**。
-2. 唯独**由参数 `w` 派生的宽度**是非 ground。也就是说：
-   **实例化时 class 参数 `w` 本身没有被绑定成 `Nat(8)`，而是绑定成了声明期的 rigid。**
+1. 字面宽度的端口是 **ground**，由 `w` 派生的端口**非 ground**。
+2. **但这不能证明「打印的 def 来自实例化轮」** —— 更正：字面宽度在**任何一轮**都是 ground
+   （`UInt[8]` 的 8 是字面值），所以 `groundWidths=2` 与「中立轮的 def」同样兼容。
+   我先前由这一点直接推出「实例化时 `w` 没绑成 8」是**过度推断**，现已修正。
+
+当前仍然成立的只有：**被打印的端口 Expr 里，`w` 派生宽度是一个非 ground 的值（rigid 或卡住的项）**。
+到底是「实例化轮的 `w` 仍是 rigid」还是「中立轮的 def 被登记后 FIRST-WINS 留住」，
+必须用 §5.4 的端口创建期插桩来区分（见下）。
 
 这把问题的位置从「端口工厂/打印」挪到了**class 参数在实例化点的绑定**——
 与 `docs/l13-typeclass-instance-nat-param-bug.md` 的 `?w := λspine.Rigid(0)` 完全一致，
