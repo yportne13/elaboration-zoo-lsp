@@ -112,3 +112,70 @@ mixed #(.w(8)) u (.a(x), .c(z), .o(s), .d(t));
 4. 实例行：B-i（调用点记录）或等 A-lite 后由子模块 create 期渲染 `#(.w(8))`。
 5. manifest 的 width 字段支持字符串；`verilator --lint-only` 作为出码验收。
 6. 回归硬约束：**固定宽度设计的输出逐字不变**（49 示例 + `cargo test --tests`）。
+
+## 5. 「类参绑成 rigid」这个设计：当初为什么这么做，有没有问题
+
+### 5.1 当初的意图（代码/注释里的证据）
+
+1. **class 体必须在声明期检查**：要在声明处报错、要为未注解字段解出类型、要建立 `create` 的类型、
+   要合成 class-as-trait 字典。此时类参**尚不知道具体值**，所以用 `Val::Rigid(a_cxt.lvl)` 这种
+   「不透明的任意参数」占位符 —— 这是依赖类型语言的常规做法：让检查在「任意参数」下完成。
+   若改用 meta，后续 unify 很容易把参数误解成某个具体值（不健全）。
+   （`elaboration.rs` 类体处理里 `class_param_vals.push(Val::Rigid(a_cxt.lvl, List::new()))` 与
+   `bn_val = Some(Val::Rigid(...))`，注释见 782-838 行一带。）
+
+2. **设计本来就承认「neutral 轮」的存在，并打算用「最后一次 ground 求值」覆盖它**：
+   `hdl-macros.typort` 的注释原话：
+
+   > 类体在两阶段检查期被求值 ~3 次、create 再 replay 一次，检查期求值时类参数是 neutral ——
+   > first-wins 会定格检查轮的 neutral 值；last-wins 让最后一次求值（= create，参数 ground）覆盖。
+
+   这正是 blackbox 注册表选 **last-wins** 的理由。所以「先 neutral 再来一次 ground」是**有意设计**。
+
+3. **`Rigid` 是绝对符号也是有意为之**：`docs/l13-typeclass-instance-nat-param-bug.md` §3 明确写
+   「Val 层的 `Rigid` 是绝对级别符号，永不查求值环境 —— 只有 quote→Var(Ix)→eval 才能跨上下文解析」。
+   这条保证「参数未知」不会被误当具体值，但代价是**任何逃逸出去的值都永久丢失参数绑定**。
+
+### 5.2 问题出在哪：设计假设被两条通道打破
+
+设计的前提是「neutral 轮的值不会成为最终产物（会被 ground 轮覆盖或丢弃）」。实际有两条泄漏：
+
+| 通道 | 说明 | 现状 |
+|---|---|---|
+| **(a) 全局** | neutral 轮里 effectful 的 HDL 原语（`registerModuleTree` / `bbRegisterLast` / `WhenStack` …）把值写进全局 | 已被 `4a975f27`（检查期全局写入 rollback）堵住 |
+| **(b) 值** | neutral 轮产生的**值**若进了声明表/字典/端口 `Expr`，ground 轮不是重算，而是**复用** ⇒ frozen | **未修**，就是本 bug |
+
+实测证据（§1）：混合端口模块 `groundWidths=2` —— 打印出的 def 是 **ground 轮**的产物（字面宽度的端口是 ground），
+但**由 `w` 派生的宽度仍然非 ground**。这说明 **ground 轮里 class 参 `w` 本身还是 neutral**
+（或端口 `Expr` 在 neutral 轮已被存下、ground 轮复用）。
+
+两种情况都需要修，而修法不同：
+
+- **(b1) create 轮的类参仍是 rigid**：说明「类参抽象」没有建立（或应用点把声明上下文的 rigid 传了进去）。
+  修法 = A-lite：让字典/Self 或 create 的类参在应用点由**使用点实参**代入（与 `2212886c` 同型）。
+- **(b2) 端口 `Expr` 是 neutral 轮的存货**：说明 `create` 的 replay 没有真正重算字段值。
+  修法 = 让 create 轮真的重算（或让字典字段延迟求值）。
+
+### 5.3 为什么这算「设计缺陷」而不是「实现 bug」
+
+- 设计把「正确性」寄托在**求值次数与顺序**（"最后一轮 ground 覆盖"）上，而不是结构保证
+  （"值不可能携带创建期参数"）。这类「靠时序纠偏」的设计一旦某条 replay 路径没走到，就**静默**留错。
+- `width_range` 数不出宽度时**返回空串**（而不是报错），把「不知道」伪装成「1 位」——
+  `AGENTS.md` 明确禁止这种「差不多对」的降级。守卫是补丁式的最后防线，不是结构保证。
+- 正确的结构保证应是二者之一：
+  (i) **参数抽象**：跨 def/module 边界的值必须用参数（λ/Π）表达，应用点代入实参；
+  (ii) **符号化宽度**：宽度作为「本模块的第 k 个参数」的符号随 `ModuleDef` 走（路线 B）。
+
+### 5.4 决定性实验（区分 b1 / b2，约 30 行插桩）
+
+在 `createInWidth` 等端口工厂被调用的那一层记录 `(阶段, nat_is_ground(w))`：
+
+- 若 **ground 轮**（create）里 `nat_is_ground(w)` 就是 **false** ⇒ **(b1)**，走 A-lite；
+- 若 ground 轮里是 **true** 但打印出的 def 仍是 false ⇒ **(b2)**，改 replay / 延迟字段求值。
+
+实现方式二选一：
+1. Rust 侧在 `prim_reduce` 的 `createInWidth` 之外无钩子 —— 更简单的是在**预置**加一个诊断原语
+   （或临时把 `nat_is_ground(w)` 的结果编进端口名），跑一次 repro 看输出；
+2. 或在 `elaboration.rs` 的类体/create 入口用 env-gated 计数器 + 在 `Def` 臂打印「第几次求值」。
+
+结论：**先做这个实验，再决定 A-lite 的具体修点**，不要直接改参数绑定。
