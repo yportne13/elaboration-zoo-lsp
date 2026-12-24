@@ -296,3 +296,35 @@ template 重化（现在只做了 Nat 参数/方法闭包那一层）。验收�
 
 `nf` 的这次追踪是临时插桩（每次 `nf` 读环境变量，热路径不可接受），已 `git checkout HEAD` 回退；
 结论写在这里。保留的诊断是 `Infer::rigid_origins`（只在类参/bn 创建点按 env 变量记录，见上一节）。
+
+## 2026-12-24 第六步：为什么「跳过自检 pass」也没用 —— 待验证的两个候选
+
+`rigid_origins` 的结论是「全进程只创建过 1 个 0 层 rigid，标签 `smoke.bn`」，创建点在
+`elaboration.rs` 类体处理的**绑定**处（`bn_val = Some(Val::Rigid(a_cxt.lvl, …))`）。注意：
+**绑定本身无条件执行**，我先前关掉的只是它后面那段「声明期自检 pass」（`if has_module { … force … }`）——
+所以「跳过自检 pass 仍 panic」只说明**除了那次 force，还有别的地方拿着这份带 rigid 的 `a_cxt` 求值**。
+
+两个候选（都需要一次实测来判定，不要再猜）：
+
+1. **类体字段值在声明期被求值**：宏体里的 `let _ = …` 语句被折成 `_` 字段，如果 class 声明期对
+   `ClassItem::Field` 的**值**做了求值（不是只做类型检查），那么 `checkModuleTreeAll` / `registerModuleTree`
+   就会在中立轮跑一遍，把带 `bn` rigid 的 def 写进全局。
+2. **字典实例缓存**：`$trait_name$smoke`（`need_create: true` 的 inherent impl）在声明期生成时，
+   其值里若缓存了某次用 `a_cxt` 求值的 `tree/_res`，则后续 `smoke.create.tree` 永远复用这份冻结值。
+
+### 判定实验（约 20 行，决定性）
+
+给 `rigid_origins` 的记录加**相位标签**：在类体处理里维护一个 `Cell<&'static str>`，进入自检 pass 前置
+`"selfcheck"`，其它分支置 `"class-body"`；并在 `registerModuleTree` 的**调用时机**打印当前相位
+（可以用 `L13A_WHO_HOLDS` 复用，只需在 Rust 侧把相位写进一个全局可读的 `Cell`，prelude 那边不必动）。
+
+判定标准：
+- 若唯一那条 `RegisterModuleTree` 发生在 `"class-body"` 相位 ⇒ 候选 1 成立，修法是「类体字段值声明期不求值」
+  （或求值但仍走 throwaway 语义：不写任何全局）；
+- 若发生在 `"selfcheck"` 相位 ⇒ 说明我上一轮关掉的那段并没有真的被跳过（需要复查 patch 是否命中），
+  修法就是让该 pass 的全局写入真正 throwaway。
+
+### 为什么不再继续改
+
+已经五次「改了合理的点、panic 不动」。在相位标签给出结论之前，任何进一步修改都是猜 —— 这违反本仓的
+「先有理论再改机制」纪律。下一步只需这 20 行相位实验，然后修点就唯一确定。
