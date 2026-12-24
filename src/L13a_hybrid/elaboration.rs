@@ -1202,7 +1202,16 @@ impl Infer {
                 // 在展开出的 `Val::Match` 上认回这个名字（无类型注解的 def 也能保真）。
                 // 只在 lsp_collect 时做（纯显示用途，cost 可忽）。
                 if self.lsp_collect {
+                    // **观察面不得改设计状态**（2026-12-25）：`shapes_for` 为了剥 λ 会
+                    // 把 def 的值**应用**到层级变量上（`shape::peel` → closure_apply），
+                    // 也就是会真的求值 def 体。对 `module p[w: Nat]` 的 `create`，这次
+                    // 求值用的是 fresh rigid 类参，模块体里的 HDL 原语会把带 rigid 的
+                    // ModuleDef 写进 `ModuleRegistry`（FIRST-WINS，真实例化轮的 ground def
+                    // 反而被丢弃）⇒ 端口宽度冻结成 1 位。
+                    // 形状只是显示用元数据：求值期间的全局写入必须丢弃。
+                    let globals_before = self.check_globals_snapshot();
                     let shapes = super::shape::shapes_for(self, cxt.decl(), vtyp.clone(), vt.clone());
+                    self.check_globals_restore(globals_before);
                     if !shapes.is_empty() {
                         self.decl_shapes
                             .borrow_mut()

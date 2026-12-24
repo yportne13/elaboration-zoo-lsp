@@ -62,3 +62,43 @@ println("REG:" + widthGuardDefs(get_global_default("ModuleRegistry", bareRegistr
         "a declaration alone must not leave a ModuleRegistry entry: {out}"
     );
 }
+
+/// The LSP/emit pipeline (`lsp_collect = true`) is the path `typort build` uses. It used
+/// to peel def values for shape metadata (`shape::shapes_for`), which EVALUATES the
+/// module body with rigid class params and wrote a frozen `ModuleRegistry` entry
+/// (FIRST-WINS), so the emitted child ports were 1 bit. The peek is now wrapped in the
+/// same globals snapshot as the checker.
+#[test]
+fn emit_pipeline_keeps_the_parameterised_port_width() {
+    use elaboration_zoo_lsp::emit::emit_verilog;
+    use lsp_types::Url;
+
+    let src = r#"
+module myAdder[w: Nat] {
+    input a = UInt[w]
+    input b = UInt[w]
+    output o = UInt[w]
+    o := a + b
+}
+module top {
+    input x = UInt[8]
+    input y = UInt[8]
+    output s = UInt[8]
+    let u = myAdder.create[8]
+    u.a := x
+    u.b := y
+    s := u.o
+}
+"#;
+    let uri = Url::parse("file:///l13a_param_width/emit.typort").unwrap();
+    let v = emit_verilog(&[(uri, src.to_string())], "top")
+        .expect("the emit pipeline must accept a ground instantiation of a parameterised module");
+    assert!(
+        v.contains("input wire [7:0] a") && v.contains("output wire [7:0] o"),
+        "the emitted child ports must keep the instantiated width: {v}"
+    );
+    assert!(
+        !v.contains("input wire a,") && !v.contains("output wire o,"),
+        "a frozen 1-bit port must not be emitted: {v}"
+    );
+}

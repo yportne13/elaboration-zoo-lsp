@@ -323,3 +323,46 @@ if has_module {
 - `designVL(top.create.tree)`：`p` 端口 `input wire [7:0] a` / `output wire [7:0] o`（两模块的场景也对了）；
 - 新回归 `tests/l13a_param_width_tests.rs`（2 条）通过；
 - `cargo test --lib` 1077 passed / 0 failed / 13 ignored；`cargo test --tests` 全绿（154 套件）。
+
+## 10. 第二处冻结（同日）：`shape::shapes_for` 的观察面求值
+
+§9 修好后 `l13a check` 已经正确，但 **`typort build`（LSP 路径）仍然冻结**。
+用 `L13A_LSPCOLLECT=1` 让 check 路径也打开 LSP 采集面，可以复现 ⇒ **触发者是 `lsp_collect`**。
+
+### 决定性证据（registry 写入的 backtrace）
+
+```text
+shape::peel                    (shape.rs:66)
+shape::shapes_for              (shape.rs:79)
+Infer::infer_owned_inner       (elaboration.rs:1205  ← `if self.lsp_collect { shapes_for }`)
+Infer::infer_owned_inner       (elaboration.rs:944   ← 合成 module 类的 `create` def)
+prelude::run_with_list         (191)
+```
+
+`shapes_for` 为了剥 λ 会把 def 的值**应用到层级变量**（`shape::peel` → `closure_apply`），
+也就是**真的求值 def 体**。对 `module p[w: Nat]` 的 `create`，这次求值用的是 fresh rigid
+类参，模块体里的 HDL 原语就把带 rigid 的 `ModuleDef` 写进 `ModuleRegistry`（FIRST-WINS，
+真实例化轮的 ground def 被丢弃）⇒ 端口 1 位。
+
+`lsp_collect` 只在 IDE/build 路径打开，所以 `l13a check` 一直是对的、`typort build` 一直错。
+
+### 修法（`elaboration.rs`，1 处）
+
+形状只是**显示用元数据**：求值期间的全局写入必须丢弃 —— 与检查同一纪律：
+
+```rust
+if self.lsp_collect {
+    let globals_before = self.check_globals_snapshot();
+    let shapes = super::shape::shapes_for(self, cxt.decl(), vtyp.clone(), vt.clone());
+    self.check_globals_restore(globals_before);
+    …
+}
+```
+
+### 验证
+
+- `TYPORT_LSP_ENGINE=l13a typort build`（参数化 adder 工程）：**exit 0**，
+  `myAdder` 端口 `input wire [7:0] a` / `output wire [7:0] o`；
+- 回归 `tests/l13a_param_width_tests.rs` 新增第 3 条走 **emit 管线**（`emit::emit_verilog`），
+  专门钉住 lsp_collect 路径；3 条全绿；
+- `cargo test --lib` / `cargo test --tests` 全绿。
