@@ -106,3 +106,49 @@ panic 仍在（只是更快）。
 下一步按上文「决定性诊断」：在 `force` 的 `Val::Flex` 臂维护 thread-local 的展开栈、在 `quote_arm` 越界分支打栈，
 **先点名是哪个 meta**，再决定 zonk 放在「def body」「module/class seal」还是「所有 meta 的创建层」——
 这一步不做完就写 zonk 是在猜，正是本仓 AGENTS.md 禁止的那种修法。
+
+## 2026-12-24 点名结果：容器是 `BlackBoxRegistry`
+
+在 `quote_arm` 的越界分支（`L13A_WHO_HOLDS=1`）扫描 `cxt.decl()` 的每个 `DeclEntry`（`.val`/`.ty`）与整张
+`mutable_map`，命中唯一一处：
+
+```text
+[who] quote l=Lvl(0) Rigid(Lvl(0)) spine_len=0
+[who] global BlackBoxRegistry holds it: SumCase BlackBoxRegistry.mk fields=["entries"]
+```
+
+即全局 `BlackBoxRegistry` 的 `entries` 里有一条 `BlackBoxEntry`，它的 `BlackBoxInfo` 带着 `Rigid(Lvl(0), [])`。
+
+### 已排除的三条（都有实验）
+
+| 假设 | 实验 | 结果 |
+|---|---|---|
+| 某个 solved meta 冻结了它 | 越界时扫整张 meta 表找含该 rigid 的解值 | **没有命中**（展开栈也是空） |
+| def body 的 `Tm::Meta` 携带它 | 在 def 边界加 `zonk_tm` | panic 仍在（已回退） |
+| 声明期 Module 自检 pass 往全局写 | (a) 自检外围快照/回滚整张 `mutable_map`；(b) `L13A_NO_SELFCHECK=1` 整段跳过 | **两种都仍然 panic** |
+
+### 机制（与 prelude 注释对得上）
+
+- 注册点是 `hdl-macros.typort:242`（`blackbox` 宏体内）：`bbRegisterLast(stringify $name, BlackBoxInfo.mk(__bbgens))`。
+- 宏体在类体**中立轮**（类参还是 rigid）就会跑一次，写进一条带 rigid 的 entry；`bbRegisterLast` 是 **last-wins**，
+  注释写明靠「ground `create` 轮覆盖中立轮」（hdl-macros.typort:137-144）。
+- 但**只声明、从未实例化**的 blackbox 永远等不到 ground 轮覆盖，于是这条中立 entry 留在全局里；
+  `designVL` 会把注册表内容带进设计记录，在 0 层 quote 它 → `lvl2ix` panic。
+  平凡模块（`module smoke {…}`，无任何 blackbox）也会踩到，因为 prelude 自己会声明 blackbox（如 `SyncRam`）。
+
+### 修复候选（下一步择一落地）
+
+**(B，推荐）注册挪到「实例化」而不是「声明」**：`BlackBoxRegistry` 的语义是「设计记录里用到的 blackbox」
+（hdl-core.typort:3468 的注释也是这个意思）。在 `blackbox` 宏的实例化路径（参数已经 ground）调用 `bbRegisterLast`，
+声明轮不再写注册表；纯组合/无 blackbox 的设计里注册表保持 ground 空表。
+
+**(A）只在参数 ground 时注册**：理论上更直接，但 Typort 侧没有「值里是否含 rigid」的判定原语，
+需要在引擎里加一个 prim（`typort_no_unbound_rigid`），代价是给 prelude 加一个新原语。
+
+**(C）打印侧跳过非 ground 的 entry**：`designVL` 读注册表时过滤掉含 rigid 的条目。这是**遮掩**，
+注册表本身仍然脏；只可作为临时配 B 的保险。
+
+### 结论
+
+这次不是「老的 lvl2ix 修复失效」，而是**一条新的产出通道**：`blackbox` 宏的声明轮把带类参 rigid 的记录写进全局，
+且 last-wins 在这类设计里等不到覆盖。修法在 prelude 的注册时机（B），不在 elaborator 的 quote 侧。
