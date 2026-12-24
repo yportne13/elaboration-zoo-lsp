@@ -152,3 +152,24 @@ panic 仍在（只是更快）。
 
 这次不是「老的 lvl2ix 修复失效」，而是**一条新的产出通道**：`blackbox` 宏的声明轮把带类参 rigid 的记录写进全局，
 且 last-wins 在这类设计里等不到覆盖。修法在 prelude 的注册时机（B），不在 elaborator 的 quote 侧。
+
+### 2026-12-24 第二次尝试：封印 `bbRegisterLast` 的写入（无效，已回退）
+
+按候选 (B) 的第一步，把 `hdl-macros.typort:242` 的 `bbRegisterLast(...)` 删掉（注册表本来已无 prelude
+读者，codegen/检查读 `bbMarkerExpr` 节点），让 `BlackBoxRegistry` 只剩 ground 空种子。重build 后：
+**panic 仍在**（同一站点、同一 `Rigid(0, [])`）。
+
+结论：**被 quote 的设计记录里的那个 rigid 不是「从注册表读出来的副本」** —— 注册表只是「也持有它」的
+容器之一。也就是说，扫描「谁持有」只能指出同源容器，不能指出**被打印的值是哪条路径构造的**。
+改动已 `git checkout HEAD` 回退（不能靠删数据源蒙混过关）。
+
+**下一步必须换成「按值追踪」而不是「按容器扫描」**：
+
+1. 给类参/bn 的 rigid 一个**可辨识的身份**：把 `class_param_vals` 里每次 push 的 `Val::Rigid(a_cxt.lvl)`
+   改成带唯一编号的形式（例如在 spine 里塞一个不会被求值的 `Var` 标记，或用一个旁路表把
+   `(lvl, 创建序号)` 映射到「哪个类、哪个参数」），这样越界时打印的 `x` 就能直接指名创建者；
+2. 或者在最外层（`emit::emit_design` 追加 println 那段）**只拿 ground 的模块值**：`smoke.create` 在
+   真实实例化时参数已是 ground（`bn` 也是 `BindingName.mk ""`），如果打印用的值来自那次求值就不会有 rigid；
+   现在的结果说明打印用的值来自**另一次带 rigid 的求值**（很可能是声明期自检之外的另一条 `force`）。
+
+这条路径的正确修法仍然在「`force`/缓存点只保存闭值」一侧，而不是删某个全局。
