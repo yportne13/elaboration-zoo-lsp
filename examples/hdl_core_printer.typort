@@ -304,3 +304,45 @@ println("=== core printer: cvBundle (Bundle bulk assignment -> core path, 0 temp
 println(moduleTreeVLFromCore(cvBundle.create.tree))
 println("=== core printer: cvBundleNested (nested Bundle -> core path) ===")
 println(moduleTreeVLFromCore(cvBundleNested.create.tree))
+
+// 9. 仿真断言（verification-only）：旧打印器把 `assert` 放进
+//    `// synthesis translate_off` 的 always 块（$display / $finish，assertCd 还带
+//    额外时钟端口）；断言从不驱动 datapath。核心打印器只发射 SYNTHESIZABLE
+//    datapath，所以 seq reader 把断言 DROP（不是回退）：cvAssertSeq 与没有断言
+//    的 twin 的 datapath 文本逐字相同，且没有任何 assert 痕迹。
+//    诊断：docs/hdl-core-printer-coverage.md 的 assert 小节
+//    （改前 assertExpr / when(assertExpr) / assertExprCd 三种形态都让 seq 回退）。
+module cvAssertSeq {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    assert(count < 100, "count overflow")
+    when (count >= 50) { assert(count < 100, "half-way guard") }
+}
+module cvAssertSeqTwin {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+}
+module cvAssertSeqCd {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    assertCd(count < 100, "cd2 overflow", ClockDomain.mk "clk2" "reset2" Async RisingEdge ActiveHigh)
+}
+// 9b. 只有断言的 module（没有寄存器、没有 datapath）：seq 没有可 lower 的状态，
+//     comb builder 仍拒绝 assert 节点，所以 `moduleTreeVLFromCore` 逐字回退 legacy
+//     ——断言块与合成时钟端口都保留。绝不打印一个空的/丢掉断言的 module。
+module cvAssertOnly {
+    input a = Bool
+    assertInfo(a, "a is high")
+}
+
+println("=== core printer: cvAssertSeq (asserts dropped from the synthesized datapath) ===")
+println(moduleTreeVLFromSeqCore(cvAssertSeq.create.tree))
+println("=== core printer: cvAssertSeqTwin (same datapath, no assertions) ===")
+println(moduleTreeVLFromSeqCore(cvAssertSeqTwin.create.tree))
+println("=== core printer: cvAssertSeqCd (assertCd dropped, cd clock port gone) ===")
+println(moduleTreeVLFromSeqCore(cvAssertSeqCd.create.tree))
+println("=== core printer: cvAssertOnly (assert-only module -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvAssertOnly.create.tree))

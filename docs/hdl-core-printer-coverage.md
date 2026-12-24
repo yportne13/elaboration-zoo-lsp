@@ -300,3 +300,100 @@ cargo test --test hdl_core_printer_tests                            -> 17 passed
 cargo test --test hdl_core_coverage_tests -- --nocapture            -> 1 passed; 0 failed (28 -> CORE 18 / FALLBACK 7 / SKIP 3)
 cargo test --test hdl_l13a_examples_gate                            -> 1 passed; 0 failed (49 examples)
 ```
+## Update 2026-12-25 (assert statements: dropped from the datapath, not a fallback)
+
+`examples/hdl/26-assert.typort`'s first module `aCounter` now prints through the core path
+(seq printer). The blocker was NOT a missing aggregate: the seq reader refused every
+simulation-assertion statement shape.
+
+### Diagnosis (measured, not inferred)
+
+A probe over the `aCounter` shape (`output reg count = UInt[8] init 0` + clocked
+`when en { count := count + 1 }`) with one assertion shape added at a time, run through the
+L13a full prelude (probe source kept out of the repo):
+
+| probe module | statements | `lowerCombCore` | `lowerSeqCore` |
+|---|---|---|---|
+| `pBase` | reg + clocked when, no assert | 0 | **1** |
+| `pTop` | + top-level `assert(cond, msg)` (`assertExpr`) | 0 | 0 |
+| `pWhen` | + `when c { assert(...) }` (`when(c, assertExpr, None)`) | 0 | 0 |
+| `pCd` | + `assertCd(..., cd)` (`assertExprCd`) | 0 | 0 |
+
+All three assert shapes were rejected by `seqScanRegs` (`seqStmtRejected` lists
+`assertExpr` / `assertExprCd`, and the when-wrapped assert arrives as a `when` node which
+`seqStmtRejected` rejects because `seqClockWhen` is false for it) and by `seqCombOf`
+(`seqCombStep` re-reads the flat `md.expr` list and hands the assert nodes to
+`coreRecordStmt`, which does not model them). The comb builder can never print `aCounter`
+anyway (it does not model register declarations), so the seq reader is the only path.
+
+### Semantics of the fix: DROP, not fallback
+
+An assertion is a VERIFICATION statement, not logic: it never drives a wire or a register,
+and the legacy printer emits it only inside a `// synthesis translate_off` block
+(`$display` / `$finish`, plus a synthesized clock port for `assertCd`). The core-first
+printers' contract is the **synthesizable datapath**, so the seq reader DROPS the assertion
+instead of rejecting the module: the core text is the same datapath a module without the
+assertions would print, with no assert artefact of any kind. `moduleTreeVL` remains the
+simulation-complete reference printer, and diagnostics are untouched (hdl-check / check-graph
+read `ModuleDef.expr`, never the core; simulation uses the production legacy emit path).
+
+### Fix
+
+`src/prelude/hdl/hdl-seq-core.typort`: new `seqSimAssertion` recognises exactly
+`assertExpr` / `assertExprCd` and their when-wrapped form, and the three reader passes skip
+it before classification (`seqScanRegs`, `seqCombStep`, `seqUpdScan`); `seqStmtRejected` no
+longer lists the assert constructors.
+
+Boundaries kept (pinned in `tests/hdl_core_printer_tests.rs`):
+
+- a `when` node wrapping ANY non-assert body (comb when `when(sel, assign, None)`, nested
+  when, memWrite...) still falls back — the drop predicate is the assertion forms only
+  (`core_printer_accepts_the_three_assert_shapes_and_only_those`);
+- a module whose ONLY content is an assertion has no datapath: seq has no register to lower
+  and the comb builder still rejects the assert node, so BOTH printers fall back to the
+  legacy text verbatim (assert block + synthesized `clk` port preserved) — never an empty
+  module (`core_printer_falls_back_for_an_assert_only_module`);
+- comb-only modules with assertions still fall back: the comb builder's `coreRecordStmt` does
+  not model assert nodes yet (documented asymmetry, a separate slice);
+- `assertCd`'s extra clock (and reset) port is not synthesized by the core print, so the
+  datapath text has no `clk2` (`core_printer_drops_assert_cd_without_adding_its_clock_port`).
+
+### Changed row
+
+| file | was | now | why |
+|---|---|---|---|
+| 26-assert | FALLBACK | CORE | `aCounter` lowers through SeqCore (2 ANF temps); the datapath equals its assert-free twin byte-for-byte after normalizing the module name, and the text carries no `translate_off` / `$display` / `TYPORT_ASSERT_` lineage (`core_printer_drops_assertions_from_the_seq_datapath`) |
+
+Measured totals (2026-12-25):
+
+```text
+28 files -> CORE 19, FALLBACK 6, SKIP 3
+```
+
+- CORE (19): `02 03 04 05 06 07 08 10 11 13 14 15 17 20 23 24 26 27 28`
+- FALLBACK (6): `12` (Mem), `16` (typed counter helper blocked by the Reference engine),
+  `18` utils / `19` stream / `22` widthadapter / `25` verilog-reset — each needs a different
+  statement/aggregate slice
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 17` to
+`CORE >= 18` (measured 19, one file of slack; never lowered).
+
+### Related boundary updates
+
+- `examples/hdl_seq_core.typort` case 25 was “assert -> legacy fallback”; it is now
+  `seqAssertDropped` (the module lowers, the assertion is dropped) plus a legacy reference
+  print of the same tree that keeps the `translate_off` block;
+- `tests/hdl_seq_core_tests.rs::seq_core_drops_a_clocked_assert_from_the_datapath` pins the
+  core text (no assert artefact) and the legacy reference text (`translate_off` + `$display`);
+- `docs/hdl-seq-core-impl.md` §2.4 documents the new boundary (asserts are
+  verification-only, dropped by the core printers, kept by the legacy reference).
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                    -> Ok (pinned MSVC linker)
+cargo test --test hdl_core_printer_tests                  -> 21 passed; 0 failed
+cargo test --test hdl_seq_core_tests                      -> 32 passed; 0 failed
+cargo test --test hdl_core_coverage_tests -- --nocapture  -> 1 passed; 0 failed (28 -> CORE 19 / FALLBACK 6 / SKIP 3)
+```

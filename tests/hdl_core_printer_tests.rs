@@ -234,11 +234,15 @@ fn core_printer_falls_back_to_legacy_for_sequential_modules() {
         out.contains("always @(posedge clk) begin\n    q <= d;\n  end"),
         "reg module must keep the legacy clocked text: {out}"
     );
-    // The fallback text has no ANF temporaries of its own.
+    // The fallback text has no ANF temporaries of its own. Bound the section at
+    // the next title: later sections legitimately contain core temps.
     let fallback = out
         .split("=== core printer: cvReg4 (legacy fallback) ===")
         .nth(1)
-        .expect("reg section missing");
+        .expect("reg section missing")
+        .split("=== core printer:")
+        .next()
+        .expect("reg section boundary missing");
     assert!(!fallback.contains("cv0"), "fallback leaked core temps: {fallback}");
 }
 
@@ -515,4 +519,209 @@ println(boolToStrShadow(lowerOkShadow(cvPortConflictProbe.create.tree)))
         .unwrap_or("")
         .trim();
     assert_eq!(conflict, "0", "conflicting port directions must stay a fallback: {out}");
+}
+
+/// `examples/hdl_core_printer.typort` prints the same datapath text for a
+/// sequential module with simulation assertions as for its assert-free twin:
+/// the seq reader DROPS `assert` statements (verification-only, legacy keeps
+/// them inside `// synthesis translate_off`), so the module text must carry NO
+/// assert artefact of any kind.
+#[test]
+fn core_printer_drops_assertions_from_the_seq_datapath() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvAssertSeq (asserts dropped from the synthesized datapath) ===");
+    let twin = section(&out, "=== core printer: cvAssertSeqTwin (same datapath, no assertions) ===");
+    assert!(s.contains("module cvAssertSeq ("), "core module header missing: {s}");
+    assert!(s.contains("  input wire en,"), "enable port missing: {s}");
+    assert!(s.contains("  output reg [7:0] count,"), "reg port missing: {s}");
+    assert!(s.contains("  input wire clk,"), "clock port missing: {s}");
+    assert!(s.contains("  input wire reset\n);"), "reset port missing: {s}");
+    assert!(s.contains("  assign cv0 = ($unsigned(count) + $unsigned(8'd1));"), "add ANF temp missing: {s}");
+    assert!(s.contains("  assign cv1 = (en ? cv0 : count);"), "hold mux missing: {s}");
+    assert!(s.contains("    count <= (reset ? 8'd0 : cv1);\n"), "next-state equation missing: {s}");
+    assert_eq!(s.matches("count <=").count(), 1, "one assignment per register: {s}");
+    // No assertion artefact may survive: not the translate_off wrapper, not a
+    // $display line, not the TYPORT_ASSERT_ marker, not the word `assert'.
+    assert!(!s.contains("translate_off"), "assertion block leaked: {s}");
+    assert!(!s.contains("$display"), "assertion display leaked: {s}");
+    assert!(!s.contains("TYPORT_ASSERT_"), "assertion marker leaked: {s}");
+    assert!(!s.contains("$finish"), "fatal-assert artefact leaked: {s}");
+    // The dropped statements left the datapath untouched: the two module texts
+    // are byte-identical after normalizing the module name.
+    assert_eq!(
+        s.trim().replacen("module cvAssertSeq (", "module cvAssertSeqTwin (", 1),
+        twin.trim(),
+        "assert-free twin datapath differs: {out}"
+    );
+}
+
+/// `assertCd` targets an EXTRA clock domain; the legacy printer synthesizes its
+/// clock (and reset) port. Dropping the assertion from the core datapath must
+/// not leave the extra-domain clock port behind: the core text equals the twin's.
+#[test]
+fn core_printer_drops_assert_cd_without_adding_its_clock_port() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvAssertSeqCd (assertCd dropped, cd clock port gone) ===");
+    let twin = section(&out, "=== core printer: cvAssertSeqTwin (same datapath, no assertions) ===");
+    assert!(s.contains("module cvAssertSeqCd ("), "core module header missing: {s}");
+    assert!(!s.contains("clk2"), "extra-domain clock port leaked: {s}");
+    assert!(!s.contains("reset2"), "extra-domain reset port leaked: {s}");
+    assert!(
+        !s.contains("translate_off") && !s.contains("$display") && !s.contains("TYPORT_ASSERT_"),
+        "assertion artefact leaked: {s}"
+    );
+    assert_eq!(
+        s.trim().replacen("module cvAssertSeqCd (", "module cvAssertSeqTwin (", 1),
+        twin.trim(),
+        "assert-cd module datapath differs from the twin: {out}"
+    );
+}
+
+/// The three assertion statement shapes (`assertExpr`, the when-wrapped
+/// `when(cond, assertExpr, None)`, and `assertExprCd`) must each lower through
+/// the seq reader (they used to make the whole module fall back). A comb when
+/// (body is an `assign`, NOT an assertion) must keep falling back: the drop
+/// predicate is exactly the assertion forms, never any `when` node.
+#[test]
+fn core_printer_accepts_the_three_assert_shapes_and_only_those() {
+    let src = r#"
+module cvAssertTopProbe {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    assert(count < 100, "top")
+}
+module cvAssertWhenProbe {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    when (count >= 50) { assert(count < 100, "when") }
+}
+module cvAssertCdProbe {
+    input en = Bool
+    output reg count = UInt[8] init 0
+    when en { count := count + 1 }
+    assertCd(count < 100, "cd", ClockDomain.mk "clk2" "reset2" Async RisingEdge ActiveHigh)
+}
+module cvCombWhenProbe {
+    input sel = Bool
+    input a = UInt[8]
+    output y = UInt[8]
+    output reg count = UInt[8] init 0
+    when sel { y := a }
+    when sel { count := count + 1 }
+    when (count >= 50) { assert(count < 100, "when") }
+}
+def cvAssertB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cvAssertComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+def cvAssertSeq(t: ModuleTree): Boolean = match lowerSeqCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("SHAPES|")
+println(cvAssertB2s(cvAssertSeq(cvAssertTopProbe.create.tree)))
+println(cvAssertB2s(cvAssertSeq(cvAssertWhenProbe.create.tree)))
+println(cvAssertB2s(cvAssertSeq(cvAssertCdProbe.create.tree)))
+println(cvAssertB2s(cvAssertSeq(cvCombWhenProbe.create.tree)))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("assert-shape probe must elaborate");
+    let flags: Vec<&str> = out
+        .split("SHAPES|")
+        .nth(1)
+        .expect("shape flags missing")
+        .trim()
+        .lines()
+        .collect();
+    assert_eq!(flags.first().copied(), Some("1"), "assertExpr must lower: {out}");
+    assert_eq!(flags.get(1).copied(), Some("1"), "when-wrapped assert must lower: {out}");
+    assert_eq!(flags.get(2).copied(), Some("1"), "assertExprCd must lower: {out}");
+    assert_eq!(
+        flags.get(3).copied(),
+        Some("0"),
+        "a comb when (non-assert body) must STILL fall back: {out}"
+    );
+}
+
+/// A module whose ONLY content is an assertion has no datapath to print: it must
+/// NOT be silently rendered as an empty module. Both core printers fall back to
+/// the legacy text (verbatim), so the assertion block and its synthesized clock
+/// port survive.
+#[test]
+fn core_printer_falls_back_for_an_assert_only_module() {
+    let src = r#"
+module cvAssertOnlyProbe {
+    input a = Bool
+    assertInfo(a, "a is high")
+}
+def cvAssertOnlyB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cvAssertOnlyComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+def cvAssertOnlySeq(t: ModuleTree): Boolean = match lowerSeqCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("ONLY_FLAGS|")
+println(cvAssertOnlyB2s(cvAssertOnlyComb(cvAssertOnlyProbe.create.tree)))
+println(cvAssertOnlyB2s(cvAssertOnlySeq(cvAssertOnlyProbe.create.tree)))
+println("ONLY_LEGACY|")
+println(moduleTreeVL(cvAssertOnlyProbe.create.tree))
+println("ONLY_CORE|")
+println(moduleTreeVLFromCore(cvAssertOnlyProbe.create.tree))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("assert-only probe must elaborate");
+    let flags = out
+        .split("ONLY_FLAGS|")
+        .nth(1)
+        .expect("assert-only flags missing")
+        .trim_start();
+    assert!(
+        flags.lines().next().map(|l| l.trim()) == Some("0"),
+        "comb core must not claim it: {out}"
+    );
+    assert!(
+        flags.lines().nth(1).map(|l| l.trim()) == Some("0"),
+        "seq core must not claim it: {out}"
+    );
+    let legacy = out
+        .split("ONLY_LEGACY|")
+        .nth(1)
+        .expect("legacy text missing")
+        .split("ONLY_CORE|")
+        .next()
+        .expect("legacy/core boundary missing");
+    let core = out.split("ONLY_CORE|").nth(1).expect("core text missing");
+    // Fallback contract: the core printer returns the legacy text verbatim.
+    assert_eq!(core.trim(), legacy.trim(), "assert-only module is not a verbatim fallback: {out}");
+    assert!(core.contains("module cvAssertOnlyProbe ("), "module header missing: {core}");
+    assert!(core.contains("// synthesis translate_off"), "assertion block dropped: {core}");
+    assert!(
+        core.contains("$display(\"TYPORT_ASSERT_INFO %0t %m: a is high\", $time);"),
+        "assertion body missing: {core}"
+    );
+    assert!(core.contains("input wire clk\n);"), "synthesized clock port missing: {core}");
+}
+
+/// Text of one `=== core printer: ... ===` section, up to the next section title.
+fn section<'a>(out: &'a str, title: &'a str) -> &'a str {
+    out.split(title)
+        .nth(1)
+        .unwrap_or_else(|| panic!("section {title:?} missing from output:\n{out}"))
+        .split("=== core printer:")
+        .next()
+        .unwrap()
 }

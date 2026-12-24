@@ -32,12 +32,12 @@
 
 use std::path::PathBuf;
 
-/// Conservative floor on the number of CORE files (18 measured after the Bundle bulk-assignment /
-/// port-shadowing slice; the gate keeps one file of slack so a single example's shape change does
-/// not fail the build silently).
+/// Conservative floor on the number of CORE files (19 measured after the assert-drop slice; the
+/// gate keeps one file of slack so a single example's shape change does not fail the build
+/// silently).
 /// A drop means a silent regression in the core-first printers; raise it when
 /// coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 17;
+const CORE_FLOOR: usize = 18;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if

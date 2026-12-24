@@ -86,9 +86,11 @@ Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位�
 含寄存器的 module 在 builder 里早已 `supported=false`，`md.core.sigs/cur` 只保留第一条寄存器语句之前的部分，不可用。
 `lowerSeqCore` 因此把 `md.expr` 逆成源序后：
 
-1. 组合语句**重新喂给同一个 `coreRecordStmt` 钩子**（跳过寄存器声明与时钟赋值），所以组合部分与
+1. 组合语句**重新喂给同一个 `coreRecordStmt` 钩子**（跳过寄存器声明、时钟赋值与仿真断言），所以组合部分与
    “现有 core 能 lower 的组合 module”是**同一套规则、同一份代码**；
-2. 寄存器声明、时钟赋值（含 when 包裹的、含部分写 LHS）由独立扫描收集。
+2. 寄存器声明、时钟赋值（含 when 包裹的、含部分写 LHS）由独立扫描收集；
+3. **仿真断言（`assertExpr` / `assertExprCd` / when 包裹形态）是 verification-only，直接 DROP**，不喂给
+   `coreRecordStmt`（它不建模 assert 节点，会 `supported=false`）——见 §2.4。
 
 组合部分随后用 `LowerValidatedCore` 的同一组谓词 + **放宽的引用规则**（引用 ⊆ sigs ∪ reg 名，设计 §2.7 V3）校验。
 纯组合 module（无寄存器）**不进 SeqCore**（`lowerSeqCore = None`），保持现有 core-first 路径。
@@ -110,7 +112,7 @@ Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位�
 | 整寄存器写值 | RHS 经 `toCore[r.ty]`（hBits 或 hSInt 成套转换；SInt：literal / `sa + sb` / resize / cast 等 typed SInt 路径已建的形状） |
 | 使能条件 | typed Bool 叶子（`toCoreBool` 已经收的 tcore/mux/create*/literal/subSignal）；**外加** when context 折出的 `! X` 与 `X && Y` 包装（`seqCondOf` 精确结构化转换，不下推否定、不再化简） |
 | 组合部分 | 无 when 的 `assign`（到已声明、非输入的 comb sig）；重复驱动目标直接拒绝（设计风险 14） |
-| 其它 | 无 `*Cd`、无 mem/assert/blackbox/instance/inout/compat、无 `initial`、无组合 when |
+| 其它 | 无 `*Cd`、无 mem/blackbox/instance/inout/compat、无 `initial`、无组合 when。**仿真断言不是拒绝项**：它是 verification-only，被 DROP（§2.4） |
 
 > **`switch` 的说明**：surface `switch` 由 hdl 宏直接脱糖成 when/elsewhen/otherwise 链（不产生 `switch` Expr 节点），
 > 所以 switch 驱动的时钟赋值在 tree 里就是若干条带 flat 条件的 `when(cond, regAssign, None)`；Seq-1/2 按同一套折叠处理
@@ -121,7 +123,7 @@ Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位�
 | 节点/形态 | 拒绝点 |
 |---|---|
 | `regAssignCd` / 任一 `*Reg*Cd` 声明 | `seqStmtRejected` / `seqScanRegDecl`（多域在切片外） |
-| 非时钟 `when`（body 是 `assign`/`memWrite`/`assert`/嵌套 when…，即组合 when） | `seqClockWhen` false ⇒ `seqStmtRejected`；设计风险 10 |
+| 非时钟 `when`（body 是 `assign`/`memWrite`/嵌套 when…，即组合 when） | `seqClockWhen` false ⇒ `seqStmtRejected`；设计风险 10。**例外：body 是 `assertExpr(Cd)` 的 when 是 when 包裹的断言，不是组合 when，被 DROP（§2.4）** |
 | 带 `Some elseBody` 的 when | builder 从不生成；`seqClockWhen`/`seqUpdScanWhen` 保守拒绝 |
 | **非 literal / 非 ground 下标的位选、片选写** | `seqLhsOfExpr` 的 `seqGroundLit` 返回 `None` ⇒ `seqUpdBad` ⇒ 回退（绝不当静态位段猜） |
 | **SInt 寄存器上的部分写** | `seqLhsOfKind` 只在 `hBits` 上建 `seqUpdPart`，`hSInt` 返回 `None` ⇒ 回退 |
@@ -130,7 +132,8 @@ Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位�
 | 寄存器一次都没被写 | `seqRegsHaveUpd` false ⇒ `None`（V8） |
 | `when` 的 RHS 不能按寄存器 HType 转 typed core | `toCore[r.ty]` = `None` ⇒ 拒绝 |
 | `when` 的条件不能转 typed Bool | `seqCondOf` = `None` ⇒ 拒绝 |
-| `createMem` / `memWrite` / `assertExpr(Cd)` / `bbMarkerExpr` / `instance(WithPorts)` | `seqStmtRejected` |
+| `createMem` / `memWrite` / `bbMarkerExpr` / `instance(WithPorts)` | `seqStmtRejected` |
+| ~~`assertExpr(Cd)`~~ | **不再是拒绝项（§2.4）**：`seqSimAssertion` 在三处（`seqScanRegs` / `seqCombStep` / `seqUpdScan`）先跳过它，断言被 DROP |
 | `createInOut` / `createInOutWidth` / `createSIntInOutWidth` | `seqStmtRejected` |
 | `tcore` 作为顶层语句 | `seqStmtRejected`（语句位置出现 tcore 不可分类） |
 | ~~非 `*Init` 的寄存器一律拒绝~~ | **已支持（Seq-3）**：`createReg`/`createOutReg`（Bool）与 `createRegWidth`/`createOutRegWidth`/`createSIntRegWidth`/`createSIntOutRegWidth`（无初值）都建 `SeqReg(init=None)`；`*Cd` 声明仍按本表第 1 行拒绝 |
@@ -166,6 +169,39 @@ moduleTreeVLFromSeqCore(t)
   `moduleTreeVL`——回退路径不会“半核心”打印；
 - 纯组合 module：`lowerSeqCore = None` ⇒ 保持现有 core-first 行为（与改前完全一致）；
 - `seqVL` 自己还会因 `coreVAnf` 失败 / 临时名撞名 / 复位值非 atom / `coreBoxAt` 宽度运输失败返回 `None` → 同样回退（绝不发半截文本）。
+
+### 2.4 仿真断言：verification-only，从 datapath DROP（不是回退）
+
+`assert` / `assertInfo` / `assertWarning` / `assertFatal` / `assertCd` 在 tree 里是
+`assertExpr` / `assertExprCd` 语句（`when <enable> { assert(...) }` 落成 when 包裹形态
+`when(enable, assertExpr(Cd), None)`）。它们**只做验证**：从不驱动 wire/寄存器，legacy
+打印器只把它们发射进 `// synthesis translate_off` 的 `always` 块（`$display` / `$finish`，
+`assertCd` 还会合成自己的时钟端口）。
+
+核心打印器的合同是 **SYNTHESIZABLE datapath**，因此 seq reader 用 `seqSimAssertion`
+识别这三种形态并在三处跳过（`seqScanRegs` / `seqCombStep` / `seqUpdScan`）：
+模块照常 lower 成 SeqCore，打印出的文本里**没有任何 assert 痕迹**
+（无 `translate_off`、无 `$display`、无 `TYPORT_ASSERT_`、无断言专用时钟端口）；
+`moduleTreeVL` 仍是**仿真完整**的参考打印器（上面的断言块与 `assertCd` 端口都保留），
+所以仿真闭环/诊断没有丢：断言条件仍然参与 hdl-check 的读集检查（check 读
+`ModuleDef.expr`，与核心 lowering 无关）。
+
+这条边界由测试钉住：
+
+- `tests/hdl_seq_core_tests.rs::seq_core_drops_a_clocked_assert_from_the_datapath`
+  （core 文本无 assert 痕迹 + legacy 参考文本保留 `translate_off` / `$display`）；
+- `tests/hdl_core_printer_tests.rs::core_printer_drops_assertions_from_the_seq_datapath`
+  （datapath 与无断言 twin 逐字相同）；
+- `tests/hdl_core_printer_tests.rs::core_printer_falls_back_for_an_assert_only_module`
+  （**只有断言、没有 datapath** 的 module：seq 没有寄存器可 lower、comb builder 仍拒绝
+  assert 节点 ⇒ 逐字回退 legacy，断言块保留；绝不打印空 module）。
+
+实测判据（为什么是这条边界）：`examples/hdl/26-assert.typort` 的 `aCounter`（reg + when +
+顶层 assert + when 内 assert）去掉断言后 seq 可 lower（probe：`pBase seq=1 comb=0`），
+而带断言的三个形态 `assertExpr` / `when(assertExpr)` / `assertExprCd` 在改前 **seq 全 0**
+（`seqStmtRejected` / `seqCombOf`），所以才回退。详见
+`docs/hdl-core-printer-coverage.md` 的 “Update 2026-12-25 (assert statements: dropped from the
+ datapath, not a fallback)” 一节。
 
 ## 3. 次态折叠（Seq-1 + Seq-2，设计 §2.4）
 
@@ -374,7 +410,7 @@ IEEE 1364 不保证先后；若 `assign t = reset ? init : cv0; always … q <= 
 | V7 | 域按 (clockName, resetName) 去重；不一致回退 | 单域构造；`seqDomainEq`（全 5 字段）拒收手工多域 |
 | V8 | 每个 reg **至少一条** update；update 目标已由 `seqUpdOf` 限定为 reg | `seqRegsHaveUpd` |
 | V9 | 单域 / Async / RisingEdge / ActiveHigh / **hBits+hSInt+hBool，`*Init` 与 Seq-3 无初值形态均可** / 无 `*Cd` | `seqDomainSupported` + `seqScanRegDecl`（Bool：`createReg`/`createOutReg`；无初值 hBits/SInt 四种；`*Cd` 仍 `seqRegBad`） |
-| V10 | 无 mem/assert/instance/inout/组合 when/未知节点 | `seqStmtRejected` + `seqClockWhen` 分流 |
+| V10 | 无 mem/instance/inout/组合 when/未知节点 | `seqStmtRejected` + `seqClockWhen` 分流（**仿真断言先被 `seqSimAssertion` DROP，不参与 V10**） |
 | V11 | `cv<k>` 临时名不与任何用户 sig/reg/clk/rst 名冲突 | `seqVTempCollision` ⇒ 冲突则 `None`（不做 ρ-renaming） |
 | V12′ | **部分写**：`lo ≤ hi < w`，值宽恰 `hi-lo+1`（bit 写 = `eWord1 b`；slice 写 `toCore[hBits span]`）；整写：值按 `r.ty` | `seqIdxOK` + `seqUpdKindOf` + `seqBitsWrite` 再查（防手工 SeqUpd） |
 | V14 | 同一 comb sig 不允许重复 `assign` | `seqNamesUnique(seqAssignLhsNames …)` |
@@ -469,7 +505,9 @@ FULL lib gate 最终跑分 **602 passed / 0 failed / 13 ignored**，与基线一
 5. **SInt 部分写不支持。** `s.slice[hi,lo] := y` 是合法的 hdl 表面形态，但 Seq-2 只对 hBits 建模位手术；SInt 回退（不猜符号位处理）。
 6. **`bitsWrite` 无 CSE，文本按部分写条数平方级膨胀（~2^N）。** 语义正确；性能/文本预算另切片（设计风险 19）。
 7. **切片边界**：单域 / Async / RisingEdge / ActiveHigh；`*Cd` 声明与 `regAssignCd` 一律回退；
-   无 mem/assert/blackbox/instance/inout/组合 when/Verilog-compat/initial；out-reg 必须被写（V8）。
+   无 mem/blackbox/instance/inout/组合 when/Verilog-compat/initial；out-reg 必须被写（V8）。
+   **仿真断言不是切片外形态**：它是 verification-only，核心打印器 DROP，legacy 参考打印器仍在
+   translate_off 里发射（§2.4）。
    **Seq-3 已覆盖**：无初值 hBits/SInt（内部/out-reg）与 Bool（`createReg`/`createOutReg`）。
    **仍未覆盖**：Bool 的 `init` 表面形态（`output reg b = Bool init v` → `createOutRegWidthInit(_,1,_)`，
    ty 是 hBits 1，只接受 hBits-1 的 RHS；Bool 类型的 RHS（`eVar hBool`）没有到 hBits 1 的隐式转换，所以这类 module 回退）。

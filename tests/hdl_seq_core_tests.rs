@@ -10,10 +10,14 @@
 //! hold seed `eVar q`, later writes OUTER (Verilog last-wins). Seq-2 adds static
 //! partial writes (`r[0]` / `r.slice[hi,lo]` -> `{untouched-high, v, untouched-low}`)
 //! and SInt registers (`reg signed` / `output reg signed`). Modules outside the
-//! slice (extra clock domains, mem, asserts, instances, compat user-clock
-//! modules, dynamic indices, width-mismatched partial values, SInt partial
-//! writes) must fall back to the legacy printer verbatim (no core temporaries
-//! leak). Seq-3 adds init-less registers (with the PER-DOMAIN reset-port rule:
+//! slice (extra clock domains, mem, instances, compat user-clock modules,
+//! dynamic indices, width-mismatched partial values, SInt partial writes) must
+//! fall back to the legacy printer verbatim (no core temporaries leak).
+//! SIMULATION ASSERTIONS (`assertExpr` / `assertExprCd`) are NOT outside the
+//! slice: they are verification-only statements, so the seq core DROPS them from
+//! the synthesized datapath and keeps the legacy reference printer as the
+//! simulation-complete path (translate_off / $display / extra clock-domain
+//! ports). Seq-3 adds init-less registers (with the PER-DOMAIN reset-port rule:
 //! hold through reset when the domain has an init somewhere, no reset port at
 //! all when it does not), the 1-bit Bool declarations (`reg flag;` /
 //! `output reg flag`) and the init-less / 1-bit output-reg forms. Register reads in a
@@ -619,23 +623,53 @@ fn seq_core_falls_back_for_a_width_mismatched_partial_value() {
     assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
 }
 
-/// A clocked assert (assertExpr) is outside the slice: the whole module keeps the
-/// legacy text including the assertion always block.
+/// Simulation assertions are VERIFICATION-ONLY, not datapath: the seq core DROPS
+/// a clocked `assert` (assertExpr) from the SYNTHESIZED datapath — the module
+/// still lowers, the next-state equation is unchanged, and NO assert artefact
+/// (`// synthesis translate_off`, `$display`, `TYPORT_ASSERT_`) appears. The
+/// legacy reference printer of the SAME tree still emits the assertion block:
+/// that is the simulation-complete reference path, so the checks are not lost.
 #[test]
-fn seq_core_falls_back_to_legacy_for_a_clocked_assert() {
+fn seq_core_drops_a_clocked_assert_from_the_datapath() {
     let out = output();
-    let s = section(&out, "=== seq-core: seqLegacyAssert (clocked assert -> legacy fallback) ===");
-    assert!(s.contains("module seqLegacyAssert ("), "header missing: {s}");
-    assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
+    let s = section(
+        &out,
+        "=== seq-core: seqAssertDropped (assert dropped from the synthesized datapath) ===",
+    );
+    assert!(s.contains("module seqAssertDropped ("), "header missing: {s}");
+    assert!(s.contains("  input wire [3:0] d,"), "input port missing: {s}");
+    assert!(s.contains("  output reg [3:0] q,"), "reg port missing: {s}");
+    assert!(s.contains("  input wire clk,"), "clock port missing: {s}");
+    assert!(s.contains("  input wire reset\n);"), "reset port missing: {s}");
     assert!(
-        s.contains("    if (!($unsigned(d) < $unsigned(8))) begin\n"),
-        "legacy assertion condition missing: {s}"
+        s.contains("    q <= (reset ? 4'd1 : d);\n"),
+        "canonical next-state equation missing: {s}"
+    );
+    assert_eq!(s.matches("q <=").count(), 1, "one assignment per register: {s}");
+    assert!(!s.contains("if (reset) begin"), "legacy reset branch leaked: {s}");
+    // The dropped assertion must leave no artefact of any kind in the core text.
+    assert!(!s.contains("translate_off"), "assertion block leaked into the core print: {s}");
+    assert!(!s.contains("$display"), "assertion display leaked into the core print: {s}");
+    assert!(!s.contains("TYPORT_ASSERT_"), "assertion marker leaked into the core print: {s}");
+    // Reference evidence: the legacy printer for the same tree keeps the check.
+    let legacy = section(
+        &out,
+        "=== seq-core: seqAssertDroppedLegacy (legacy reference, assertion kept in translate_off) ===",
+    );
+    assert!(legacy.contains("module seqAssertDropped ("), "legacy header missing: {legacy}");
+    assert!(
+        legacy.contains("// synthesis translate_off"),
+        "legacy assertion block missing: {legacy}"
     );
     assert!(
-        s.contains("      $display(\"TYPORT_ASSERT_ERROR %0t %m: too big\", $time);\n"),
-        "legacy assertion body missing: {s}"
+        legacy.contains("    if (!($unsigned(d) < $unsigned(8))) begin\n"),
+        "legacy assertion condition missing: {legacy}"
     );
-    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(
+        legacy.contains("      $display(\"TYPORT_ASSERT_ERROR %0t %m: too big\", $time);\n"),
+        "legacy assertion body missing: {legacy}"
+    );
+    assert!(legacy.contains("if (reset) begin"), "legacy reset branch missing: {legacy}");
 }
 
 /// A sub-module instance is outside the slice: the whole module keeps the legacy

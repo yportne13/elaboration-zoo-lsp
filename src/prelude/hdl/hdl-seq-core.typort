@@ -80,6 +80,22 @@
 //     this slice (`seqScanRegDecl` still maps every `*Cd` form to seqRegBad), so
 //     a Cd register falls back to the legacy printer verbatim.
 //
+// SIMULATION ASSERTIONS (`assert` / `assertInfo` / `assertWarning` / `assertFatal`
+// / `assertCd`): the module tree carries them as `assertExpr` / `assertExprCd`
+// statements (`when <enable> { assert(...) }` arrives as the when-wrapped form
+// `when(enable, assertExpr(Cd), None)`). They are VERIFICATION statements, not
+// datapath: the legacy printer emits them only inside a
+// `// synthesis translate_off` block, and no assert ever becomes a wire, a
+// register update or a port driver. The core-first printer's contract is the
+// SYNTHESIZABLE DATAPATH, so the seq reader SKIPS an assertion instead of
+// rejecting the module (`seqSimAssertion` below); `moduleTreeVL` stays the
+// simulation-complete reference printer (assertion blocks + extra-domain clock
+// ports). This is a deliberate, documented DROP, pinned by
+// `tests/hdl_core_printer_tests.rs`: the core text equals the datapath of the
+// same module without the assertions and contains no assert artefact
+// (`$display` / `translate_off` / `TYPORT_ASSERT_`). A comb-only module whose
+// builder still rejects assert nodes keeps falling back (separate slice).
+//
 // The fold is carried on CoreBox values: a partial write's result width is a Nat
 // expression computed from the (ground) indices — definitionally equal to the
 // register width, but not syntactically — so the fold transports it with
@@ -615,13 +631,14 @@ def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
 /// nested content the flat md.expr walk cannot classify faithfully, and a
 /// `when` node that is not a clocked register write (seqClockWhen) is a comb
 /// when — the flat condition lost its chain membership, so Seq-1 rejects it.
+/// Simulation assertions are NOT listed here: the three reader passes skip
+/// them before this predicate (seqSimAssertion); an assert is verification-
+/// only and drops out of the synthesized datapath (see the header contract).
 def seqStmtRejected(e: Expr): Boolean = match e {
     case when(_, _, _) => true
     case regAssignCd(_, _, _) => true
     case createMem(_, _, _) => true
     case memWrite(_, _, _, _) => true
-    case assertExpr(_, _, _) => true
-    case assertExprCd(_, _, _, _) => true
     case bbMarkerExpr(_, _) => true
     case instance(_, _) => true
     case instanceWithPorts(_, _, _) => true
@@ -642,10 +659,33 @@ def seqExprSourceOrder[n: Nat](es: Vec[Expr] n, acc: List[Expr]): List[Expr] = m
     case cons(e, rest) => seqExprSourceOrder(rest, lcons e acc)
 }
 
+/// True for a SIMULATION ASSERTION statement, including the when-wrapped form
+/// the when context attaches to every statement (`when <enable> { assert(...) }`
+/// arrives as `when(enable, assertExpr(Cd), None)`, exactly like a gated
+/// assignment). The assertion is verification-only: it never drives a signal
+/// and the legacy printer only emits it inside `// synthesis translate_off`, so
+/// the seq reader DROPS it from the datapath instead of rejecting the whole
+/// module. The predicate matches exactly the three assertion statement forms —
+/// a when node wrapping anything else (`assign`, a memWrite, a register write)
+/// keeps its existing classification and is NOT skipped. The recursion is
+/// structural on the when body; the builder wraps exactly ONE statement per
+/// when node, so an else-branch can never be an assertion wrapper.
+def seqSimAssertion(e: Expr): Boolean = match e {
+    case assertExpr(_, _, _) => true
+    case assertExprCd(_, _, _, _) => true
+    case when(_, body, elseBody) => match elseBody {
+        case Some(_) => false
+        case None => seqSimAssertion body
+    }
+    case _ => false
+}
+
 /// One pass over the whole module body: reject every slice-outsider, collect
 /// the supported registers (source order). Statements that belong to the comb
 /// part or to the clocked-assignment pass are skipped here and re-read by
-/// those passes; a rejection anywhere aborts the lowering.
+/// those passes; simulation assertions are dropped here and by both other
+/// passes (verification-only, see seqSimAssertion); a rejection anywhere aborts
+/// the lowering.
 def seqScanRegs(md: ModuleDef, es: List[Expr], acc: List[SeqReg]): Option[List[SeqReg]] = match es {
     case lnil => Some (list_reverse acc)
     case lcons(e, t) => match seqScanRegDecl(md, e) {
@@ -653,9 +693,12 @@ def seqScanRegs(md: ModuleDef, es: List[Expr], acc: List[SeqReg]): Option[List[S
         case seqRegGood(r) => seqScanRegs(md, t, lcons r acc)
         case seqNotReg => match seqClockWhen(e) {
             case true => seqScanRegs(md, t, acc)
-            case false => match seqStmtRejected(e) {
-                case true => None
-                case false => seqScanRegs(md, t, acc)
+            case false => match seqSimAssertion(e) {
+                case true => seqScanRegs(md, t, acc)
+                case false => match seqStmtRejected(e) {
+                    case true => None
+                    case false => seqScanRegs(md, t, acc)
+                }
             }
         }
     }
@@ -694,18 +737,24 @@ def seqNamesUnique(xs: List[String]): Boolean = match xs {
 
 /// One statement of the comb fold: register declarations and clocked
 /// assignments (including gated ones) belong to the sequential passes,
-/// everything else goes through the SAME hook the builder used
-/// (coreRecordStmt), so the resulting CombCore is exactly the core the
-/// existing printer already lowers.
+/// simulation assertions are verification-only and drop out, and everything
+/// else goes through the SAME hook the builder used (coreRecordStmt), so the
+/// resulting CombCore is exactly the core the existing printer already lowers.
 def seqCombStep(c: CoreCtl, e: Expr): CoreCtl = match seqRegDeclName(e) {
     case Some(_) => c
-    case None => match e {
-        case regAssign(_, _) => c
-        case when(_, _, _) => match seqClockWhen e {
-            case true => c
-            case false => coreRecordStmt(c, e)
+    case None => match seqSimAssertion(e) {
+        // Dropped: never handed to coreRecordStmt (which does not model assert
+        // nodes and would flip supported=false, forcing the whole module back
+        // to the legacy printer).
+        case true => c
+        case false => match e {
+            case regAssign(_, _) => c
+            case when(_, _, _) => match seqClockWhen e {
+                case true => c
+                case false => coreRecordStmt(c, e)
+            }
+            case _ => coreRecordStmt(c, e)
         }
-        case _ => coreRecordStmt(c, e)
     }
 }
 
@@ -810,10 +859,15 @@ def seqUpdScanWhen(regs: List[SeqReg], cond: Expr, body: Expr, elseBody: Option[
     }
 }
 
-/// One statement's clocked-update classification.
+/// One statement's clocked-update classification. A when-wrapped simulation
+/// assertion is not a register update and is dropped here; a plain (unwrapped)
+/// assertion falls through to the `seqNotUpd` default for the same reason.
 def seqUpdScan(regs: List[SeqReg], e: Expr): SeqUpdScan = match e {
     case regAssign(lhs, rhs) => seqUpdScanPlain regs lhs rhs
-    case when(cond, body, elseBody) => seqUpdScanWhen regs cond body elseBody
+    case when(cond, body, elseBody) => match seqSimAssertion e {
+        case true => seqNotUpd
+        case false => seqUpdScanWhen regs cond body elseBody
+    }
     case _ => seqNotUpd
 }
 

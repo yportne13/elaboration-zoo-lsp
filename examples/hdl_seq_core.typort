@@ -28,9 +28,11 @@
 //     时同样带复位三目）。
 //
 // 组合部分的 assign 仍由现有 CombCore 路径处理；when body / when 条件直接读
-// 寄存器（PRE-STATE）。切片外形态（多域/Cd、mem、assert、instance、inout、
-// 用户自己声明 clk/reset 的 compat、动态下标的部分写、宽度不匹配的部分写值）
-// 一律逐字回退 legacy 打印器。
+// 寄存器（PRE-STATE）。切片外形态（多域/Cd、mem、instance、inout、用户自己
+// 声明 clk/reset 的 compat、动态下标的部分写、宽度不匹配的部分写值）一律逐字
+// 回退 legacy 打印器。仿真断言（assert / assertCd）不是 datapath：核心打印器
+// 按 SYNTHESIZABLE 口径把它们丢弃，legacy 参考打印器仍在 translate_off 块里
+// 发射 $display / $finish（仿真闭环不变；见 case 25）。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
@@ -427,19 +429,25 @@ def seqLegacyPartWide_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyPa
 println("=== seq-core: seqLegacyPartWide (width-mismatched partial value -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyPartWide.create.tree))
 
-// --- 25. 回退：时钟断言（assert → assertExpr）不在切片。 -----------------------------
+// --- 25. 仿真断言（clocked assert → assertExpr / assertExprCd）：VERIFICATION-ONLY。
+//         核心打印器只发射 SYNTHESIZABLE datapath，所以断言被 DROP（不是切片外
+//         回退）；legacy 参考打印器仍把断言发射进 `// synthesis translate_off`
+//         块（$display / $finish / 额外时钟域端口），仿真闭环不变。
+//         为什么丢断言不会改变硬件：断言从不驱动 wire/寄存器，它只读。诊断与
+//         判据见 docs/hdl-core-printer-coverage.md 的 assert 小节。 ---------------
 
-module seqLegacyAssert {
+module seqAssertDropped {
     input d = UInt[4]
     output reg q = UInt[4] init 1
     q := d
     assert(d < 8, "too big")
 }
-def seqLegacyAssertCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyAssert.create.tree.data))
-def seqLegacyAssert_rejected: Eq (seqIsSome seqLegacyAssertCore) false = rfl
-def seqLegacyAssert_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyAssert.create.tree)) (moduleTreeVL(seqLegacyAssert.create.tree))) true = rfl
-println("=== seq-core: seqLegacyAssert (clocked assert -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyAssert.create.tree))
+def seqAssertDroppedCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqAssertDropped.create.tree.data))
+def seqAssertDropped_lowers: Eq (seqIsSome seqAssertDroppedCore) true = rfl
+println("=== seq-core: seqAssertDropped (assert dropped from the synthesized datapath) ===")
+println(moduleTreeVLFromSeqCore(seqAssertDropped.create.tree))
+println("=== seq-core: seqAssertDroppedLegacy (legacy reference, assertion kept in translate_off) ===")
+println(moduleTreeVL(seqAssertDropped.create.tree))
 
 // --- 26. 回退：子模块实例（instance + 端口连接）不在切片。 ------------------------------
 
