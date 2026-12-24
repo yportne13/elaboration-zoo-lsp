@@ -328,3 +328,36 @@ template 重化（现在只做了 Nat 参数/方法闭包那一层）。验收�
 
 已经五次「改了合理的点、panic 不动」。在相位标签给出结论之前，任何进一步修改都是猜 —— 这违反本仓的
 「先有理论再改机制」纪律。下一步只需这 20 行相位实验，然后修点就唯一确定。
+
+## 2026-12-24 第六次尝试：类体声明期「全局 throwaway」—— **仍无效，已回退**
+
+相位实验（`L13A_WHO_HOLDS=1`）给出的事实：`ModuleRegistry` 的登记**多次发生在 `class-body` 相位**，
+`selfcheck` 相位只有一次，而且 panic 紧跟在两条 `class-body` 登记之后。据此我按候选 1 修：把**整段类体处理**
+（从 `a_cxt = cxt.clone()` 到第 3 步生成 trait impl 之前）包在 `mutable_map` 快照/回滚里，即「类声明不得改全局」。
+
+**结果：panic 仍在**（同站点、同一 `smoke.bn`）。改动已 `git checkout HEAD` 回退。
+
+## 到此为止的判断（重要）
+
+六次尝试（def-body zonk、自检全局回滚、封 `bbRegisterLast`、ground 门控登记、rigid 身份表定位、类体全局回滚）
+全部指向同一个事实：**这不是「某个全局被污染」，而是被打印的项本身在 `nf` 求值时重新求值了模块体，
+并且那次求值用的 `bn` 是 0 层 rigid。**而 `bn` 的合成路径（`insert_go`：`BindingName.mk ""`）看起来是正确的，
+说明它**不是**通过 `insert_go` 进来的 —— 更可能来自某个**闭包环境 / `lookup_hit` 的 `vvar` 兜底**：
+`mod.rs:551` 的 `self.lookup_hit(x).unwrap_or_else(|| Val::vvar(x))` 会把「环境里查不到的层级」
+**静默物化成 rigid**，正好产生一个空 spine 的 `Val::Rigid(0, [])`。
+
+### 真正该验证的下一件事（不再改引擎）
+
+在 `lookup_hit` 的兜底处（`mod.rs:551`）加**带环境快照的断言诊断**（env 变量门控）：当 `lookup_hit` 落空时
+打印 `x`、`env.len()`（即 `cxt.lvl`）与该闭包创建时的 env 长度。若这里就是 `Rigid(0)` 的来源，
+修法就是：**兜底不许静默造 rigid**（改为硬错误或显式 `Rigid` 携带来源标记），并在所有 `closure_apply` 调用点
+检查「闭包环境长度 vs 应用层级」是否一致。这条能一次性解释为什么所有「全局/登记表」层面的修复都无效。
+
+## 现状与产品影响
+
+- `typort build` 的**默认引擎仍是 Reference**（`Engine::from_env` 默认 `Reference`），所以用户不会被这个 bug 影响；
+  只有显式 `TYPORT_LSP_ENGINE=l13a` 才会走进 L13a 的 build/emit 路径。
+- 该路径现在**不崩服务**：panic 被 `lib.rs` 的 `catch_unwind` 转成 `internal error: … println rendering panicked` 诊断，
+  CLI 正常以 exit 1 结束（`607a6a68`）。
+- 因此「把引擎级也封印、把 `typort build` 也切到 L13a」的前提是修好这条；在那之前，引擎代码继续编译、
+  Reference 仅作冻结的 build/emit 路径，测试面已封存。
