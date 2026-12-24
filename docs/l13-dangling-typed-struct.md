@@ -213,3 +213,41 @@ ground 轮照常登记。这是「注册的是设计里真正用到的 ground de
 
 `Infer::rigid_origins` + 两处记录点 + `quote_arm` 越界分支的打印，全部只在 `L13A_WHO_HOLDS=1` 时生效；
 全量 lib 门禁 `1076 passed / 0 failed / 13 ignored` 不受影响。以后同类问题可以直接用它点名。
+
+## 2026-12-24 第四次（选项 1）：ground 门控注册 —— **同样无效，已回退**
+
+实施内容（全部已 `git checkout HEAD` 回退）：
+1. 新增 prim `str_is_ground : String -> Boolean`（`cxt.rs` 签名 + `prim_reduce` 臂）；
+2. `hdl-check-graph.typort` 新增 `checkModuleTreeAllIf(t, reg)`：检查照跑、只有 `reg` 为真才
+   `registerModuleTree`；
+3. `hdl-macros.typort` 的 5 处宏调用改成 `checkModuleTreeAllIf(get_global("ModuleTree"), str_is_ground(bn.name))`。
+   中立轮 `bn.name` 是卡住投影 ⇒ `false` ⇒ 不登记；ground 轮是字面量 ⇒ `true` ⇒ 登记。
+
+**结果：panic 仍在**（同站点）。
+
+## 四次失败汇总（这是目前最可靠的认识）
+
+| # | 假设 | 改动 | 结果 |
+|---|---|---|---|
+| 1 | def body 的 `Tm::Meta` 携带它 | def 边界 `zonk_tm` | 无效 |
+| 2 | 声明期自检 pass 写全局 | 回滚 `mutable_map` / 跳过 pass | 无效 |
+| 3 | `bbRegisterLast` 写的 | 封印写入 | 无效 |
+| 4 | `ModuleRegistry` 中立轮登记 | ground 门控注册 | 无效 |
+
+**共同结论：被 quote 的那个冻结值，不是从这些全局/登记表读出来的副本。** 它只能是**被打印的项本身**
+（`println(designVL(smoke.create.tree))`）在 `nf` 求值过程中就地构造出来的 —— 也就是说 `designVL` /
+`smoke.create.tree` 的求值链里，有一段对 `bn` 的 **`Match` 没有得到求值**（agent 早先的路径扫描里那个
+`sp>Match>Match>…>Obj(expr)>…>Obj(name)` 前缀正是「卡在 rigid 上的 match」）。
+
+### 下一步唯一还值得做的测量
+
+在 `nf`（`mod.rs:3113`）里（`L13A_WHO_HOLDS=1` 时）打印：
+1. 被 normalize 的**项**（截断）；
+2. 归一化结果**根的构造子链**（深度不限、只打构造函数名与 `spine` 长度）；
+3. 一旦结果里出现 `Match(Rigid(0), …)`，打印该 `Match` 的**分支数**与第一个分支体的前 40 字符。
+
+这能回答「哪段源码在 print 求值里引入了对 `bn` 的卡住 match」。若它来自 **prelude 的 `designVL`/`moduleDefVL`
+自身的某个 `match bn…`**（例如按 `bn.name` 去查什么表），那才是根因，且修法在 prelude 而不在引擎。
+
+在此之前**不要再改引擎或 prelude**：四次都是「改了一个合理的点、panic 不动」，说明我们还没找到真正的
+求值链，继续改就是猜（AGENTS.md 明确禁止）。
