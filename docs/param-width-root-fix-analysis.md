@@ -366,3 +366,27 @@ if self.lsp_collect {
 - 回归 `tests/l13a_param_width_tests.rs` 新增第 3 条走 **emit 管线**（`emit::emit_verilog`），
   专门钉住 lsp_collect 路径；3 条全绿；
 - `cargo test --lib` / `cargo test --tests` 全绿。
+
+## 11. 剩余已知限制（与本次修复无关，两引擎同款）：同名模块被不同宽度实例化
+
+实测（同一设计里 `myAdder.create[8]` 与 `myAdder.create[16]` 并存）：
+
+```verilog
+myAdder u (.a(x), .b(y), .o(s));   // 8 位
+myAdder v (.a(p), .b(q), .o(t));   // 16 位 → 连到 8 位端口，**静默截断**
+…
+module myAdder ( input wire [7:0] a, … );   // 只有一份 8 位的定义
+```
+
+- `exit=0`，没有诊断；**L13a 与 Reference 输出完全一致** ⇒ 这是设计记录模型（`ModuleRegistry` 按
+  模块名去重、不带参数签名）的既有极限，不是本次修复引入的。
+- 正确做法是 Verilog 参数化模块（`module myAdder #(parameter W = 8) …` + `myAdder #(.W(16)) v`），
+  即路线 B。落地 B 时这也顺带修好。
+- 与本 bug 的区别：本次修的是「**宽度冻结成 rigid**」（已修，emit 守卫也会拒绝）；
+  这里是「**两个 ground 宽度共用一个名字**」，守卫看不见（两轮都是 ground）。
+
+### 出码守卫的边界（现状）
+
+- `designWidthGuard` 拒绝：端口/寄存器/内存宽度**不是 ground Nat**（冻结类）。
+- 不拒绝：同一模块名被不同（ground）参数实例化（本节的去重类）。
+- 可选后续：给 `ModuleDef` 记「参数签名」，重名不同签名时**拒绝出码**（廉价），或实现路线 B（根治）。
