@@ -446,6 +446,21 @@ impl Cxt {
     /// 但层级绝不能泄进后续 decl——prelude 每处理一个 impl 就 +1 层，累积到
     /// ~200 层后每个 `fresh_meta` 都带巨型 pruning spine，`unify`/`invert` 解不动
     /// （07-registers / 27-blackbox / 18-utils 的深 spine 症状同源）。
+    /// 只克隆局部作用域与名字表基线，`decl` 换为一张全新的空表（不持有源表 Rc）。
+    /// 用于 `infer_owned` 跨 `decl_insert_mut` 保存入口作用域而不抬升 `decl` 强计数
+    /// （强计数 > 1 会让 `Rc::make_mut` 每次都深拷整张声明表）。
+    pub(crate) fn scope_clone_detached_decl(&self) -> Cxt {
+        Cxt {
+            env: self.env.clone(),
+            lvl: self.lvl,
+            locals: self.locals.clone(),
+            pruning: self.pruning.clone(),
+            names: Rc::clone(&self.names),
+            name_mark: self.name_mark,
+            decl: Rc::new(Decls::new()),
+        }
+    }
+
     pub fn with_decl_from(&self, other: &Cxt) -> Cxt {
         let mut c = self.clone();
         c.decl = other.decl.clone();

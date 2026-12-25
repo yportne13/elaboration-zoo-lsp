@@ -728,7 +728,9 @@ impl Infer {
         // `fresh_meta` 都带 200 项 pruning spine，`unify`/`invert` 解不动：
         // 07-registers 的 `fuel exhausted`、27-blackbox 的 `lvl2ix` panic、
         // 18-utils 的「同形判不等」同源。
-        let entry = cxt.clone();
+        // `entry` 只保留局部作用域而不持有源 `decl` Rc：否则 `entry` 全程活着会让
+        // 每次 `decl_insert_mut` 的 `Rc::make_mut` 看到强计数 >= 2 而深拷整张声明表。
+        let entry = cxt.scope_clone_detached_decl();
         // 声明级失败回滚 `Infer` 侧的 trait 表副作用：Cxt 由调用方丢弃即天然回滚，
         // 但 `trait_definition`/`trait_solver.class_instances` 等存在 `Infer` 上——
         // LSP 多错继续模式会在失败后继续检查后续声明，残留幽灵实例或半注册 trait。
