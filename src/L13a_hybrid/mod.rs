@@ -972,7 +972,7 @@ pub struct Infer {
     /// L10 trait 实例求解器（表驱动 Prolog；与孪生共用同一算法）。
     pub(crate) trait_solver: Synth,
     /// trait 名 → (参数表, out 掩码, 方法表)（TraitDecl 登记，trait_wrap 查询）。
-    pub(crate) trait_definition: FxHashMap<
+    pub(crate) trait_definition: Rc<FxHashMap<
         String,
         (
             Vec<(Span<SmolStr>, Raw, Icit)>,
@@ -981,13 +981,13 @@ pub struct Infer {
             // impl 未提供该方法时按 trait 声明序补齐（记录按位置应用）。
             Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
         ),
-    >,
+    >>,
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的
     /// 依据——trait 与 enum 共用 Sum 表示，不进 Val/Tm）。
-    pub(crate) trait_out_param: FxHashMap<String, Vec<bool>>,
+    pub(crate) trait_out_param: Rc<FxHashMap<String, Vec<bool>>>,
     /// trait 名 → 它的 supertrait 名（特性 #13）：用于**传递合并**方法表与
     /// **继承环检测**（`trait A: B`、`trait B: A` 必须报错而不是无限递归）。
-    pub(crate) trait_supertraits: FxHashMap<String, Vec<String>>,
+    pub(crate) trait_supertraits: Rc<FxHashMap<String, Vec<String>>>,
     /// inherent impl 块序号：同名 `$inherent$<T>` 需要唯一后缀（一个类型可有多个块）。
     pub(crate) inherent_seq: usize,
     /// 预检查项表（缺口特性 #5 的 Phase A 载体）：`Raw::Quoted(idx)` 指进来。
@@ -1002,7 +1002,7 @@ pub struct Infer {
     pub(crate) quoted: std::cell::RefCell<Vec<QEntry>>, 
     /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
     /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
-    pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
+    pub(crate) trait_assoc: Rc<FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>>,
     /// 期望类型定向的投影派发提示（2026-12-09，旧 L13a 修法回移植）：
     /// `check` 在投影位置设置 `(方法名, 期望类型)`，`trait_wrap` 只在同名方法上用它，
     /// 且仅当该 trait 恰有一个 out 位时生效。
@@ -1359,14 +1359,14 @@ impl Infer {
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
             meta_expanding: RefCell::new(Vec::new()),
             trait_solver: Synth::new(),
-            trait_definition: FxHashMap::default(),
-            trait_supertraits: FxHashMap::default(),
-            trait_assoc: FxHashMap::default(),
+            trait_definition: Rc::new(FxHashMap::default()),
+            trait_supertraits: Rc::new(FxHashMap::default()),
+            trait_assoc: Rc::new(FxHashMap::default()),
             out_hint: None,
             binding_name: None,
             quoted: std::cell::RefCell::new(Vec::new()),
             inherent_seq: 0,
-            trait_out_param: FxHashMap::default(),
+            trait_out_param: Rc::new(FxHashMap::default()),
             trait_error: RefCell::new(None),
             trait_error_span: RefCell::new(None),
             lsp_collect: false,
@@ -1576,6 +1576,10 @@ impl Infer {
     /// undo-log 水位：覆写走 [`Infer::overwrite_meta`]（旧条目 move 入
     /// `meta_undo`），追加槽由 `meta_len` 水位覆盖——快照 O(1)，恢复只逆放
     /// 快照后发生的覆写。
+    pub(crate) fn meta_len_now(&self) -> usize {
+        self.meta.len()
+    }
+
     pub(crate) fn meta_snapshot(&self) -> MetaSnapshot {
         MetaSnapshot {
             undo_len: self.meta_undo.len(),

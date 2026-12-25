@@ -77,22 +77,22 @@ impl TraitSideSnapshot {
             Some(v) => { infer.trait_solver.class_instances.insert(tname.to_owned(), v); }
             None => { infer.trait_solver.class_instances.remove(tname); }
         }
-        infer.trait_definition.retain(|k, _| self.keys_td.iter().any(|ok| ok == k));
+        Rc::make_mut(&mut infer.trait_definition).retain(|k, _| self.keys_td.iter().any(|ok| ok == k));
         match self.td {
-            Some(x) => { infer.trait_definition.insert(tname.to_owned(), x); }
-            None => { infer.trait_definition.remove(tname); }
+            Some(x) => { Rc::make_mut(&mut infer.trait_definition).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_definition).remove(tname); }
         }
         match self.to {
-            Some(x) => { infer.trait_out_param.insert(tname.to_owned(), x); }
-            None => { infer.trait_out_param.remove(tname); }
+            Some(x) => { Rc::make_mut(&mut infer.trait_out_param).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_out_param).remove(tname); }
         }
         match self.ta {
-            Some(x) => { infer.trait_assoc.insert(tname.to_owned(), x); }
-            None => { infer.trait_assoc.remove(tname); }
+            Some(x) => { Rc::make_mut(&mut infer.trait_assoc).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_assoc).remove(tname); }
         }
         match self.ts {
-            Some(x) => { infer.trait_supertraits.insert(tname.to_owned(), x); }
-            None => { infer.trait_supertraits.remove(tname); }
+            Some(x) => { Rc::make_mut(&mut infer.trait_supertraits).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_supertraits).remove(tname); }
         }
     }
 }
@@ -1140,6 +1140,7 @@ impl Infer {
                 // 本次 def 的检查阶段是否新建过 `_` 洞的 meta（没建就跳过收尾的
                 // 深度扫描：绝大多数 def 没有洞，不必为它们走整棵 t_tm）。
                 let hole_meta_before = self.hole_meta_count;
+                let meta_base_this_def = self.meta_len_now();
                 let typ = params.iter().rev().fold(ret_type.clone(), |a, b| {
                     Raw::Pi(b.0.clone(), b.2, Box::new(b.1.clone()), Box::new(a))
                 });
@@ -1276,6 +1277,11 @@ impl Infer {
                         self.quickfix_records.push((msg.clone(), Box::new(ret)));
                     }
                     return Err(Error(msg, span));
+                }
+                // 走到这里说明本 def 已通过未解源码 `_` 检查：本 def 新建的源码洞快照全已无用
+                // （quickfix 闭包已在上方失败分支为未解洞复制好 search_cxt）。清掉释放名字表副本。
+                if self.quickfix_collect && !self.meta_search.is_empty() {
+                    self.meta_search.retain(|i, _| (*i as usize) < meta_base_this_def);
                 }
                 // def-replay（L13 同语义）：0 参 def 的 body 若（传递）调用
                 // effectful builtin，声明期不求值（避免在无 module 上下文时提前
@@ -1570,8 +1576,7 @@ impl Infer {
                 self.trait_solver.new_trait(name.data.to_string());
                 // 关联类型默认值（特性 #12）：impl 未给 `type X = …` 时用它
                 if !assoc_defaults.is_empty() {
-                    self.trait_assoc
-                        .insert(name.data.to_string(), assoc_defaults.clone());
+                    Rc::make_mut(&mut self.trait_assoc).insert(name.data.to_string(), assoc_defaults.clone());
                 }
                 // ── supertrait（缺口特性 #13）：环检测 + 传递合并方法表 ──────────
                 // 合并顺序 = own 方法在前、继承方法在后（记录按位置应用，顺序即
@@ -1621,7 +1626,7 @@ impl Infer {
                         }
                     }
                 }
-                self.trait_supertraits.insert(
+                Rc::make_mut(&mut self.trait_supertraits).insert(
                     name.data.to_string(),
                     supertraits.iter().map(|s| s.data.to_string()).collect(),
                 );
@@ -1638,11 +1643,11 @@ impl Infer {
                         _ => false,
                     })
                     .collect::<Vec<_>>();
-                self.trait_definition.insert(
+                Rc::make_mut(&mut self.trait_definition).insert(
                     name.data.to_string(),
                     (param.clone(), out_param.clone(), methods.clone()),
                 );
-                self.trait_out_param.insert(name.data.to_string(), out_param);
+                Rc::make_mut(&mut self.trait_out_param).insert(name.data.to_string(), out_param);
                 let (_, _, c) = self.infer_owned(
                     cxt,
                     Decl::Enum {

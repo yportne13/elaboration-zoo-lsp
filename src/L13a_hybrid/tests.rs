@@ -1597,7 +1597,7 @@ def ok : MyEq _ _ = refl zero
                     .expect("a solved hole must elaborate");
                 cxt = nc;
             }
-            assert!(!infer.meta_search.is_empty(), "the source holes must be collected");
+            assert!(infer.meta_search.is_empty(), "solved-hole search snapshots must be released at def end");
             assert_eq!(
                 Rc::strong_count(&cxt.decl),
                 1,
