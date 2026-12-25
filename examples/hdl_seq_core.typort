@@ -28,11 +28,20 @@
 //     时同样带复位三目）。
 //
 // 组合部分的 assign 仍由现有 CombCore 路径处理；when body / when 条件直接读
-// 寄存器（PRE-STATE）。切片外形态（多域/Cd、mem、instance、inout、用户自己
+// 寄存器（PRE-STATE）。切片外形态（多域/Cd、instance、inout、用户自己
 // 声明 clk/reset 的 compat、动态下标的部分写、宽度不匹配的部分写值）一律逐字
 // 回退 legacy 打印器。仿真断言（assert / assertCd）不是 datapath：核心打印器
 // 按 SYNTHESIZABLE 口径把它们丢弃，legacy 参考打印器仍在 translate_off 块里
 // 发射 $display / $finish（仿真闭环不变；见 case 25）。
+//
+// Stage A（docs/hdl-core-memory-slice-design.md §4/§5）追加**内存**：内存不是值，
+// 而是和寄存器同级的“带专用语句的状态”——createMem 声明 / memWrite 写口 / 同步读
+// 只当整寄存器次态（SeqNextBody.seqNextMemRead）。因此读打印在 always 块内（非阻塞
+// pre-edge 采样），不会被 ANF 提升成组合读，也不会被折叠成寄存器堆；声明按 legacy
+// 的 memDeclLine 逐字节打印；域里有复位端口时写口被 !reset 守卫（legacy 把所有
+// clocked line 放在 reset 的 else 分支里，I9）。case 37/38/39/39b 是正例；异步读
+// （case 23）、不可转写的写地址、表达式里的内存读、复位名使能（case 40/41/42）
+// 仍是逐字回退。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
@@ -682,3 +691,156 @@ def seqSyncRstPlainCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSyncRst
 def seqSyncRstPlain_lowers: Eq (seqIsSome seqSyncRstPlainCore) true = rfl
 println("=== seq-core: seqSyncRstPlain (synchronous reset stays a synchronous always) ===")
 println(moduleTreeVLFromSeqCore(seqSyncRstPlain.create.tree))
+
+// ============================================================
+// Stage A: 内存（Mem）作为顺序状态 (docs/hdl-core-memory-slice-design.md §4/§5)
+// ============================================================
+//
+// 内存不是值（没有 HType / TExpr 节点），而是和寄存器同级的“带专用语句的
+// 状态”：createMem 声明、memWrite 写口、同步读是**整寄存器次态**这一种语句
+// 形态。所以读永远不会被 ANF 提升到 always 块外（那会变成组合读），声明也
+// 不会被折叠成寄存器堆（会丢失数组地址）。切片只收与 legacy 语义一致、且
+// 文本可逐字对照的形状；其余一律回退 legacy（绝不猜）。
+
+// --- 37. 正例：12a 形状（同步写 + 同步读）。lowerSeqCore 返回 Some；body 与
+//         legacy 逐字节相同（header 端口顺序是 seq 打印器的 canonical 逆序，
+//         legacy 的 source 顺序不复刻，见 design §9.2）。 -----------------------
+
+module seqMemWriteRead {
+    input addr = UInt[8]
+    input d = UInt[8]
+    input en = Bool
+    output out = UInt[8]
+    let myRam = memUInt(8, 64)
+    myRam.write(addr, d, en)
+    let rd = myRam.readSync(addr)
+    out := rd
+}
+def seqMemWriteReadCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemWriteRead.create.tree.data))
+def seqMemWriteRead_lowers: Eq (seqIsSome seqMemWriteReadCore) true = rfl
+println("=== seq-core: seqMemWriteRead (12a: clocked write + inline sync read) ===")
+println(moduleTreeVLFromSeqCore(seqMemWriteRead.create.tree))
+println("=== seq-core: seqMemWriteRead (legacy reference text for the same tree) ===")
+println(moduleTreeVL(seqMemWriteRead.create.tree))
+
+// --- 38. 复位域里的内存：域里有 init 寄存器 ⇒ 有 reset 端口。legacy 把所有
+//         clocked line 放在 reset 的 else 分支里，所以写口必须被 !reset 守卫
+//         （I9），同步读寄存器无初值 ⇒ 复位期间保持：`rd <= (reset ? rd :
+//         ram[addr])`。这是 design 点名的“唯一静默风险”的显式钉住。 -----------
+
+module seqMemResetRead {
+    input addr = UInt[4]
+    input d = UInt[4]
+    input en = Bool
+    output reg q = UInt[4] init 0
+    output out = UInt[4]
+    let ram = memUInt(4, 8)
+    ram.write(addr, d, en)
+    let rd = ram.readSync(addr)
+    q := q + 1
+    out := rd
+}
+def seqMemResetReadCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemResetRead.create.tree.data))
+def seqMemResetRead_lowers: Eq (seqIsSome seqMemResetReadCore) true = rfl
+println("=== seq-core: seqMemResetRead (memory in a reset domain: guarded write + hold read) ===")
+println(moduleTreeVLFromSeqCore(seqMemResetRead.create.tree))
+
+// --- 39. 只写内存（没有同步读寄存器）：声明照 legacy 无条件打印；无复位域里
+//         写口没有守卫（design §4.7.6 的 write-only 形状）。 ---------------------
+
+module seqMemWriteOnly {
+    input addr = UInt[2]
+    input d = UInt[4]
+    input en = Bool
+    output reg q = UInt[4]
+    let ram = memUInt(4, 4)
+    ram.write(addr, d, en)
+    q := q + 1
+}
+def seqMemWriteOnlyCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemWriteOnly.create.tree.data))
+def seqMemWriteOnly_lowers: Eq (seqIsSome seqMemWriteOnlyCore) true = rfl
+ println("=== seq-core: seqMemWriteOnly (write-only memory: decl + guardless write) ===")
+ println(moduleTreeVLFromSeqCore(seqMemWriteOnly.create.tree))
+
+// --- 39b. 复位域 + 恒真使能（12c 的 Bits 写口形状）：legacy 识别 literal 1 丢掉
+//         `if (1'b1)` 守卫，但仍把所有 clocked line 放在 reset 的 else 里 ⇒ 只剩
+//         `if (!reset)` 外层守卫（I9 的无守卫分支）。 -----------------------------
+
+module seqMemLitEnableRst {
+    input addr = UInt[2]
+    input d = UInt[4]
+    output reg q = UInt[4] init 0
+    output out = UInt[4]
+    let ram = memUInt(4, 4)
+    ram.write(addr, d, Bool.mk(None, literal(1)))
+    let rd = ram.readSync(addr)
+    out := rd
+    q := q + 1
+}
+def seqMemLitEnableRstCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemLitEnableRst.create.tree.data))
+def seqMemLitEnableRst_lowers: Eq (seqIsSome seqMemLitEnableRstCore) true = rfl
+println("=== seq-core: seqMemLitEnableRst (literal-1 enable in a reset domain: guardless write, reset-gated) ===")
+println(moduleTreeVLFromSeqCore(seqMemLitEnableRst.create.tree))
+
+
+// --- 40. 回退：写地址不是自然类型可转的叶子（`addr + 1` 是 legacy binary 节点）。
+//         toCoreAny 只收声明叶子 / tcore / 同类型 mux，绝不 width-coerce（T9）。 --
+
+def seqMemAddrPlusOne(u: UInt[2]): UInt[2] = UInt.mk(None, binary(u.expr, "+", literal(1)))
+
+module seqLegacyMemAddr {
+    input addr = UInt[2]
+    input d = UInt[4]
+    input en = Bool
+    output out = UInt[4]
+    let ram = memUInt(4, 4)
+    ram.write(seqMemAddrPlusOne(addr), d, en)
+    let rd = ram.readSync(addr)
+    out := rd
+}
+def seqLegacyMemAddrCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemAddr.create.tree.data))
+def seqLegacyMemAddr_rejected: Eq (seqIsSome seqLegacyMemAddrCore) false = rfl
+def seqLegacyMemAddr_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemAddr.create.tree)) (moduleTreeVL(seqLegacyMemAddr.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemAddr (unconvertible write address -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemAddr.create.tree))
+
+// --- 41. 回退：内存读出现在表达式里（`q <= ram[addr] + d`）。读只能当“整寄存器
+//         次态”，任何表达式里的读都拒绝（design §4.7.2）。 ----------------------
+
+def seqMemReadExprAssign(r: Expr, ram: Expr, a: Expr, d: Expr): Unit =
+    let _ = createSignalExpr("", regAssign(r, binary(memRead(ram, a), "+", d)));
+    unit
+
+module seqLegacyMemInExpr {
+    input addr = UInt[2]
+    input d = UInt[4]
+    output reg q = UInt[4] init 0
+    let ram = memUInt(4, 4)
+    seqMemReadExprAssign(q.expr, ram.zz_expr, addr.expr, d.expr)
+}
+def seqLegacyMemInExprCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemInExpr.create.tree.data))
+def seqLegacyMemInExpr_rejected: Eq (seqIsSome seqLegacyMemInExprCore) false = rfl
+def seqLegacyMemInExpr_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemInExpr.create.tree)) (moduleTreeVL(seqLegacyMemInExpr.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemInExpr (memory read inside an expression -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemInExpr.create.tree))
+
+// --- 42. 回退：写使能读到域复位名（legacy 把 clocked line 放在 reset else 里，
+//         `else { if (reset) ... }` 永不触发；Stage A 明确拒绝，不打印假守卫）。 --
+
+def seqMemRstEnableWrite(ram: Expr, a: Expr, d: Expr): Unit =
+    let _ = createSignalExpr("", memWrite(ram, a, d, createIn("reset")));
+    unit
+
+module seqLegacyMemRstEnable {
+    input addr = UInt[2]
+    input d = UInt[4]
+    output reg q = UInt[4] init 0
+    let ram = memUInt(4, 4)
+    seqMemRstEnableWrite(ram.zz_expr, addr.expr, d.expr)
+    q := q + 1
+}
+def seqLegacyMemRstEnableCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemRstEnable.create.tree.data))
+def seqLegacyMemRstEnable_rejected: Eq (seqIsSome seqLegacyMemRstEnableCore) false = rfl
+def seqLegacyMemRstEnable_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemRstEnable.create.tree)) (moduleTreeVL(seqLegacyMemRstEnable.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemRstEnable (reset-named write enable -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemRstEnable.create.tree))

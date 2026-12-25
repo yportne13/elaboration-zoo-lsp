@@ -854,6 +854,45 @@ endmodule"#;
     assert!(s.contains("assign cv4 = (p1_ready || cv3);"), "eOr bridge missing: {s}");
     // The Bool->Bits[1] bridge is the `(push_valid)` lift into `cv5`.
     assert!(s.contains("assign cv5 = (push_valid);"), "eWord1 bridge missing: {s}");
+    // ---- Stage A memory twin (docs/hdl-core-memory-slice-design.md §5) ----
+    // The 12a shape (memUInt(8, 64), clocked write, inline sync read) prints
+    // through moduleTreeVLFromSeqCore with ZERO cv temporaries: the sync read
+    // stays INSIDE the always body as a nonblocking pre-edge sample, the
+    // declaration sits between the registers and the assigns, and the write
+    // keeps its guard. Turning "the read is not hoisted" into a text pin.
+    let mem = section(
+        &out,
+        "=== core printer: cvMem (12-memory memWriteRead -> seq core; inline sync read, 0 temps) ===",
+    );
+    let expected_mem = r#"module cvMem (
+  output wire [7:0] out,
+  input wire en,
+  input wire [7:0] d,
+  input wire [7:0] addr,
+  input wire clk
+);
+  reg [7:0] rd;
+  reg [7:0] myRam [0:63];
+  assign out = rd;
+  always @(posedge clk) begin
+    if (en) begin
+      myRam[addr] <= d;
+    end
+    rd <= myRam[addr];
+  end
+endmodule"#;
+    assert_eq!(mem.trim(), expected_mem, "cvMem seq-core text changed: {mem}");
+    // Traps T2/T4: no ANF temp, no continuous read assign - the nonblocking
+    // array read must not leave the clock block.
+    assert!(!mem.contains("cv0"), "a memory read created a cv ANF temp (trap T4): {mem}");
+    assert!(
+        !mem.lines().any(|l| l.trim_start().starts_with("wire ")),
+        "a memory read must not declare an ANF wire (trap T4): {mem}"
+    );
+    assert!(!mem.contains("assign rd ="), "sync read printed as an async assign (trap T2): {mem}");
+    assert!(mem.contains("  reg [7:0] myRam [0:63];\n"), "memory declaration shape changed: {mem}");
+    // I7/T8: memUInt(8, 64) -> 64 words of 8 bits (arg 2 = words, arg 3 = width).
+    assert!(!mem.contains("[0:7];"), "word/width arguments swapped (trap T8): {mem}");
 }
 
 /* ====================================================================

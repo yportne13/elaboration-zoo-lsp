@@ -32,15 +32,16 @@
 
 use std::path::PathBuf;
 
-/// Conservative floor on the number of CORE files (24 measured after the
-/// async-active-low reset branch recognition (docs/hdl-core-fallback-blockers.md
-/// 25): 25-verilog-reset vCntAsync now prints through the seq core with a real
-/// asynchronous reset - negedge rst_n in the sensitivity list - while every
-/// unmodelled reset-gated write still falls back). The gate keeps one file of
-/// slack so a single example's shape change does not fail the build silently. A
-/// drop means a silent regression in the core-first printers; raise it when
-/// coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 23;
+/// Conservative floor on the number of CORE files (25 measured after the
+/// 12-memory Stage A slice (docs/hdl-core-memory-slice-design.md §5): memory is
+/// now registered state in the seq core, so 12-memory's first module
+/// memWriteRead - the last FALLBACK - prints through moduleTreeVLFromSeqCore
+/// with an inline sync read; every unmodelled memory shape still falls back).
+/// The gate keeps one file of slack so a single example's shape change does not
+/// fail the build silently. A drop means a silent regression in the core-first
+/// printers; raise it when coverage improves, never lower it to make the test
+/// pass.
+const CORE_FLOOR: usize = 24;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if

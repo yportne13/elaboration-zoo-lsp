@@ -200,6 +200,7 @@ Declaration text: a small renderer next to `coreVRange`: `"  reg " + range(width
 | I6 | reset branch placement unchanged | a memory write gated by the domain reset name is rejected (legacy puts clocked lines in the reset `else`, so an enable-on-reset write is not reproducible yet) |
 | I7 | cell/word argument order | `words` = arg 2, `width` = arg 3; probe pin `memUInt(8,64) -> reg [7:0] name [0:63]` |
 | I8 | no name collisions | memory names disjoint from sig/reg names and joined to temp collisions |
+| I9 | a memory write is never active while the domain reset is asserted | the legacy always block puts EVERY clocked line in the reset branch's `else`, so a write port in a domain whose reset port exists is implicitly gated by the reset complement; the seq printer reproduces that as an outer `if (!<resetEff>) begin ... end` wrapper (ActiveHigh `!reset`, ActiveLow `rst_n`). A module with memory writes and NO reset port keeps the unguarded legacy text byte-identical (12a). Section 9 records the measurement that forced this invariant, which the first draft of §4.4 missed. |
 
 ### 4.7 Out of scope for the first slice (fallbacks that stay)
 1. **Async read** (`readAsync`, 12b/12d and the existing negative pin `seqLegacyMem` `examples/hdl_seq_core.typort:397-406`): needs a typed memory-read expression plus a declaration slot in `CombCore`, i.e. arms in the ~19 `TExpr` match sites (`cirVL`, `coreVAnf`, `cirReads`, `cirKey`, `coreExprFacts`, `hdl-check*`). Slice B. Keeping `seqLegacyMem` verbatim after A is the honest outcome.
@@ -286,3 +287,67 @@ $env:RUST_MIN_STACK='67108864'; cargo test --tests
 2. Accept a write-only memory with no read? Recommendation: accept and pin - same code path.
 3. Temp-collision policy for a memory literally named `cv0`. Recommendation: fold memory names into `seqVUserNames` (I8).
 4. Whether the 12c Bool cell lands in A or C. Recommendation: C - the model is width-only, but the `reg` (no range) declaration and Bool read-register shape deserve their own pin.
+
+## 9. Implementation log (Stage A)
+
+Appended after each sub-step, so partial progress is recoverable. All numbers below were measured on this worktree with the pinned MSVC linker (`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER`).
+
+### 9.1 Model reshape (`hdl-seq-core.typort`) — done
+
+- Added `SeqMem { name, words, width }`, `SeqMemWrite { mem, addr, data, enable }` and `enum SeqNextBody { seqNextExpr(value), seqNextMemRead(mem, addr) }`; `SeqNext.body` is now a `SeqNextBody`, `SeqCore` gained `mems` + `mwrite`, `SeqUpdKind` gained `seqUpdMemRead(mem, addr)`. Every `SeqNext.body` call site was converted: `seqNextExprOf`/`seqNextMemReadOf` (equation construction), `seqNextBodyReads` (used by `seqNextReadsClean`/`seqNextRefsDeclared`), `seqVAlwaysBody` (printer). `seqRstValOf`/`seqUpdApplyBox` got explicit `seqUpdMemRead -> None` arms (a read update can never be a reset branch or an expression fold step).
+- Model invariant enforced in the TYPE: a memory read is a STATEMENT form, not a `TExpr`, so the remark in §4.1 holds by construction — no pass can ANF it.
+
+### 9.2 Reader passes 0/1/2 — done
+
+- Pass 0 `seqScanMems`: `createMem(name, words, width)` -> `SeqMem`; rejects non-ground/zero `words`, non-ground/1-bit `width`, duplicate names. Pass 1 `seqScanMemWrites`: FLAT `memWrite` only; memory must be declared, `addr`/`data` convert through the new `toCoreAny`, data natural width == cell width, enable `hBool` and not a reset-name read. Pass 2: `seqUpdKindOf` gained exactly one shape (whole-register RHS `memRead(knownMem, addr)` with matching `hBits` register width) and `toCore` stays memRead-free; `seqNextOf` rejects a read update unless it is the register's ONLY, UNCONDITIONAL update.
+- `createMem`/`memWrite` removed from `seqStmtRejected`; `seqCombStep` skips them (`seqMemStateStep`) exactly like register declarations, so `seqCombOf` no longer flips `supported=false`.
+- **Measured** (`target/mem-probe/m1.typort` = `12-memory.typort` + `lowerSeqCore`/`moduleTreeVLFromSeqCore` tail):
+  `LOWEROK|1` for `memWriteRead`, and the seq text body (`reg [7:0] rd;` / `reg [7:0] myRam [0:63];` / `assign out = rd;` / one `always @(posedge clk)` with `if (en) begin myRam[addr] <= d; end` then `rd <= myRam[addr];`) is byte-identical to the legacy text; only the HEADER port order differs (canonical reversed declaration order `out,en,d,addr,clk` vs legacy source order `addr,d,en,out,clk`). The header is the seq printer's established canonical order, pinned exactly by the pre-existing `core_printer_prints_a_stream_pipe_through_the_seq_core` test, so Stage A does not change it (lead decision 2026-12-25).
+
+### 9.3 Printer + I9 reset guard — done, measured
+
+- Declarations: `seqVMemInners` reuses the legacy `memDeclLine` renderer, emitted between the register declarations and the assigns (legacy order).
+- Always body: writes first in source order (`if (<en>) begin ... end` / guardless when the enable is the literal 1), then the per-register next lines; a memory read prints INLINE as `rd <= mem[addr];` (or `rd <= (<rst> ? rd : mem[addr]);`) and never calls `coreVAnf`.
+- **I9 (new, measured):** legacy `clockedBlockVL` puts ALL clocked lines — including `memWrite` — inside the reset branch's `else` (verified in `hdl-verilog.typort:1762-1774`). Printing a write unguarded in a reset domain would fire it while reset is asserted, i.e. a silent behaviour change after reset release (memory contents differ). The seq printer therefore wraps every write in `if (!<resetEff>) begin ... end`. 12a has no reset port, so its write text stays guard-free and body-byte-identical.
+- Still red at this sub-step: negative pins, reset-case pin, `examples/hdl_core_printer.typort` `cvMem` twin, coverage row/doc — all below.
+
+### 9.4 Pins (examples + tests) — done, measured
+
+- `examples/hdl_seq_core.typort` gained six Stage-A cases, every one with an rfl proof:
+  - 37 `seqMemWriteRead` (the 12a shape: `memUInt(8, 64)`, clocked write, `readSync`) — `_lowers`;
+  - 38 `seqMemResetRead` (init register forces a reset port: guarded write + `rd <= (reset ? rd : ram[addr])`);
+  - 39 `seqMemWriteOnly` (write-only memory, no read register, no reset port: declaration + guardless write);
+  - 39b `seqMemLitEnableRst` (literal-1 enable in a reset domain: guardless but reset-gated);
+  - 40 `seqLegacyMemAddr` (`ram[(addr + 1)]` write address: `toCoreAny` rejects the legacy `binary` node);
+  - 41 `seqLegacyMemInExpr` (memory read inside an expression: rejected, no guessed operand);
+  - 42 `seqLegacyMemRstEnable` (write enable reads the domain reset name: rejected). The last three plus the pre-existing 23 `seqLegacyMem` (async read) carry both `_rejected` (rfl false, `lowerSeqCore = None`) and `_fallsBack` (`moduleTreeVLFromSeqCore == moduleTreeVL` verbatim) proofs; if any of them started lowering, the example would stop typechecking and the 49-example gate would fail loudly.
+- `tests/hdl_seq_core_tests.rs`: the old single memory-fallback test became `seq_core_pins_the_memory_slice_and_its_legacy_fallbacks` (same suite size 38). It pins the EXACT 12a text, the exact reset-domain text, the exact write-only text and the exact literal-enable/reset text, and for 12a additionally computes the BODY differential (everything after `);`) against `moduleTreeVL` of the same tree and asserts it is byte-identical. The header is pinned separately with a comment: seq canonical reversed declaration order `out,en,d,addr,clk`; legacy source order `addr,d,en,out,clk` is not reproduced. It also asserts: exactly one always block, no `wire` line in the 12a module (no `cv` temp), no `assign rd =` (read not hoisted), the read line sits inside the always block, the declaration order regs -> mems -> assigns, guarded write text, hold-through-reset read ternary, no clear of the read register, and each negative module's LEGACY text shape (source-order header for the addr case, `ram[(addr + 1)]`, `q <= (ram[addr] + d)`, the nested reset/enable guard) with zero `cv` tokens.
+- `examples/hdl_core_printer.typort` gained `cvMem` (same 12a shape printed through `moduleTreeVLFromSeqCore`) and `tests/hdl_core_printer_tests.rs` pins its exact text + "no `cv` ANF temp, no `wire` line, no `assign rd =`, `[0:63]` (args 2/3 of createMem, not factory order)" (same suite size 35). This is trap T4 (read not hoisted) as a test.
+
+### 9.5 Coverage — done, measured
+
+`cargo test --test hdl_core_coverage_tests -- --nocapture` -> `1 passed; 0 failed`;
+`TOTALS: 28 files -> CORE 25, FALLBACK 0, SKIP 3`; the 12-memory row is
+`CORE | FALLBACK | CORE | comb core: core == legacy; seq temps: 0` (the comb printer still rejects the bare register declaration, the seq path owns the module; zero ANF temps is correct - the 12a body has no compound node).
+`CORE_FLOOR` raised 23 -> 24 (measured 25, one file of slack); `docs/hdl-core-printer-coverage.md` gained the matching section.
+
+### 9.7 Gates — measured
+
+All measurements on this worktree with the pinned MSVC linker (`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER`):
+
+- `cargo build --features l13a --bin l13a` -> Ok (8-10 s incremental).
+- `cargo test --lib` -> **1077 passed; 0 failed; 13 ignored** (935 s; the first run after the reshape exposed a REAL classic-engine type error, see 9.7a).
+- `cargo test --test hdl_seq_core_tests` -> **38 passed; 0 failed** (43.6 s; the memory pin test is one of them, suite size unchanged).
+- `cargo test --test hdl_core_printer_tests` -> **35 passed; 0 failed** (153.2 s; suite size unchanged).
+- `cargo test --test hdl_core_coverage_tests -- --nocapture` -> **1 passed; 0 failed**; `TOTALS: 28 files -> CORE 25, FALLBACK 0, SKIP 3` (59.1 s); 12-memory row `CORE | FALLBACK | CORE | comb core: core == legacy; seq temps: 0`.
+- `cargo test --test hdl_l13a_examples_gate` -> **1 passed; 0 failed** (47.3 s; 49 examples, includes the new Stage-A example modules).
+- `cargo build --features l13-ref --lib` -> Ok (8.0 s).
+- `cargo test --tests` (155 suites): `cargo test --tests --no-run` compiled ALL **155 test executables** (measured: 155 `Executable` lines), so every suite builds; the full run itself was still going after ~35 min on the shared machine (other slices' cargo jobs contend for the target lock) and was killed to free the lock. Every test target touched by this slice is green individually (lib + the four HDL suites above); the delegating agent re-runs the full `cargo test --tests` as independent verification. No Rust source file changed in this slice, so the only cross-suite surface is the prelude, which `--lib` type-checks in BOTH engines.
+
+### 9.7a One real regression caught by the lib gate (worth keeping in mind)
+
+The reshape first passed L13a but broke the CLASSIC L13 prelude: `prelude_tests::test_prelude_typecheck` reported `can't unify: expected Boolean, find (mems': List[SeqMem]) -> Boolean`. Root cause: the classic L13 parser does not accept a juxtaposition application as the RIGHT operand of `&&` (`a && f t`), while L13a does. The offending conjunct `seqMemsDeclOK t` was rewritten to the parenthesised call form `seqMemsDeclOK(t)` (all new Boolean conjuncts now use that form); the classic prelude then type-checked and `--lib` went green. Lesson for future prelude edits: run BOTH engines before declaring a prelude change green - L13a accepting it is not enough.
+
+### 9.6 The lead's follow-up check (memory write + reset domain, no register update) — answered by construction
+
+`SeqCore` is only produced when the module has >= 1 register and `seqRegsHaveUpd` holds, so every printed always block owns at least one next equation. `seqAssembleCore` computes `hasRst = seqAnyInit regs || rsts non-empty` and `seqNextResetOf` gives EVERY equation a `SeqReset` exactly when `hasRst`; the printer's `seqVHasRst S.next` (reset port + sensitivity list) and the write guard use that same field. So the reset port and the `if (!<resetEff>)` write guard can never disagree; a core with memory writes and no reset port prints unguarded writes exactly like legacy (no init lines -> no reset branch in `clockedBlockVL` either). No extra rejection is needed.

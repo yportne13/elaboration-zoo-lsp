@@ -465,3 +465,23 @@ println("=== core printer: cvCounterGated (counterInc(4, en) -> typed ops -> seq
 println(moduleTreeVLFromSeqCore(cvCounterGated.create.tree))
 println("=== core printer: cvCounterLegacyBody (raw legacy counter body -> legacy fallback) ===")
 println(moduleTreeVLFromCore(cvCounterLegacyBody.create.tree))
+
+// 14. 内存（12-memory 首模块 `memWriteRead` 的同款）：Stage A 把内存当作和寄存器
+//     同级的“带专用语句的状态”：createMem 声明、memWrite 写口、同步读是**整寄存器
+//     次态**这一种语句形态，所以读打印在 always 块内（非阻塞 pre-edge 采样），绝不
+//     被 ANF 提升成 always 块外的组合读（那会改变 read-during-write 的时序），也绝不
+//     折叠成寄存器堆（会丢失数组地址）。写口保留 guard。本模块的 canonical 文本里
+//     一个 `cv` 临时 wire 都不该出现 —— 把“读不提升”的不变量变成测试。
+module cvMem {
+    input addr = UInt[8]
+    input d = UInt[8]
+    input en = Bool
+    output out = UInt[8]
+    let myRam = memUInt(8, 64)
+    myRam.write(addr, d, en)
+    let rd = myRam.readSync(addr)
+    out := rd
+}
+
+println("=== core printer: cvMem (12-memory memWriteRead -> seq core; inline sync read, 0 temps) ===")
+println(moduleTreeVLFromSeqCore(cvMem.create.tree))

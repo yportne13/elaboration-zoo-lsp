@@ -2285,6 +2285,67 @@ def toCore[t: HType](e: Expr): Option[TExpr t] =
         case hSInt(w) => toCoreSInt[w] e
     }
 
+/// Merge two NATURAL-TYPE boxes into an eMux; both branches must have the same
+/// HType (a mux of a Bits[8] and a Bool has no common type and rejects).
+def muxAny(c: TExpr hBool, tv: Option[CoreBox], fv: Option[CoreBox]): Option[CoreBox] = match tv {
+    case None => None
+    case Some(a) => match fv {
+        case None => None
+        case Some(b) => match hTypeDecEq a.ty b.ty {
+            case no(_) => None
+            case yes(h) => Some (corePack (eMux c a.expr (castTExprR h b.expr)))
+        }
+    }
+}
+
+/// Natural-type conversion for ERASED Expr slots (a memory write port's
+/// address / data): no expected width exists, so a declaration leaf keeps ITS
+/// OWN natural type from the node — hBits w for the Bits/UInt width forms,
+/// hSInt w for the SInt forms, hBool for the Bool forms — and nothing is ever
+/// resized into another width (trap T9). `tcore` passes through, a `mux`
+/// recurses when both branches share one HType, and every other node is None:
+/// the module then falls back to the legacy printer, never a guessed operand.
+/// `literal` / `sizedLiteral` are deliberately NOT leaves: they carry no
+/// declared natural type, and lowering one into a Bool would silently change
+/// an address (the legacy printer renders the literal's real value).
+def toCoreAny(e: Expr): Option[CoreBox] = match e {
+    case tcore(box) => Some box
+    case mux(c, tv, fv) => match toCoreBool c {
+        case None => None
+        case Some(x) => muxAny x (toCoreAny tv) (toCoreAny fv)
+    }
+    // Bool declarations (1-bit leaves).
+    case create(n) => Some (corePack (eVar[hBool] n))
+    case createIn(n) => Some (corePack (eVar[hBool] n))
+    case createOut(n) => Some (corePack (eVar[hBool] n))
+    case createInOut(n) => Some (corePack (eVar[hBool] n))
+    case createReg(n) => Some (corePack (eVar[hBool] n))
+    case createOutReg(n) => Some (corePack (eVar[hBool] n))
+    // Bits / UInt width declarations (legacy Expr shares one width form).
+    case createWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createInWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createOutWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createInOutWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createRegWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createRegWidthInit(n, w, _) => Some (corePack (eVar[hBits w] n))
+    case createRegWidthCd(n, w, _) => Some (corePack (eVar[hBits w] n))
+    case createRegWidthInitCd(n, w, _, _) => Some (corePack (eVar[hBits w] n))
+    case createOutRegWidth(n, w) => Some (corePack (eVar[hBits w] n))
+    case createOutRegWidthInit(n, w, _) => Some (corePack (eVar[hBits w] n))
+    // SInt declarations keep their signed kind (no width coercion).
+    case createSIntWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntInWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntOutWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntInOutWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntRegWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntRegWidthInit(n, w, _) => Some (corePack (eVar[hSInt w] n))
+    case createSIntRegWidthCd(n, w, _) => Some (corePack (eVar[hSInt w] n))
+    case createSIntRegWidthInitCd(n, w, _, _) => Some (corePack (eVar[hSInt w] n))
+    case createSIntOutRegWidth(n, w) => Some (corePack (eVar[hSInt w] n))
+    case createSIntOutRegWidthInit(n, w, _) => Some (corePack (eVar[hSInt w] n))
+    case _ => None
+}
+
 /// Legacy name kept for the Bool operator helpers.
 def tboolOf(e: Expr): Option[TExpr hBool] = toCoreBool e
 

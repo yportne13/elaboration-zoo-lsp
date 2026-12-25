@@ -53,13 +53,21 @@ fn output() -> String {
 
 /// Text of one printed case, from its `=== ...` title up to the next title.
 fn section(out: &str, title: &str) -> String {
-    out.split(title)
+    let raw = out
+        .split(title)
         .nth(1)
         .unwrap_or_else(|| panic!("section {title:?} missing from output:\n{out}"))
         .split("=== seq-core:")
         .next()
-        .unwrap()
-        .to_string()
+        .unwrap();
+    // Elaboration check warnings (`[hdl][warning] ...` / `[typort][warning] ...`)
+    // are diagnostics printed BEFORE the next case's title, not datapath text:
+    // they must not become part of a pinned Verilog section (the coverage report
+    // strips them the same way).
+    raw.lines()
+        .filter(|l| !l.starts_with("[hdl][warning]") && !l.starts_with("[typort][warning]"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
@@ -590,13 +598,182 @@ fn seq_core_lowers_a_one_bit_width_output_reg_with_init() {
     assert_eq!(s.matches("q1 <=").count(), 1, "one assignment per register: {s}");
 }
 
-// ---------------- Seq-3: the fallback list stays verbatim ----------------
+// --------------- Stage A: memory as registered state (design §4/§5) ---------------
 
-/// mem (createMem/memWrite/memRead) is outside the slice: legacy text, no core
-/// temporaries.
+/// Module BODY: the text after the header's `);` line. Used for the 12a
+/// differential pin: the seq canonical header is a DIFFERENT (reversed
+/// declaration) port order than legacy, so the two texts can never be equal
+/// byte-for-byte; everything from `);` on must be byte-identical.
+fn body_of(s: &str) -> &str {
+    let i = s.find(");\n").expect("module header terminator missing");
+    &s[i + 3..]
+}
+
+/// Stage A pins, all measured through the real elaborator:
+///
+/// POSITIVE (design §5): the 12a shape (memUInt(8, 64), clocked write, inline
+/// sync read) lowers through lowerSeqCore (rfl-proven Some in the example) and
+/// prints the legacy BODY verbatim: reg [7:0] rd;, reg [7:0] myRam [0:63];,
+/// assign out = rd;, ONE always @(posedge clk) containing
+/// if (en) begin / myRam[addr] <= d; / end then rd <= myRam[addr];. The
+/// HEADER is the seq printer's canonical reversed-declaration order; legacy
+/// source order is NOT reproduced (recorded in the design doc §9.2, lead
+/// decision). The read is NOT hoisted: no ANF temp and no `assign rd = ...`
+/// exists, so the nonblocking pre-edge sample stays inside the clock block.
+///
+/// RESET (the design's one SILENT risk, plus invariant I9): an init-less read
+/// register in a domain whose reset port exists prints the hold ternary
+/// rd <= (reset ? rd : mem[addr]);, and EVERY memory write in such a domain is
+/// guarded by the reset complement (if ((!reset) && (en)) begin), because
+/// legacy emits all clocked lines in the reset branch's else.
+///
+/// NEGATIVE (verbatim legacy fallback, proven by rfl in the example): async
+/// read (seqLegacyMem), unconvertible write address (seqLegacyMemAddr), memory
+/// read inside an expression (seqLegacyMemInExpr), and a reset-named write
+/// enable (seqLegacyMemRstEnable).
 #[test]
-fn seq_core_falls_back_to_legacy_for_a_memory() {
+fn seq_core_pins_the_memory_slice_and_its_legacy_fallbacks() {
     let out = output();
+
+    // ---- positive: 12a shape, exact text + body byte-identical to legacy ----
+    let s = section(&out, "=== seq-core: seqMemWriteRead (12a: clocked write + inline sync read) ===");
+    let expected = r#"module seqMemWriteRead (
+  output wire [7:0] out,
+  input wire en,
+  input wire [7:0] d,
+  input wire [7:0] addr,
+  input wire clk
+);
+  reg [7:0] rd;
+  reg [7:0] myRam [0:63];
+  assign out = rd;
+  always @(posedge clk) begin
+    if (en) begin
+      myRam[addr] <= d;
+    end
+    rd <= myRam[addr];
+  end
+endmodule"#;
+    assert_eq!(s.trim(), expected, "12a seq-core text changed: {s}");
+    // Port/memory argument order comes from createMem(name, words, width) args
+    // 2/3, i.e. memUInt(8, 64) -> `[0:63]` cells of 8 bits (I7 / trap T8); the
+    // declaration slot sits between the register declarations and the assigns
+    // (I2), and the write keeps its guard (I3 / trap T6).
+    assert!(s.contains("  reg [7:0] myRam [0:63];\n"), "memory declaration shape changed: {s}");
+    let reg_decl = s.find("  reg [7:0] rd;\n").expect("read register declaration missing");
+    let mem_decl = s.find("  reg [7:0] myRam [0:63];\n").expect("memory declaration missing");
+    let assign = s.find("  assign out = rd;\n").expect("comb assign missing");
+    assert!(reg_decl < mem_decl && mem_decl < assign, "declaration order changed: {s}");
+    assert!(s.contains("    if (en) begin\n      myRam[addr] <= d;\n    end\n"), "guarded write missing: {s}");
+    // The sync read is INLINE in the always block: never an ANF temp, never a
+    // continuous assign (traps T2/T4). "No cv temp" is the invariant as a test.
+    assert!(s.contains("    rd <= myRam[addr];\n"), "inline sync read missing: {s}");
+    assert_eq!(s.matches("always @").count(), 1, "exactly one always block: {s}");
+    assert!(!s.contains("assign rd ="), "sync read printed as an async assign (trap T2): {s}");
+    assert!(
+        !s.lines().any(|l| l.trim_start().starts_with("wire ")),
+        "a memory read must not allocate an ANF temp (trap T4): {s}"
+    );
+    let block = s.find("always @(posedge clk)").expect("always block missing");
+    let read = s.find("rd <= myRam[addr];").expect("sync read missing");
+    assert!(block < read, "sync read must stay inside the always block: {s}");
+    // Body differential vs the legacy printer of the SAME tree: byte-identical.
+    let legacy = section(&out, "=== seq-core: seqMemWriteRead (legacy reference text for the same tree) ===");
+    assert_eq!(
+        body_of(s.trim()).trim_end(),
+        body_of(legacy.trim()).trim_end(),
+        "12a BODY is no longer byte-identical to legacy:\nseq:\n{s}\nlegacy:\n{legacy}"
+    );
+    assert!(
+        !body_of(s.trim()).contains("reset ?") && !body_of(s.trim()).contains("input wire reset"),
+        "12a has no init register: no reset port / ternary may appear: {s}"
+    );
+
+    // ---- positive: reset domain, guarded write + hold-through-reset read ----
+    let r = section(&out, "=== seq-core: seqMemResetRead (memory in a reset domain: guarded write + hold read) ===");
+    let expected_rst = r#"module seqMemResetRead (
+  output wire [3:0] out,
+  input wire en,
+  input wire [3:0] d,
+  input wire [3:0] addr,
+  output reg [3:0] q,
+  input wire clk,
+  input wire reset
+);
+  reg [3:0] rd;
+  reg [3:0] ram [0:7];
+  assign out = rd;
+  wire [3:0] cv0;
+  assign cv0 = ($unsigned(q) + $unsigned(4'd1));
+  always @(posedge clk or posedge reset) begin
+    if ((!reset) && (en)) begin
+      ram[addr] <= d;
+    end
+    q <= (reset ? 4'd0 : cv0);
+    rd <= (reset ? rd : ram[addr]);
+  end
+endmodule"#;
+    assert_eq!(r.trim(), expected_rst, "reset-domain memory text changed: {r}");
+    // I9: the write is gated by the reset COMPLEMENT (legacy puts every clocked
+    // line in the reset else), and the init-less read register HOLDS through
+    // reset instead of being cleared (the design's one silent risk).
+    assert!(r.contains("    if ((!reset) && (en)) begin\n      ram[addr] <= d;\n    end\n"), "reset guard missing: {r}");
+    assert_eq!(r.matches("rd <= (reset ? rd : ram[addr]);").count(), 1, "hold-through-reset read ternary missing: {r}");
+    assert!(!r.contains("rd <= (reset ? 4'd0"), "the memory read register must never be cleared: {r}");
+    assert_eq!(r.matches("or posedge reset").count(), 1, "reset edge must be in the sensitivity list: {r}");
+
+    // ---- positive: write-only memory (no read register, no reset port) ----
+    let w = section(&out, "=== seq-core: seqMemWriteOnly (write-only memory: decl + guardless write) ===");
+    let expected_w = r#"module seqMemWriteOnly (
+  input wire en,
+  input wire [3:0] d,
+  input wire [1:0] addr,
+  output reg [3:0] q,
+  input wire clk
+);
+  reg [3:0] ram [0:3];
+  wire [3:0] cv0;
+  assign cv0 = ($unsigned(q) + $unsigned(4'd1));
+  always @(posedge clk) begin
+    if (en) begin
+      ram[addr] <= d;
+    end
+    q <= cv0;
+  end
+endmodule"#;
+    assert_eq!(w.trim(), expected_w, "write-only memory text changed: {w}");
+    assert!(!w.contains("or posedge reset"), "write-only domain has no init: no reset port: {w}");
+
+    // ---- positive: literal-1 enable in a reset domain: guardless but reset-gated ----
+    let g = section(&out, "=== seq-core: seqMemLitEnableRst (literal-1 enable in a reset domain: guardless write, reset-gated) ===");
+    let expected_g = r#"module seqMemLitEnableRst (
+  output wire [3:0] out,
+  input wire [3:0] d,
+  input wire [1:0] addr,
+  output reg [3:0] q,
+  input wire clk,
+  input wire reset
+);
+  reg [3:0] rd;
+  reg [3:0] ram [0:3];
+  assign out = rd;
+  wire [3:0] cv0;
+  assign cv0 = ($unsigned(q) + $unsigned(4'd1));
+  always @(posedge clk or posedge reset) begin
+    if (!reset) begin
+      ram[addr] <= d;
+    end
+    q <= (reset ? 4'd0 : cv0);
+    rd <= (reset ? rd : ram[addr]);
+  end
+endmodule"#;
+    assert_eq!(g.trim(), expected_g, "guardless reset-domain memory text changed: {g}");
+    // The redundant `if (1'b1)` guard is dropped (legacy does the same), but the
+    // reset gate REMAINS: an assert is never active while reset is asserted (I9).
+    assert!(!g.contains("if (1'b1)"), "redundant literal guard must be dropped: {g}");
+    assert!(g.contains("    if (!reset) begin\n      ram[addr] <= d;\n    end\n"), "reset complement guard missing: {g}");
+
+    // ---- negative 1: async read (the existing negative pin) stays verbatim ----
     let s = section(&out, "=== seq-core: seqLegacyMem (mem -> legacy fallback) ===");
     assert!(s.contains("module seqLegacyMem ("), "header missing: {s}");
     assert!(s.contains("  reg [3:0] ram [0:3];\n"), "legacy mem declaration missing: {s}");
@@ -604,6 +781,28 @@ fn seq_core_falls_back_to_legacy_for_a_memory() {
     assert!(s.contains("  assign rd = ram[addr];\n"), "legacy mem read missing: {s}");
     assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
     assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
+
+    // ---- negative 2: unconvertible write address -> verbatim legacy ----
+    let a = section(&out, "=== seq-core: seqLegacyMemAddr (unconvertible write address -> legacy fallback) ===");
+    assert!(a.contains("module seqLegacyMemAddr ("), "header missing: {a}");
+    // Legacy source-order header => the text really is the legacy printer.
+    assert!(a.contains("  input wire [1:0] addr,\n  input wire [3:0] d,\n  input wire en,\n  output wire [3:0] out,\n"), "legacy header order missing (not a fallback): {a}");
+    assert!(a.contains("      ram[(addr + 1)] <= d;\n"), "legacy write text missing: {a}");
+    assert!(!a.contains("cv"), "core temp leaked into fallback: {a}");
+
+    // ---- negative 3: memory read inside an expression -> verbatim legacy ----
+    let e = section(&out, "=== seq-core: seqLegacyMemInExpr (memory read inside an expression -> legacy fallback) ===");
+    assert!(e.contains("module seqLegacyMemInExpr ("), "header missing: {e}");
+    assert!(e.contains("      q <= (ram[addr] + d);\n"), "legacy expression read missing: {e}");
+    assert!(e.contains("    if (reset) begin\n      q <= 0;\n    end else begin\n"), "legacy reset branch missing: {e}");
+    assert!(!e.contains("reset ?"), "canonical reset ternary leaked into fallback: {e}");
+    assert!(!e.contains("cv"), "core temp leaked into fallback: {e}");
+
+    // ---- negative 4: reset-named write enable -> verbatim legacy ----
+    let z = section(&out, "=== seq-core: seqLegacyMemRstEnable (reset-named write enable -> legacy fallback) ===");
+    assert!(z.contains("module seqLegacyMemRstEnable ("), "header missing: {z}");
+    assert!(z.contains("      if (reset) begin\n        ram[addr] <= d;\n      end"), "legacy nested reset/enable guard missing: {z}");
+    assert!(!z.contains("cv"), "core temp leaked into fallback: {z}");
 }
 
 /// A partial-write value whose width does not match the addressed range is

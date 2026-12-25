@@ -669,7 +669,6 @@ Pins (`tests/hdl_core_printer_tests.rs`, `tests/hdl_seq_core_tests.rs`):
 ### Verification
 
 ```text
-```text
 cargo build --features l13a --bin l13a                   -> Ok (pinned MSVC linker)
 cargo test --test hdl_core_coverage_tests -- --nocapture -> 1 passed; 0 failed; totals 28 -> CORE 24 / FALLBACK 1 / SKIP 3
 cargo test --test hdl_seq_core_tests                     -> 38 passed; 0 failed
@@ -678,7 +677,98 @@ cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed (
 cargo test --lib                                         -> 1077 passed; 0 failed; 13 ignored
 cargo test --tests                                       -> 155 suites, all ok (test result: ok x155)
 ```
+
+---
+
+## Update 2026-12-25 (12-memory Stage A: memory as registered state; task-41)
+
+The last FALLBACK is gone. `12-memory`'s first module `memWriteRead` now prints through
+`moduleTreeVLFromSeqCore`: memories became registered STATE in the SeqCore model
+(`docs/hdl-core-memory-slice-design.md` §4/§5) — `createMem` declarations, clocked
+`memWrite` ports, and a sync read that is only ever a WHOLE-REGISTER next value, so it
+prints INLINE as `rd <= mem[addr]` inside the one always block and is never ANF'd into a
+combinational array read (trap T4). Every unmodelled memory shape still falls back
+verbatim: async read, unconvertible operands, read inside an expression, when-wrapped
+writes, reset-named write enables, SInt/Bool cells (1-bit cells cannot even be kind
+distinguished at `createMem`).
+
+Measured totals (2026-12-25):
+
 ```
+28 files -> CORE 25, FALLBACK 0, SKIP 3
+```
+
+- CORE (25): `02 03 04 05 06 07 08 10 11 12 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28`
+- FALLBACK (0)
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 23` to
+`CORE >= 24` (measured 25, one file of slack; never lowered).
+
+### Changed row
+
+| file | was | now | why |
+|---|---|---|---|
+| 12-memory | FALLBACK | CORE (seq) | `memWriteRead` prints `reg [7:0] rd;` / `reg [7:0] myRam [0:63];` / `assign out = rd;` / one `always @(posedge clk)` with `if (en) begin myRam[addr] <= d; end` then `rd <= myRam[addr];` — 0 ANF temps (the body has no compound node), and the read never leaves the clock block |
+
+### Text note (deliberate, not drift)
+
+The seq canonical header is the core sig list's REVERSED declaration order
+(`module memWriteRead (` / `output wire [7:0] out,` / `input wire en,` / ... / `input wire clk`),
+while legacy `moduleTreeVL` prints source order. Stage A does NOT change that canonical
+order — it is pinned exactly by the pre-existing
+`core_printer_prints_a_stream_pipe_through_the_seq_core` test — so the 12a pin asserts
+"BODY (everything after `);`) byte-identical to legacy" and pins the header separately.
+Recorded in the design doc §9.2/§9.4 so nobody later mistakes it for drift.
+
+### Invariant I9 (new: memory writes in reset domains)
+
+Legacy `clockedBlockVL` puts EVERY clocked line — including `memWrite` — in the reset
+branch's `else`. A memory write in a domain whose reset port exists is therefore gated by
+the reset complement; printing it unguarded would fire it while reset is asserted, i.e. a
+silent behaviour change in the memory contents after reset release. The seq printer
+wraps every such write in `if (!<resetEff>) begin ... end` (ActiveHigh `!reset`, ActiveLow
+`rst_n`), and the init-less read register gets the hold ternary
+`rd <= (reset ? rd : mem[addr])`. This is a new invariant (design doc §4.6 I9), not a
+fallback. The 12a module has no reset port, so its write text stays guard-free and its
+body stays byte-identical.
+
+### New pinned regression coverage
+
+| module | printer | pinned text / pin |
+|---|---|---|
+| `seqMemWriteRead` | seq (`moduleTreeVLFromSeqCore`) | exact full text; BODY byte-identical to legacy; no `cv` temp / no `wire` line; read inline inside the one always block; declaration order regs -> mems -> assigns |
+| `seqMemResetRead` | seq | exact: `if ((!reset) && (en)) begin` / `ram[addr] <= d;` / `end`, `rd <= (reset ? rd : ram[addr]);`, never `rd <= (reset ? 4'd0 ...)` |
+| `seqMemWriteOnly` | seq | exact: declaration-only memory + guardless write, no reset port |
+| `seqMemLitEnableRst` | seq | exact: literal-1 enable -> no `if (1'b1)`, but still `if (!reset)` reset gate |
+| `seqLegacyMem` | legacy | async read (`assign rd = ram[addr]`) stays verbatim |
+| `seqLegacyMemAddr` | legacy | unconvertible write address (`ram[(addr + 1)]`) stays verbatim |
+| `seqLegacyMemInExpr` | legacy | memory read inside an expression (`q <= (ram[addr] + d)`) stays verbatim |
+| `seqLegacyMemRstEnable` | legacy | reset-named write enable stays verbatim |
+| `cvMem` | seq (`moduleTreeVLFromSeqCore`) | exact 12a text, NO `cv` ANF temp ("read not hoisted" as a test) |
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                   -> Ok (pinned MSVC linker)
+cargo test --test hdl_core_coverage_tests -- --nocapture -> 1 passed; 0 failed; totals 28 -> CORE 25 / FALLBACK 0 / SKIP 3
+cargo test --test hdl_seq_core_tests                     -> 38 passed; 0 failed
+cargo test --test hdl_core_printer_tests                 -> 35 passed; 0 failed
+cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed (49 examples)
+cargo test --lib                                         -> 1077 passed; 0 failed; 13 ignored
+cargo test --tests                                       -> 155 suites, all ok
+cargo build --features l13-ref --lib                     -> Ok
+```
+
+One parser gotcha worth recording: the classic L13 engine does not accept a
+juxtaposition application as the RIGHT operand of the Boolean conjunction the way
+L13a does (the conjunct typed as expected Boolean but found a function value).
+The classic `L13_namespace::prelude_tests::test_prelude_typecheck` caught it
+immediately (cannot unify: expected Boolean, found a `(List[SeqMem]) -> Boolean`
+function), and the conjunct was rewritten to the parenthesised call form
+`seqMemsDeclOK(t)`; the prelude then type-checked in both engines. Every Boolean
+conjunct in this slice uses the parenthesised call form for that reason.
+
 ---
 
 ## Update 2026-12-25 (25-verilog-reset: async active-low reset -> SeqReset; task-39)
