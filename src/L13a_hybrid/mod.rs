@@ -532,7 +532,7 @@ impl Subst {
     /// force、头部精化值已 wrap，旧条目对它是恒等；比该条目更新的解恰好
     /// 借此对解值生效），由 force 在读点推开。未命中 None。
     pub(crate) fn lookup_hit(self: &Rc<Self>, x: Lvl) -> Option<Val> {
-        let mut cur = self.head.clone();
+        let mut cur = self.head.as_deref();
         while let Some(e) = cur {
             if e.lvl == x {
                 return Some(if !Self::mentions_level(&e.val, self) {
@@ -541,7 +541,7 @@ impl Subst {
                     Val::VSub(Rc::new(e.val.clone()), self.clone())
                 });
             }
-            cur = e.next.clone();
+            cur = e.next.as_deref();
         }
         None
     }
@@ -721,12 +721,12 @@ impl Subst {
 
     /// x 是否已有解（旧 `pm_def(x).is_none()` 的否定形式）。
     pub(crate) fn has(&self, x: Lvl) -> bool {
-        let mut cur = self.head.clone();
+        let mut cur = self.head.as_deref();
         while let Some(e) = cur {
             if e.lvl == x {
                 return true;
             }
-            cur = e.next.clone();
+            cur = e.next.as_deref();
         }
         false
     }
@@ -1698,7 +1698,7 @@ impl Infer {
                         // P5 跨 meta 环守卫：同一 meta 已在展开栈上 ⇒ 环。
                         // 返回卡住的 Flex（与 fuel 耗尽的降级同形），把
                         // "靠 fuel 兜底"变成确定性的有界终止。
-                        if self.meta_expanding.borrow().contains(&m) {
+                        if self.meta_expanding.borrow().iter().any(|x| *x == m) {
                             if LOOP_DEBUG.load(Ordering::Relaxed) {
                                 eprintln!("  force meta cycle at {}", m.0);
                             }
@@ -1716,10 +1716,12 @@ impl Infer {
                             None => self.v_app_sp(decl, t_solved, sp),
                         };
                         let out = self.force(decl, applied);
-                        // 展开完成：弹出本次压栈的条目（rposition 容错嵌套）
+                        // 展开完成：弹出本次压栈的条目（LIFO 快路径 O(1) swap/pop，避免 Vec::remove 整体搬移）
                         let mut st = self.meta_expanding.borrow_mut();
-                        if let Some(i) = st.iter().rposition(|x| *x == m) {
-                            st.remove(i);
+                        if st.last() == Some(&m) {
+                            st.pop();
+                        } else if let Some(i) = st.iter().rposition(|x| *x == m) {
+                            st.swap_remove(i);
                         }
                         drop(st);
                         out
@@ -1795,6 +1797,9 @@ impl Infer {
             // 不 force 则外层永远过不了字面量检查，prim 链失去可组合性
             // （与 Val::Obj 分支先 force 头部的纪律对齐）。
             Val::Prim(name, sp) => {
+                if sp.len() < Self::prim_min_arity(name.as_str()) {
+                    return Val::Prim(name, sp);
+                }
                 if burn(&self.unify_fuel) {
                     let mut args: Vec<Val> =
                         sp.iter().map(|(v, _)| self.force(decl, v.clone())).collect();
@@ -1876,6 +1881,9 @@ impl Infer {
                 // 在那里仍不展开）。
                 if !sp.is_empty() && !matches!(head, Val::Lam(..)) && !v_applicable(&head) {
                     return Val::Rigid(x, sp);
+                }
+                if sp.is_empty() {
+                    return head;
                 }
                 let args: Vec<(Val, Icit)> = sp.iter().cloned().collect();
                 for (u, i) in args.into_iter().rev() {
@@ -2158,6 +2166,22 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             }
         }
         false
+    }
+
+    /// `prim_reduce` 所需的最少参数个数（少于该数时 `prim_reduce` 必返回 `None`）。
+    /// 未列出的名字保守返回 0（不做预判，行为与原先完全一致）。
+    #[inline]
+    pub(crate) fn prim_min_arity(name: &str) -> usize {
+        match name {
+            "string_concat" | "str_eq" | "check_comb_cycles" | "create_global"
+            | "change_mutable" | "get_global_default" => 2,
+            "str_indent2" | "string_to_global_type" | "nat_to_dec" | "width_range"
+            | "nat_is_ground" | "get_global" => 1,
+            "report_check_issue" | "change_mutable_default" | "vconnT" => {
+                if name == "report_check_issue" { 4 } else if name == "vconnT" { 0 } else { 3 }
+            }
+            _ => 0,
+        }
     }
 
     pub(crate) fn prim_reduce(&self, decl: &Decls, name: &str, args: &[Val]) -> Option<Val> {
@@ -2586,7 +2610,9 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 // `let _ = change_mutable(...)` 永不执行，get_global 卡住，
                 // 打印出未归约定义体。这里对齐参考版：每次应用后直接尝试
                 // prim_reduce；参数不足时 prim_reduce 返回 None，仍保持卡住。
-                if decl.get(&name).and_then(|e| e.prim.as_ref()).is_some() {
+                if decl.get(&name).and_then(|e| e.prim.as_ref()).is_some()
+                    && sp.len() >= Self::prim_min_arity(name.as_str())
+                {
                     let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
                     args.reverse();
                     if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
@@ -2598,10 +2624,12 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             Val::Obj(v, name, sp) => Val::Obj(v, name, sp.prepend((u, i))),
             Val::Prim(name, sp) => {
                 let sp = sp.prepend((u, i));
-                let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
-                args.reverse();
-                if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
-                    return v;
+                if sp.len() >= Self::prim_min_arity(name.as_str()) {
+                    let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
+                    args.reverse();
+                    if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
+                        return v;
+                    }
                 }
                 Val::Prim(name, sp)
             }

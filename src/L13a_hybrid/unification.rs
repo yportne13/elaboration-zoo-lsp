@@ -711,7 +711,8 @@ impl Infer {
     }
 
     fn solve(&mut self, decl: &Decls, gamma: Lvl, m: MetaVar, sp: Spine, rhs: Val) -> Result<(), UnifyError> {
-        let dbg = std::env::var_os("L13A_UNIFY_DBG").is_some();
+        static UNIFY_DBG_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("L13A_UNIFY_DBG").is_some());
+        let dbg = *UNIFY_DBG_ON;
         if dbg {
             eprintln!(
                 "[solve] meta=?{} spine_len={} rhs_kind={}",
