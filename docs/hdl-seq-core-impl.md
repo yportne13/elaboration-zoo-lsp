@@ -645,3 +645,57 @@ cargo test --test hdl_core_coverage_tests -- --nocapture
 `07-registers` 仍被 temp 判据记成 FALLBACK。若改用「直接探 lowering」判据，
 `07-registers` 应记 CORE（即 14 CORE / 11 FALLBACK / 3 SKIP）；分类器重写与 floor
 由 lead 指定的另一任务落地，本任务不再改那两个文件。
+
+### 10.5 task-37：16-counter 已修（typed counter helper；Reference seal 解除旧阻塞，2026-12-25）
+
+§10.2 的结论（`counterFree` 回退、尝试 typed 化后又因 Reference `DanglingLevel` 整体回退）**已反转**：
+
+- **Reference 封印解除旧阻塞。** 旧回退理由不是 L13a（L13a 实测 `lowerSeqCore = Some`），而是 L13 参考引擎在
+  `quote_inner` 的 `lvl2ix` 处对「携带 `tcore CoreBox` 的 `Counter` 结构值」panic。`l13-ref` 现在默认关闭、参考
+  引擎封印（不是 gate），所以只剩 L13a 的约束——**该阻塞不再适用**。
+- **producer-side 修复（与 18-utils / 22-widthadapter 同一规则）。** `src/prelude/hdl/hdl-signals.typort` 的
+  `counter` / `counterInc` 不再用裸 legacy 构造子，改走 typed surface 运算符：
+
+  | 原 legacy 构造 | 新 typed 构造 | typed 节点 | legacy 打印文本（必须逐字不变） |
+  |---|---|---|---|
+  | `binary(v, "+", literal(1))` | `v + 1` | `tcore(eUBin(ubAdd, ...))` | `(cnt + 1)` |
+  | `binary(unary("~", v), "==", literal(0))` | `v.not === 0` | `tcore(eEq(eUNot(...), eBitsLit))` | `(~cnt == 0)` |
+  | `binary(en, "&&", ...)` | `enable && (...)` | `tcore(eAnd(...))` | `(en && (~cnt == 0))` |
+
+  fallback 仍然存在，只是挪进了运算符内部：操作数不在 `toCoreBitsOp` / `toCoreBool` 白名单时，
+  `tcoreUBin` / `tcoreCmp` / `tboolBin` 返回**原来的 legacy 节点**（绝不猜节点/宽度）。
+- **零文本churn（硬要求）。** typed 节点的 `cirVL` / `exprVL` 渲染与历史 legacy 文本逐字相同（`eUBin` ->
+  `(cnt + 1)`、`eUNot` -> `~cnt`、`eEq` -> `(~cnt == 0)`、`eAnd` -> `(en && ...)`、 elaboration literal 仍是
+  十进制 `1` / `0`），`moduleTreeVL(counter(...))` 对每个消费者逐字不变。由
+  `tests/hdl_core_printer_tests.rs::hdl_counter_keeps_the_legacy_printer_text_byte_identical` 钉住：example 里的
+  `cvCounterLegacyBody` 用**改前的原始 legacy 构造子**搭同一 datapath（同名寄存器/端口），typed 模块的参考文本与
+  孪生模块逐字节相等（仅模块名归一）。
+- **负向钉子。** 同一 module 的原始 legacy 构造仍 `lowerSeqCore = None` 并逐字回退（无 `cv` 临时名）：
+  `core_printer_falls_back_for_the_raw_legacy_counter_body`；这证明修复在 producer 侧，而不是给 converter 加了
+  `binary`/`unary` 臂。
+
+实测（L13a，2026-12-25）：
+
+```text
+16-counter counterFree:  lowerCombCore = None / lowerSeqCore = Some  -> CORE（seq）
+16-counter counterGated: lowerCombCore = None / lowerSeqCore = Some  -> CORE（seq）
+16-counter counterChain: lowerCombCore = None / lowerSeqCore = Some  -> CORE（seq）
+legacy 文本（16a/b/c 经 moduleTreeVL）：与改前逐字相同
+  counterFree:  assign wrap = (~cnt == 0); / cnt <= (cnt + 1);
+  counterGated: assign wrap = (en && (~cnt == 0)); / if (en) begin
+  counterChain: assign count = {hi, lo}; / if (~lo == 0) begin
+```
+
+covering 证据（新的 example case 与测试）：
+
+| 文件 | 新增内容 |
+|---|---|
+| `examples/hdl_core_printer.typort` | `cvCounter`（`counter(4)`）/ `cvCounterGated`（`counterInc(4, en)`）/ `cvCounterLegacyBody`（原始 legacy 构造 → 负向回退），三个模块打印整段文本 |
+| `examples/hdl_seq_core.typort` | case 30 `seqCounterFree` / case 31 `seqCounterGated`：`counter(8)` / `counterInc(8, en)`，`lowerSeqCore` 由 rfl 合同钉住 |
+| `tests/hdl_core_printer_tests.rs` | 2 条精确文本 + 1 条零 churn + 1 条负向回退（flags `010100`） |
+| `tests/hdl_seq_core_tests.rs` | 2 条精确文本（width 8，init-less 域：无 reset 端口/无三目；gated 带 hold mux） |
+| `tests/hdl_core_coverage_tests.rs` | `CORE_FLOOR` 21 -> 22（实测 23，留一个 file slack；只升不降） |
+
+回退链不变：`16-counter` 现在整文件三个 module 都走 seq core；`25-verilog-reset` 是仅剩的“需要新切片”的回退（§10 末尾的分类器实测 28 -> CORE 23 / FALLBACK 2 / SKIP 3）。
+
+验证命令与实测见 `docs/hdl-core-printer-coverage.md` 新增小节的 Verification 段（本任务未提交、未 push）。

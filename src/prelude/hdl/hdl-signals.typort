@@ -820,6 +820,33 @@ def regInit[bn: BindingName, T][r: RegInit[T]](value: T): T = r.mkInitReg(value,
 //  value 寄存器按 let 绑定名自动命名；willOverflow 为组合信号，
 //  按 hdl-utils counterIncMod 的口径由使能门控：
 //  counter: (~value == 0)；counterInc: enable && (~value == 0)。
+//
+//  TYPED-CORE PRODUCER PATH. The increment and the overflow flag used to be
+//  built with the raw legacy constructors (`binary(v, "+", literal 1)` /
+//  `binary(unary("~", v), "==", literal 0)` / `binary(en, "&&", ...)`), which
+//  no `toCore*` converter accepts: a counter module therefore always fell back
+//  to the legacy printer (docs/hdl-core-fallback-blockers.md section 16 /
+//  docs/hdl-seq-core-impl.md section 10.2). They now go through the TYPED surface
+//  operators (`v + 1`, `v.not === 0`, `enable && ...`), which emit
+//  `tcore(eUBin ubAdd)` / `tcore(eEq (eUNot ...))` / `tcore(eAnd ...)` and keep
+//  the EXACT original legacy node (`binary` / `unary`) whenever an operand is
+//  outside `toCoreBitsOp` / `toCoreBool` (the fallback lives inside
+//  `tcoreUBin` / `tcoreCmp` / `tboolBin` -- never a guessed node).
+//
+//  REFERENCE-TEXT CONTRACT: `moduleTreeVL` is the reference output for every
+//  consumer of `counter`, and its text must stay BYTE-IDENTICAL. The typed nodes
+//  render exactly the historical text: `eUBin(ubAdd)` -> `(cnt + 1)`, `eUNot` ->
+//  `~cnt`, `eEq` -> `(~cnt == 0)`, `eAnd` -> `(en && ...)`; the elaboration
+//  literal is the same `literal(1)` / `literal(0)` decimal. Pinned by
+//  `hdl_counter_keeps_the_legacy_printer_text_byte_identical` (a counter module
+//  compared against a twin built from the ORIGINAL legacy builders).
+//
+//  WHY THE OLD BLOCKER IS GONE: rewriting `counter` to typed operators was
+//  attempted before and reverted because the `Counter` struct then carried a
+//  `tcore CoreBox` and the L13 REFERENCE engine panicked (DanglingLevel in
+//  `quote_inner`). The Reference engine is now SEALED (`l13-ref`, default off);
+//  only L13a matters, and it lowers the typed counter through the seq core
+//  (`examples/hdl/16-counter.typort` first module `counterFree`).
 // ============================================================
 
 /// Free-running / enable-counted counter handle: `value` is the `UInt[w]` register (init 0, named after the let binding) and `willOverflow` is a combinational flag for the cycle in which the counter reaches its maximum and the next increment wraps to 0.
@@ -833,13 +860,17 @@ struct Counter[w: Nat] {
 /// Free-running counter of width `w`: creates the register `value` (init 0) and drives it with `value + 1` every cycle, so it wraps from all-ones back to 0. `willOverflow` is `(~value == 0)` — high exactly on the cycle before the wrap (the counter is always enabled here).
 def counter[bn: BindingName](w: Nat): Counter[w] =
     let v = newUIntRegNamed(loopName(bn.name), w);
-    let _ = createSignalExpr("", regAssign(v.expr, binary(v.expr, "+", literal(1))));
-    Counter.mk(v, Bool.mk(None, binary(unary("~", v.expr), "==", literal(0))))
+    let next = v + 1;
+    let ovf = v.not === 0;
+    let _ = createSignalExpr("", regAssign(v.expr, next.expr));
+    Counter.mk(v, Bool.mk(None, ovf.expr))
 
 /// Enable-counted counter of width `w`: the increment `value + 1` is wrapped in `when(enable)`, so the register holds while `enable` is low. `willOverflow` is `enable && (~value == 0)` — gated by the enable, matching the `counterIncMod` convention in hdl-utils (`willOverflow = inc && value == end`); an ungated flag would report a wrap on a cycle where the counter does not move.
 def counterInc[bn: BindingName](w: Nat, enable: Bool): Counter[w] =
     let v = newUIntRegNamed(loopName(bn.name), w);
+    let next = v + 1;
+    let ovf = enable && (v.not === 0);
     let _ = whenBegin(enable.expr);
-    let _ = createSignalExpr("", regAssign(v.expr, binary(v.expr, "+", literal(1))));
+    let _ = createSignalExpr("", regAssign(v.expr, next.expr));
     let _ = whenEnd(unit);
-    Counter.mk(v, Bool.mk(None, binary(enable.expr, "&&", binary(unary("~", v.expr), "==", literal(0)))))
+    Counter.mk(v, Bool.mk(None, ovf.expr))

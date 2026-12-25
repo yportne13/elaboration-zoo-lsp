@@ -416,3 +416,52 @@ println("=== core printer: cvUtilsRev (reverse -> typed eConcat/eBitSel/eWord1) 
 println(moduleTreeVLFromCore(cvUtilsRev.create.tree))
 println("=== core printer: cvUtilsProp (propagateOnes -> typed 1-bit bitwise-OR chains + eConcat) ===")
 println(moduleTreeVLFromCore(cvUtilsProp.create.tree))
+
+// 13. counter 辅助函数（16-counter 首模块 `counterFree` 的同款）：
+//     docs/hdl-core-fallback-blockers.md §16 的 producer-side 修复 —— `counter` /
+//     `counterInc` 的自增与 willOverflow 改走 typed surface 运算符（`v + 1` /
+//     `v.not === 0` / `enable && ...`）；操作数不可转时由 tcoreUBin / tcoreCmp /
+//     tboolBin 内部保留原来的 legacy 节点（绝不猜）。legacy 参考文本逐字不变
+//     （`hdl_counter_keeps_the_legacy_printer_text_byte_identical` 用“原始 legacy
+//     构造子”搭的孪生模块对照）。宽度取 4 让核心文本可逐字节钉住；free / gated
+//     分开，失败归属清楚。模块只有无初值寄存器 → 走 seq core（整域无初值 ⇒
+//     没有 reset 端口、没有复位三目）。
+module cvCounter {
+    let cnt = counter(4)
+    output wrap = Bool
+    output value = UInt[4]
+    wrap := cnt.willOverflow
+    value := cnt.value
+}
+module cvCounterGated {
+    input en = Bool
+    let cnt = counterInc(4, en)
+    output wrap = Bool
+    output value = UInt[4]
+    wrap := cnt.willOverflow
+    value := cnt.value
+}
+
+// 13b. 负向钉子：同一 datapath 用**原始 legacy 构造子**（改前 `counter` 的体）
+//     仍是 FALLBACK —— 修复在 producer 侧，不是给 converter 加 `binary` 臂；
+//     所以 `moduleTreeVLFromSeqCore` 对它是逐字 legacy 回退，且没有核心临时名。
+def counterLegacyBody(name: String, w: Nat): Counter[w] =
+    let v = newUIntRegNamed(name, w);
+    let next = binary(v.expr, "+", literal(1));
+    let ovf = binary(unary("~", v.expr), "==", literal(0));
+    let _ = createSignalExpr("", regAssign(v.expr, next));
+    Counter.mk(v, Bool.mk(None, ovf))
+module cvCounterLegacyBody {
+    let cnt = counterLegacyBody("cnt", 4)
+    output wrap = Bool
+    output value = UInt[4]
+    wrap := cnt.willOverflow
+    value := cnt.value
+}
+
+println("=== core printer: cvCounter (counter(4) -> typed ops -> seq core) ===")
+println(moduleTreeVLFromSeqCore(cvCounter.create.tree))
+println("=== core printer: cvCounterGated (counterInc(4, en) -> typed ops -> seq core) ===")
+println(moduleTreeVLFromSeqCore(cvCounterGated.create.tree))
+println("=== core printer: cvCounterLegacyBody (raw legacy counter body -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvCounterLegacyBody.create.tree))

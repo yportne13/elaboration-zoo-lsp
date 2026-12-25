@@ -1439,3 +1439,231 @@ println("CHURN_END|")
     );
 }
 
+/* ====================================================================
+ * Gap (d): 16-counter — the `counter` / `counterInc` helpers.
+ *
+ * `counter` used to build the increment and the overflow flag with the RAW
+ * legacy constructors (`binary(v, "+", literal 1)` /
+ * `binary(unary("~", v), "==", literal 0)` / `binary(en, "&&", ...)`), which no
+ * `toCore*` converter accepts: `counterFree` therefore always fell back
+ * (docs/hdl-core-fallback-blockers.md section 16 / docs/hdl-seq-core-impl.md
+ * section 10.2). The helper now goes through the TYPED surface operators
+ * (`v + 1` / `v.not === 0` / `enable && ...`); the fallback inside
+ * `tcoreUBin` / `tcoreCmp` / `tboolBin` keeps the EXACT legacy node whenever an
+ * operand does not convert, so the legacy printer text stays byte-identical
+ * (see `hdl_counter_keeps_the_legacy_printer_text_byte_identical`).
+ * ==================================================================== */
+
+/// Probe tail appended to the example: lowering flags plus the LEGACY
+/// (`moduleTreeVL`) texts of the typed counters and of the twin built from the
+/// ORIGINAL legacy builders (`cvCounterLegacyBody` in the example).
+const COUNTER_PROBE_TAIL: &str = r#"
+def cfB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cfComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+def cfSeq(t: ModuleTree): Boolean = match lowerSeqCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("CFLAGS|")
+println(cfB2s(cfComb(cvCounter.create.tree)) + cfB2s(cfSeq(cvCounter.create.tree)) + cfB2s(cfComb(cvCounterGated.create.tree)) + cfB2s(cfSeq(cvCounterGated.create.tree)) + cfB2s(cfComb(cvCounterLegacyBody.create.tree)) + cfB2s(cfSeq(cvCounterLegacyBody.create.tree)))
+println("CFREE_LEGACY|")
+println(moduleTreeVL(cvCounter.create.tree))
+println("CGATED_LEGACY|")
+println(moduleTreeVL(cvCounterGated.create.tree))
+println("CLEGACYBODY_LEGACY|")
+println(moduleTreeVL(cvCounterLegacyBody.create.tree))
+println("CLEGACYBODY_SEQ|")
+println(moduleTreeVLFromSeqCore(cvCounterLegacyBody.create.tree))
+println("CEND|")
+"#;
+
+/// The example plus the counter probe tail.
+fn counter_probe_output() -> String {
+    let src = format!("{SRC}\n{COUNTER_PROBE_TAIL}");
+    elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(&src, 0)
+        .expect("counter probe must elaborate under the full prelude")
+}
+
+/// Exact core text of `counter(4)`: the typed increment/compare/not become
+/// `eUBin` / `eEq` / `eUNot` ANF temps OUTSIDE the always block, the register is
+/// the init-less no-reset form (the whole domain has no init), and the legacy
+/// text (`cnt <= (cnt + 1);` / inline `(~cnt == 0)`) is gone.
+#[test]
+fn core_printer_prints_a_typed_counter_through_the_seq_core() {
+    let out = counter_probe_output();
+    let s = section(&out, "=== core printer: cvCounter (counter(4) -> typed ops -> seq core) ===");
+    let expected = r#"module cvCounter (
+  output wire [3:0] value,
+  output wire wrap,
+  input wire clk
+);
+  reg [3:0] cnt;
+  assign value = cnt;
+  wire [3:0] cv0;
+  assign cv0 = (~cnt);
+  wire cv1;
+  assign cv1 = ($unsigned(cv0) == $unsigned(4'd0));
+  assign wrap = cv1;
+  wire [3:0] cv2;
+  assign cv2 = ($unsigned(cnt) + $unsigned(4'd1));
+  always @(posedge clk) begin
+    cnt <= cv2;
+  end
+endmodule"#;
+    assert_eq!(s.trim(), expected, "typed counter core text changed: {s}");
+    // Seq core, not the legacy fallback: no inline legacy operator / no
+    // legacy clocked body line survive.
+    assert!(!s.contains("assign wrap = (~cnt == 0);"), "counter overflow fell back to legacy: {s}");
+    assert!(!s.contains("cnt <= (cnt + 1);"), "counter increment fell back to legacy: {s}");
+    // Init-less register in an init-less domain: NO reset port / no ternary.
+    assert!(!s.contains("reset"), "init-less counter domain must have no reset: {s}");
+    assert_eq!(s.matches("cnt <=").count(), 1, "one assignment per register: {s}");
+}
+
+/// Exact core text of `counterInc(4, en)`: the enable gates the increment AND
+/// the overflow flag (`(en && (~cnt == 0))`), and the hold fallback
+/// `(en ? cv3 : cnt)` is the Seq-1 mux — still no reset (init-less domain).
+#[test]
+fn core_printer_prints_a_gated_typed_counter_with_the_hold_mux() {
+    let out = counter_probe_output();
+    let s = section(
+        &out,
+        "=== core printer: cvCounterGated (counterInc(4, en) -> typed ops -> seq core) ===",
+    );
+    let expected = r#"module cvCounterGated (
+  output wire [3:0] value,
+  output wire wrap,
+  input wire en,
+  input wire clk
+);
+  reg [3:0] cnt;
+  assign value = cnt;
+  wire [3:0] cv0;
+  assign cv0 = (~cnt);
+  wire cv1;
+  assign cv1 = ($unsigned(cv0) == $unsigned(4'd0));
+  wire cv2;
+  assign cv2 = (en && cv1);
+  assign wrap = cv2;
+  wire [3:0] cv3;
+  assign cv3 = ($unsigned(cnt) + $unsigned(4'd1));
+  wire [3:0] cv4;
+  assign cv4 = (en ? cv3 : cnt);
+  always @(posedge clk) begin
+    cnt <= cv4;
+  end
+endmodule"#;
+    assert_eq!(s.trim(), expected, "gated typed counter core text changed: {s}");
+    assert!(!s.contains("assign wrap = (en && (~cnt == 0));"), "gated overflow fell back: {s}");
+    assert!(!s.contains("if (en) begin"), "gated write fell back to the legacy if: {s}");
+    assert!(!s.contains("reset"), "init-less counter domain must have no reset: {s}");
+}
+
+/* ====================================================================
+ * Reference-printer contract (zero text churn) for the counter helper.
+ *
+ * `moduleTreeVL` is the REFERENCE output for every consumer of `counter`, so the
+ * typed rewrite must not change its text. The example carries
+ * `cvCounterLegacyBody`: the SAME datapath built from the ORIGINAL raw legacy
+ * constructors (i.e. the pre-fix `counter` body) and the same register/port
+ * names. The typed module reference text must equal that twin text
+ * byte-for-byte modulo the module name.
+ * ==================================================================== */
+#[test]
+fn hdl_counter_keeps_the_legacy_printer_text_byte_identical() {
+    let out = counter_probe_output();
+    let typed_free = warning_free(
+        out.split("CFREE_LEGACY|")
+            .nth(1)
+            .expect("cvCounter legacy text missing")
+            .split("CGATED_LEGACY|")
+            .next()
+            .unwrap(),
+    );
+    let typed_gated = warning_free(
+        out.split("CGATED_LEGACY|")
+            .nth(1)
+            .expect("cvCounterGated legacy text missing")
+            .split("CLEGACYBODY_LEGACY|")
+            .next()
+            .unwrap(),
+    );
+    let twin = warning_free(
+        out.split("CLEGACYBODY_LEGACY|")
+            .nth(1)
+            .expect("legacy twin text missing")
+            .split("CLEGACYBODY_SEQ|")
+            .next()
+            .unwrap(),
+    );
+    let typed_free_normalized = typed_free.trim().replacen(
+        "module cvCounter (",
+        "module cvCounterLegacyBody (",
+        1,
+    );
+    assert_eq!(
+        typed_free_normalized,
+        twin.trim(),
+        "the typed counter changed the legacy printer text: {out}"
+    );
+    // The gated twin shapes are the historical text: one-bit NOT, `==`,
+    // logical `&&`, and the legacy `if (en)` clocked write.
+    assert!(typed_gated.contains("assign wrap = (en && (~cnt == 0));"), "gated overflow legacy text lost: {typed_gated}");
+    assert!(typed_gated.contains("if (en) begin"), "gated write legacy text lost: {typed_gated}");
+    assert!(typed_free.contains("assign wrap = (~cnt == 0);"), "overflow legacy text lost: {typed_free}");
+    assert!(typed_free.contains("cnt <= (cnt + 1);"), "increment legacy text lost: {typed_free}");
+}
+
+/* ====================================================================
+ * Negative pin: the fix is PRODUCER-SIDE. The same module built from the raw
+ * legacy constructors (`cvCounterLegacyBody`) must STILL fall back: no
+ * `toCore*` arm guesses a typed node for `binary`/`unary`, so
+ * `lowerSeqCore` = None and the core printer returns the legacy text VERBATIM
+ * with zero ANF temporaries.
+ * ==================================================================== */
+#[test]
+fn core_printer_falls_back_for_the_raw_legacy_counter_body() {
+    let out = counter_probe_output();
+    let flags = out
+        .split("CFLAGS|")
+        .nth(1)
+        .expect("counter flags missing")
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    // comb/seq per module: cvCounter 0/1, cvCounterGated 0/1, legacy body 0/0.
+    assert_eq!(flags, "010100", "counter lowering flags drifted: {out}");
+    let legacy = warning_free(
+        out.split("CLEGACYBODY_LEGACY|")
+            .nth(1)
+            .expect("legacy twin text missing")
+            .split("CLEGACYBODY_SEQ|")
+            .next()
+            .unwrap(),
+    );
+    let seq = warning_free(
+        out.split("CLEGACYBODY_SEQ|")
+            .nth(1)
+            .expect("legacy twin seq text missing")
+            .split("CEND|")
+            .next()
+            .unwrap(),
+    );
+    assert_eq!(
+        seq.trim(),
+        legacy.trim(),
+        "the raw legacy counter body must fall back verbatim: {out}"
+    );
+    assert!(!seq.contains("cv0"), "core temps leaked into the fallback: {seq}");
+    assert!(seq.contains("assign wrap = (~cnt == 0);"), "legacy overflow shape lost: {seq}");
+    assert!(seq.contains("cnt <= (cnt + 1);"), "legacy increment shape lost: {seq}");
+}

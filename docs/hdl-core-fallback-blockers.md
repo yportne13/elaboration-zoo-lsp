@@ -27,6 +27,22 @@ the working tree even though the *function names* cited are stable.
 > lowers through the comb core (260 ANF temps, zero registers); measured totals
 > 28 -> CORE 22 / FALLBACK 3 / SKIP 3. The residual shapes that still fall back
 > are listed at the end of §1. §4 (`25-verilog-reset`) remains open.
+>
+> **Status update 2026-12-25 (task-37, landed).** `16-counter` (first module
+> `counterFree`) is FIXED, though it was never one of the four sections below: its
+> blocker was the PRELUDE HELPER, not a converter/printer hole. `counter` /
+> `counterInc` (`src/prelude/hdl/hdl-signals.typort`) now emit the typed surface
+> operators (`v + 1` / `v.not === 0` / `enable && ...`) instead of the raw legacy
+> `binary` / `unary` trees, so `counterFree` lowers through `SeqCore`
+> (28 -> CORE 23 / FALLBACK 2 / SKIP 3). The original legacy nodes stay the
+> fallback INSIDE `tcoreUBin` / `tcoreCmp` / `tboolBin` whenever an operand does
+> not convert, so the reference `moduleTreeVL` text is byte-identical (zero-churn
+> twin pinned by `hdl_counter_keeps_the_legacy_printer_text_byte_identical`; the
+> raw-legacy-body module stays a verbatim fallback, also pinned). The old
+> Reference-engine `DanglingLevel` blocker is gone because the Reference engine is
+> sealed (`l13-ref`, default off); only L13a matters. See
+> `docs/hdl-seq-core-impl.md` §10.5 and the new section of
+> `docs/hdl-core-printer-coverage.md`.
 
 Goal: for each of `examples/hdl/18-utils.typort` (`utilsRev`), `19-stream.typort`
 (`streamPipe`), `22-widthadapter.typort` (`vecIndex`) and the file the coverage table

@@ -591,3 +591,83 @@ cargo test --test hdl_l13a_examples_gate                   -> 1 passed; 0 failed
 cargo test --lib                                           -> 1077 passed; 0 failed; 13 ignored
 cargo test --tests                                         -> 155 suites, all green
 ```
+
+---
+
+## Update 2026-12-25 (16-counter: the typed `counter` helper prints through the seq core; task-37)
+
+`16-counter` first module `counterFree` was the last FALLBACK whose root cause was a
+**prelude helper**, not a printer/converter gap. `counter` / `counterInc`
+(`src/prelude/hdl/hdl-signals.typort`) built the increment and the overflow flag with the
+raw legacy constructors (`binary(v, "+", literal 1)` /
+`binary(unary("~", v), "==", literal 0)` / `binary(en, "&&", ...)`); no `toCore*`
+converter has a `binary` / `unary` arm, so `seqCombOf` rejected
+`wrap := cnt.willOverflow` and `seqUpdScan` rejected `cnt := cnt + 1`
+(`lowerSeqCore = None`). The older notes (`docs/hdl-seq-core-impl.md` §10.2) record that
+the typed rewrite was tried and reverted because the L13 REFERENCE engine panicked
+(`DanglingLevel` in `quote_inner`) once the `Counter` struct carried a `CoreBox`; that
+blocker is GONE because the Reference engine is sealed (`l13-ref`, default off), so only
+L13a matters.
+
+Fix (producer-side, the same rule as 18-utils / 22-widthadapter): the helper emits the
+typed surface operators — increment `v + 1` -> `tcore(eUBin(ubAdd, ...))` (the typed
+`Add[Nat, UInt[w]]`), overflow `v.not === 0` -> `tcore(eEq(eUNot(...), eBitsLit))`,
+enable `enable && (...)` -> `tcore(eAnd(...))`. Each operator keeps the ORIGINAL legacy
+node as its fallback when an operand is outside `toCoreBitsOp` / `toCoreBool` (the
+fallback lives inside `tcoreUBin` / `tcoreCmp` / `tboolBin`), and the typed nodes render
+exactly the historical text, so `moduleTreeVL` stays byte-identical.
+
+### Changed row
+
+| file | was | now | why |
+|---|---|---|---|
+| 16-counter | FALLBACK | CORE (seq) | `counterFree` lowers through `lowerSeqCore`: the typed increment/overflow (`eUBin` / `eEq(eUNot)`) are ANF temps OUTSIDE the always block, the init-less register in an init-less domain prints `reg [7:0] cnt;` + `always @(posedge clk) cnt <= cv2;`, with NO reset port and no reset ternary |
+
+Measured totals (2026-12-25):
+
+```text
+28 files -> CORE 23, FALLBACK 2, SKIP 3
+```
+
+- CORE (23): `02 03 04 05 06 07 08 10 11 13 14 15 16 17 18 19 20 22 23 24 26 27 28`
+- FALLBACK (2): `12` (Mem), `25` (verilog-reset: the explicit async-reset branch still needs
+  `SeqReset` recognition)
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 21` to
+`CORE >= 22` (measured 23, one file of slack; never lowered).
+
+### New pinned regression coverage
+
+`examples/hdl_core_printer.typort` gained three width-4 counter modules and
+`examples/hdl_seq_core.typort` gained the two width-8 cases (16-counter actual width);
+the tests pin the EXACT printed text:
+
+| module | printer | pinned text |
+|---|---|---|
+| `cvCounter` | `moduleTreeVLFromSeqCore` | exact: `counter(4)` -> `cv0 = (~cnt)` / `cv1 = ($unsigned(cv0) == $unsigned(4'd0))` / `cv2 = ($unsigned(cnt) + $unsigned(4'd1))`, init-less reset-less domain |
+| `cvCounterGated` | `moduleTreeVLFromSeqCore` | exact: `counterInc(4, en)` -> `cv2 = (en && cv1)` (the enable gates the overflow flag too) + the Seq-1 hold mux `cv4 = (en ? cv3 : cnt)` |
+| `cvCounterLegacyBody` | `moduleTreeVLFromCore` | exact legacy fallback for the SAME datapath built from the raw legacy constructors (negative pin: the fix is producer-side, not a converter guess) |
+| `seqCounterFree` / `seqCounterGated` | `moduleTreeVLFromSeqCore` | exact (`examples/hdl_seq_core.typort` cases 30/31; width 8; `lowerSeqCore = Some` by rfl) |
+
+Pins (`tests/hdl_core_printer_tests.rs`, `tests/hdl_seq_core_tests.rs`):
+
+- `core_printer_prints_a_typed_counter_through_the_seq_core` /
+  `core_printer_prints_a_gated_typed_counter_with_the_hold_mux` — exact core text + the
+  "legacy operator / legacy clocked line is gone" assertions + no reset artefacts;
+- `seq_core_lowers_the_typed_counter_helper_reset_less` /
+  `seq_core_lowers_the_typed_gated_counter_with_the_hold_mux` — exact seq-core text for the
+  width-8 cases;
+- `hdl_counter_keeps_the_legacy_printer_text_byte_identical` — ZERO text churn:
+  `moduleTreeVL(cvCounter)` equals `moduleTreeVL(cvCounterLegacyBody)` (the twin built from
+  the ORIGINAL legacy builders) byte-for-byte modulo the module name; the gated shape keeps
+  `(en && (~cnt == 0))`, `if (en) begin`, `cnt <= (cnt + 1);`;
+- `core_printer_falls_back_for_the_raw_legacy_counter_body` — negative pin: flags `010100`
+  (typed free/gated = comb 0 / seq 1; raw legacy body = comb 0 / seq 0) and the raw-legacy
+  module returns the legacy text verbatim with no `cv` temp.
+
+### Verification
+
+```text
+PLACEHOLDER_VERIFICATION
+```

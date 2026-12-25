@@ -519,3 +519,35 @@ def seqOutRegWhenBare_lowers: Eq (seqIsSome seqOutRegWhenBareCore) true = rfl
 println("=== seq-core: seqOutRegWhenBare (07f: gated no-init out reg, no reset) ===")
 println(moduleTreeVLFromSeqCore(seqOutRegWhenBare.create.tree))
 
+// --- 30. counter 辅助（16-counter 首模块 `counterFree` 的同款）：`counter(8)` 的
+//         自增（typed `v + 1`）与 willOverflow（typed `v.not === 0`）改走 typed
+//         surface 运算符后，整个 module 通过 SeqCore（docs/hdl-core-fallback-blockers.md
+//         §16）。整域只有无初值寄存器 ⇒ 没有 reset 端口、没有复位三目。
+
+module seqCounterFree {
+    let cnt = counter(8)
+    output wrap = Bool
+    output value = UInt[8]
+    wrap := cnt.willOverflow
+    value := cnt.value
+}
+def seqCounterFreeCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCounterFree.create.tree.data))
+def seqCounterFree_lowers: Eq (seqIsSome seqCounterFreeCore) true = rfl
+println("=== seq-core: seqCounterFree (counter(8) -> typed ops, reset-less seq core) ===")
+println(moduleTreeVLFromSeqCore(seqCounterFree.create.tree))
+
+// --- 31. counterInc 使能计数：`when(en)` 门控的自增 + 使能门控的 willOverflow。
+//         折叠后是 `en ? (cnt + 1) : cnt` 的 hold mux（无复位域，没有复位三目）。
+
+module seqCounterGated {
+    input en = Bool
+    let cnt = counterInc(8, en)
+    output wrap = Bool
+    output value = UInt[8]
+    wrap := cnt.willOverflow
+    value := cnt.value
+}
+def seqCounterGatedCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCounterGated.create.tree.data))
+def seqCounterGated_lowers: Eq (seqIsSome seqCounterGatedCore) true = rfl
+println("=== seq-core: seqCounterGated (counterInc(8, en) -> typed ops + hold mux) ===")
+println(moduleTreeVLFromSeqCore(seqCounterGated.create.tree))
