@@ -1656,20 +1656,42 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         infer.quickfix_collect = true;
         infer.source_path_id = Some(path_id);
         infer.set_surface_query(L13a_hybrid::surface::SurfaceQuery::default());
+        // 宏可见域与 CLI prelude::run_with_list 一致：用户文件只看到 prelude 宏 +
+        // 本文件内 parser_with_macros_full 自己累积的宏。不能把单文件导出合并进全进程
+        // l13a_macros：那会让文件 B 看到未导入文件 A 的宏，且 A 删除/改名/关闭后旧宏
+        // 永远残留（解析失败的文件也会泄宏）。L13a 不支持跨文件 import，故只用 prelude 宏。
         let global_macros = self.l13a_macros.lock().unwrap().clone();
         let pre = L13a_hybrid::preprocess(text);
-        let (parsed, exports, expansions) =
-            L13a_hybrid::parser::parser_with_macros_full(&pre, path_id, &global_macros);
+        // 解析放在 catch_unwind 内：宏/派生解析器是递归下降，异常不得杀 LSP worker。
+        let parsed_full = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            L13a_hybrid::parser::parser_with_macros_full(&pre, path_id, &global_macros)
+        }));
+        let (parsed, _exports, expansions) = match parsed_full {
+            Ok(v) => v,
+            Err(payload) => {
+                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "unknown panic".to_string()
+                };
+                self.l13a_tables.remove(uri_str);
+                self.type_map.remove(uri_str);
+                self.quickfix_map.insert(uri_str.to_string(), HashMap::new());
+                let mut diag = Diagnostic::new_simple(
+                    Range::new(Position::new(0, 0), Position::new(0, 1)),
+                    format!("internal error: L13a parser panicked: {msg}"),
+                );
+                diag.severity = Some(DiagnosticSeverity::ERROR);
+                self.client.publish_diagnostics(uri.clone(), vec![diag], version);
+                return;
+            }
+        };
         infer.macro_invocation_spans = expansions
             .iter()
             .map(|e| (e.start_offset, e.end_offset))
             .collect();
-        if !exports.is_empty() {
-            let mut gm = self.l13a_macros.lock().unwrap();
-            for (k, v) in exports {
-                gm.insert(k, v);
-            }
-        }
         let expansions: Vec<MacroExpansionInfo> = expansions
             .iter()
             .map(|e| MacroExpansionInfo {

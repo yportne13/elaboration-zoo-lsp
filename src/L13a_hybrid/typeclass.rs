@@ -642,6 +642,9 @@ impl Synth {
                         .filter(|i| self.out_param_candidate(i, &recv, &expected, &mask))
                         .cloned()
                         .collect();
+                    // 注意：out-hint 过滤为空时仍保留未过滤实例（L13b 既有行为）——解码器
+                    // `into` 等场景的 out-hint 来自期望值，类型尚未确定时会滤掉唯一合法实例；
+                    // 消除空回退已实测导致 hdl-misc-io decoderValueUInt 装载失败。
                     if !kept.is_empty() {
                         instances = kept;
                     }

@@ -287,7 +287,8 @@ impl OccSubView {
 /// 与 [`mentions_level`] 同一遍历面（含闭包 env 槽 / Match 的 scrutinee+env+
 /// pending；不含闭包体与分支体），区别只在前者遇已解 rigid 就返回 true，
 /// 这里则**跟随解值**继续扫——这正是 `x := a`、`a := succ x` 两跳环的
-/// 检测点。带 2048 步预算，耗尽按「未出现」。`VSub` 臂按 `frcs` 的组合
+/// 检测点。带 65536 步预算，耗尽**按「有环/拒绝」保守失败**（不得按「未出现」
+/// 放行循环解，与参考版 Exhausted→Fuel 拒绝同向）。`VSub` 臂按 `frcs` 的组合
 /// 语义 `frcs(outer, VSub(v, s2)) = frcs(compose(outer, s2), v)` 把内层 σ
 /// 压进**同一组合查找视图**（2026-12-17 同步参考版修复：旧实现只跟内层 σ，
 /// 丢外层 σ 会漏掉外层才能看见的环）。
@@ -299,7 +300,7 @@ pub(super) fn occurs_transitive(
     target: u32,
     sub: &Rc<SubstV>,
 ) -> bool {
-    const BUDGET: u32 = 2048;
+    const BUDGET: u32 = 65536;
     let mut budget = BUDGET;
     let mut stack: Vec<(V, Rc<OccSubView>)> = vec![(v, OccSubView::root(sub))];
     let mut args: Vec<(V, Icit)> = Vec::new();
@@ -336,7 +337,7 @@ pub(super) fn occurs_transitive(
 
     while let Some((v, view)) = stack.pop() {
         if budget == 0 {
-            return false;
+            return true; // fail-closed：预算耗尽绝不放行循环解
         }
         budget -= 1;
         match v_tag(v) {

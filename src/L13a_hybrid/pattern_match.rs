@@ -226,6 +226,7 @@ impl Compiler {
             }
             let sub_snap = self.sub.clone();
             let solvable_snap = self.solvable.clone();
+            let arm_meta_snap = infer.meta_snapshot();
             let g_walk = super::phases::enter(&super::phases::WALK_NS);
             let walked = self.walk(infer, pat.clone(), scrut_ty.clone(), head_val.clone(), cxt);
             drop(g_walk);
@@ -283,8 +284,9 @@ impl Compiler {
                             }
                         }
                         Err(e) => {
-                            // 分支体错误：记入臂级错误集合，继续检查后续臂
-                            // （不再 `?` 早退——多错一次报全）。
+                            // 分支体错误：失败臂的 Tm 已被丢弃，其试探期间写入的
+                            // 部分 meta 解不回滚会污染后续臂的共享隐参——必须回滚。
+                            infer.meta_restore(arm_meta_snap);
                             self.arm_errors.push(e);
                         }
                     }

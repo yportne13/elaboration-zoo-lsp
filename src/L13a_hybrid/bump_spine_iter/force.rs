@@ -135,6 +135,20 @@ pub(super) fn project<'a>(v: V, name: &str) -> Option<V> {
 /// 值树里是否出现某层级（浅层结构扫描；闭包跳过——那里的环由 force 的
 /// fuel 兜底）。特化解的环守卫（`pm_solve`）用。（参考版
 /// `val_mentions_lvl` 同款遍历面。）
+fn closure_env_mentions(spine: &Spine, defs: &[V], env: Env<'_>, x: u32) -> bool {
+    let mut n = env.binds;
+    while let Some(e) = n {
+        if val_mentions_lvl(spine, defs, e.val, x) { return true; }
+        n = e.next;
+    }
+    for k in 0..env.flat_len {
+        if val_mentions_lvl(spine, defs, defs[(env.flat_base + env.flat_len - 1 - k) as usize], x) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn val_mentions_lvl(spine: &Spine, defs: &[V], v: V, x: u32) -> bool {
     match v_tag(v) {
         // Rigid 裸头
@@ -159,7 +173,11 @@ pub(crate) fn val_mentions_lvl(spine: &Spine, defs: &[V], v: V, x: u32) -> bool 
         }
         // Flex 裸头（链在 tag 2）
         5 => false,
-        1 | 4 => false, // Lam/Pi 闭包跳过（参考版同）
+        1 => closure_env_mentions(spine, defs, v_clo_of(v).env, x),
+        4 => {
+            let p = v_pi_of(v);
+            val_mentions_lvl(spine, defs, p.dom, x) || closure_env_mentions(spine, defs, p.env, x)
+        }
         3 | 6 => false,
         7 => match v_xcell_of(v) {
             XCell::Lit(_) => false,

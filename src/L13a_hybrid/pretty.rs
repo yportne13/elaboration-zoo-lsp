@@ -378,15 +378,23 @@ pub fn pretty_tm(prec: i32, ns: List<SmolStr>, tm: &Tm) -> String {
 /// SumCase.typ 可能是 `Decl` / 应用链（构造子的 `-> ret` 原样存储），
 /// 沿 App 链找头部的 Sum/Decl 名字；找不到就显示 `?`。
 fn sum_head_name(tm: &Tm) -> String {
+    sum_head_name_d(tm, 0)
+}
+fn sum_head_name_d(tm: &Tm, depth: u32) -> String {
+    if depth > 4096 { return "?".to_owned(); }
     match tm {
         Tm::Sum(name, _, _) => name.data.to_string(),
         Tm::Decl(name) => name.to_string(),
-        Tm::App(f, _, _) => sum_head_name(f),
+        Tm::App(f, _, _) => sum_head_name_d(f, depth + 1),
         _ => "?".to_owned(),
     }
 }
 
 fn pretty_pattern(pat: &super::PatternDetail) -> String {
+    pretty_pattern_d(pat, 0)
+}
+fn pretty_pattern_d(pat: &super::PatternDetail, depth: u32) -> String {
+    if depth > 1024 { return "…".to_owned(); }
     match pat {
         super::PatternDetail::Any(_) => "_".to_owned(),
         super::PatternDetail::Bind(name) => name.data.to_string(),
@@ -398,7 +406,7 @@ fn pretty_pattern(pat: &super::PatternDetail) -> String {
                     "{}({})",
                     name.data,
                     subs.iter()
-                        .map(pretty_pattern)
+                        .map(|s| pretty_pattern_d(s, depth + 1))
                         .reduce(|a, b| format!("{a}, {b}"))
                         .unwrap_or_default()
                 )
@@ -409,12 +417,16 @@ fn pretty_pattern(pat: &super::PatternDetail) -> String {
 
 /// 分支体的显示名字表：按 bind_count 前置哑名（Con 自身占一槽，名字未知用 `_`）。
 fn prepend_pattern_ns(ns: List<SmolStr>, pat: &super::PatternDetail) -> List<SmolStr> {
+    prepend_pattern_ns_d(ns, pat, 0)
+}
+fn prepend_pattern_ns_d(ns: List<SmolStr>, pat: &super::PatternDetail, depth: u32) -> List<SmolStr> {
+    if depth > 1024 { return ns; }
     match pat {
         super::PatternDetail::Any(_) => ns.prepend(SmolStr::new("_")),
         super::PatternDetail::Bind(name) => ns.prepend(name.data.clone()),
         super::PatternDetail::Con(_, subs) => {
             let ns = ns.prepend(SmolStr::new("_"));
-            subs.iter().rev().fold(ns, |ns, sub| prepend_pattern_ns(ns, sub))
+            subs.iter().rev().fold(ns, |ns, sub| prepend_pattern_ns_d(ns, sub, depth + 1))
         }
     }
 }

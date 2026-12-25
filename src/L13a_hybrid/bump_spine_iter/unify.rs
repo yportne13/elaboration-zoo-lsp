@@ -17,7 +17,7 @@ use super::prim::{DeclEntryF, Fuel, MutableMap};
 use super::rename::{invert_bump, prune_meta_bump, RenBuf, solve_bump, solve_with_pren_bump};
 use super::spine::{head_kind, HK_DECL, HK_OBJ, HK_PRIM, is_flex, is_objheaded, MetaEntry, Spine, xcell_head_name};
 use super::struct_eq::{struct_env_eq, struct_tm_eq, struct_val_eq};
-use super::subst::{mentions_level, occurs_transitive, simpl_decl, SpecSolve, SubstV, wrap_sub};
+use super::subst::{occurs_transitive, simpl_decl, SpecSolve, SubstV, wrap_sub};
 use super::syntax::{Tm, V, v_clo_of, v_lit_ty, v_lvl, v_lvl_of, v_meta_of, v_pi_of, v_spine_of, v_tag, v_u_of, v_xcell_of, XCell};
 
 // unify（工作表迭代 + force 前置 + 模式求解 + intersect/flex-flex + L07 臂）
@@ -547,10 +547,7 @@ pub(super) fn unify_iter<'a>(
             // 仅当解值挂在既有解链上时才付这次扫描（干净解零开销）。
             {
                 let s = spec.as_deref().unwrap();
-                if !s.acc.is_empty()
-                    && mentions_level(spine, defs, u, &s.acc)
-                    && occurs_transitive(bump, spine, defs, u, v_lvl_of(t), &s.acc)
-                {
+                if occurs_transitive(bump, spine, defs, u, v_lvl_of(t), &s.acc) {
                     return false;
                 }
             }
@@ -570,10 +567,7 @@ pub(super) fn unify_iter<'a>(
             }
             {
                 let s = spec.as_deref().unwrap();
-                if !s.acc.is_empty()
-                    && mentions_level(spine, defs, t, &s.acc)
-                    && occurs_transitive(bump, spine, defs, t, v_lvl_of(u), &s.acc)
-                {
+                if occurs_transitive(bump, spine, defs, t, v_lvl_of(u), &s.acc) {
                     return false;
                 }
             }

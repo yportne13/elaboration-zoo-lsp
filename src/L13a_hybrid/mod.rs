@@ -3298,7 +3298,14 @@ fn val_mentions_lvl(v: &Val, x: Lvl) -> bool {
                 stack.extend(env.iter());
                 stack.extend(pending.iter().map(|(v, _)| v));
             }
-            Val::Lam(..) | Val::Pi(..) | Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => {}
+            Val::Lam(_, _, cl) => {
+                stack.extend(cl.0.iter());
+            }
+            Val::Pi(_, _, a, cl) => {
+                stack.push(a);
+                stack.extend(cl.0.iter());
+            }
+            Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => {}
         }
     }
     false
