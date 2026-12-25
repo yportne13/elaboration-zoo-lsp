@@ -13,8 +13,20 @@ the working tree even though the *function names* cited are stable.
 > (`!` / `||` / `&&` / `^` / `==` / `!=`) plus the `Bool` -> `Bits[1]` `eWord1`
 > bridge in `toCoreBits`. Both files are CORE in
 > `docs/hdl-core-printer-coverage.md` (28 -> CORE 21 / FALLBACK 4 / SKIP 3). The
-> measurements below are kept as the original diagnosis. §1 (`18-utils`) and
-> §4 (`25-verilog-reset`) remain open.
+> measurements below are kept as the original diagnosis.
+>
+> **Status update 2026-12-25 (task-36, landed).** §1 (`18-utils`) is FIXED by the
+> producer-side route recommended below: `reverseBitsExpr` and
+> `propagateOnesTo{Lsb,Msb}Expr` emit typed nodes (`eBitSel` / `eWord1` /
+> `eUBin(ubOr)` / `eConcat`) whenever the operand converts (`toCoreBitsOp`), and
+> keep the legacy bit builders (`catBits` / `orFrom` / `propLsbAt` / `propMsbAt`)
+> as the fallback. The node set was chosen so the legacy (`moduleTreeVL`)
+> REFERENCE text stays byte-identical: the per-bit OR is the one-bit BITWISE
+> `eUBin(ubOr)` node, NOT the hBool `eOr` (which would print `||` where the
+> reference printed `|` and churn every consumer of these helpers). `utilsRev`
+> lowers through the comb core (260 ANF temps, zero registers); measured totals
+> 28 -> CORE 22 / FALLBACK 3 / SKIP 3. The residual shapes that still fall back
+> are listed at the end of §1. §4 (`25-verilog-reset`) remains open.
 
 Goal: for each of `examples/hdl/18-utils.typort` (`utilsRev`), `19-stream.typort`
 (`streamPipe`), `22-widthadapter.typort` (`vecIndex`) and the file the coverage table
@@ -167,6 +179,59 @@ and `##` examples show this reduces, but it must be measured per helper).
 Sequential side: `seqScanRegs` succeeds but the module has zero registers, so
 `lowerSeqWith` returns `None` at `case lnil => None` (`hdl-seq-core.typort:1104-1106`) and
 the file relies on the comb path. `coreAddSig` (port precedence) plays no role here.
+
+### Landed implementation (task-36) and the residual shapes
+
+The producer-side route (1) is landed in `src/prelude/hdl/hdl-utils.typort`:
+
+- `reverseBitsExpr(w, e)` — `match toCoreBitsOp[w] e { None => catBits(0, succ t, e);
+  Some(x) => reverseTypedAcc(...) }`. `reverseTypedAcc` prepends
+  `eWord1(eBitSel(x, i))` on the left of a right-nested accumulator (`eConcat`),
+  so the emitted shape is `{a[0], {a[1], ...}}` exactly like `catBits`.
+- `propagateOnesToLsbExpr` / `propagateOnesToMsbExpr` — the same conditional shape,
+  with `orFromTyped` (a right-nested one-bit OR chain) and `propLsbTypedAcc` /
+  `propMsbTypedAcc` accumulating `eConcat` words in the legacy orientation.
+- **Width index discipline.** The accumulator width `k` is a plain VALUE parameter
+  and the next width is the definitional `1 + k` — exactly `eConcat`'s `l + r`
+  index (`eConcat : TExpr (hBits l) -> TExpr (hBits r) -> TExpr (hBits (l + r))`).
+  The `k + 1` spelling was MEASURED to fail: `nat_add k 1` reduces to `succ k`
+  while `1 + k` is stuck on a neutral `k`, so the recursive call's expected
+  accumulator type would not match the constructed concat's index. At the base
+  case `corePack[hBits k]` packs the accumulated width; at elaboration `k` has
+  evaluated to the concrete width, so the CoreBox HType is the exact declared
+  width (the micro-probe rows pin `w = 4`; the assignment converter's
+  `coreBoxAt` accepts it).
+- **Zero text churn (reference-printer contract).** The per-bit OR is the one-bit
+  BITWISE node `eUBin(ubOr, ...)` over `eWord1`-lifted `eBitSel` operands, NOT the
+  hBool `eOr`: `eOr` renders `||`, the legacy tree rendered `|`, and
+  `moduleTreeVL` is the REFERENCE output for every other consumer of these
+  helpers. With `eUBin` the reference text is byte-identical, pinned by
+  `core_utils_producers_keep_the_legacy_printer_text_byte_identical` (a
+  `reverse`/`propagateOnes` module compared against a twin built from the
+  ORIGINAL `catBits` / `propLsbAt` / `propMsbAt` builders). The core printer
+  renders the same node in its own `$unsigned`-pinned one-bit form
+  (`($unsigned(cv5) | $unsigned(cv7))`).
+- The `unary("!", literal(1))` false seed from `orFrom` does NOT appear on the
+  typed path for any width >= 1: every OR chain's innermost element is a single
+  `eBitSel` and the empty range never occurs (`orFromTyped` n = 0 is only there
+  to make the function total). Width 0 keeps the legacy `propLsbAt(0, 0, e)` /
+  `propMsbAt(0, 0, e)` path.
+
+RESIDUAL SHAPES (measured; still FALLBACK at module level and negative-pinned in
+`core_printer_falls_back_for_utils_shapes_outside_the_typed_producers`):
+
+1. **SInt operands.** `reverse` / `propagateOnes` on an SInt wrapper pass
+   `createSIntInWidth` to the helper. `toCoreBitsOp` has no SInt leaf arm (the
+   SInt leaf carries `hSInt`, not `hBits`), and even a converted tree would be an
+   `hBits` box that the SInt assignment converter (`toCoreSInt`) rejects; a sound
+   fix needs an `eSIntToBits` view on the operand plus an `eBitsToSInt` pack at
+   the wrapper. Not done: the 18-utils first module only uses Bits/UInt.
+2. **Non-convertible operands** (a legacy operator tree, e.g. a raw
+   `binary(a, "&", b)` passed to `propagateOnes`): `toCoreBitsOp` returns `None`,
+   so the helper keeps the legacy builder — the intended conditional contract.
+3. **`napot`** still falls back: it wraps `setFromFirstOneExpr` with a raw
+   `unary("~", ...)` operand that `toCoreBitsOp` rejects. `setFromFirstOne` on an
+   already-convertible operand DOES take the typed path (same helper).
 
 ## 2. `19-stream.typort` / first module `streamPipe`
 
@@ -552,7 +617,7 @@ was modified, so the five gates are untouched by this task.
 
 | file | first module | rejected predicate | offending construct | missing slice | cost |
 |---|---|---|---|---|---|
-| 18-utils | `utilsRev` | `md.core.supported=false` (lowerCombCore arm 1) | legacy `binary("##")` cat / `binary("\|")` / `unary("!")` bit trees from `reverse`/`propagateOnes` | typed rewrites of those helpers (eConcat/eBitSel/eOr/eWord1), or a width-inferring bit-tree bridge | medium |
+| 18-utils | `utilsRev` | `md.core.supported=false` (lowerCombCore arm 1) — **FIXED (task-36)** | legacy `binary("##")` cat / `binary("\|")` / `unary("!")` bit trees from `reverse`/`propagateOnes` | typed rewrites of those helpers: LANDED as eConcat/eBitSel/eWord1/eUBin(ubOr) with byte-identical legacy text | medium |
 | 19-stream | `streamPipe` | comb: `supported=false` at first reg decl; seq: `seqCombOf=None` (seqCombStep) | legacy Bool `binary("\|\|")`/`unary("!")` from `Stream` helpers; plus `p1_valid` (hBits 1) written from a Bool leaf | `toCoreBool` legacy Bool-op arms + `Bool`<->`Bits[1]` bridge (`eWord1`) | small-medium |
 | 22-widthadapter | `vecIndex` | `supported=false` at the `picked` assignment | mux condition = legacy `binary(sel, "==", literal)`, built in `vecAtUIntHelp` | none new - use the existing `UInt === Nat` typed comparator in the helper | small |
 | 25-verilog-reset | `vCntAsync` | comb: `supported=false` at `q` reg decl; seq: `seqDomainSupported=false` (ActiveLow) | async-reset branch + `sizedLiteral` RHS / `sizedLiteral` in `+` operand / `clk`,`rst_n` sigs shadowing cd names | explicit reset-branch -> `SeqReset`; `sizedLiteral` arms; clock/reset port dedupe | medium |

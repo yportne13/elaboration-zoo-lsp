@@ -104,6 +104,60 @@ def orFrom(idx: Nat, w: Nat, e: Expr): Expr = match w {
         }
 }
 
+// ============================================================
+//  Typed-core producer path of reverse / propagateOnes
+//
+//  The legacy helpers above build raw `binary("##")` / `binary("|")` / `bitsel`
+//  bit trees. No `toCore*` converter has a `binary` / `bitsel` arm, so every
+//  module driving an output from `reverse` / `propagateOnes` used to flip the
+//  comb builder's sticky `supported=false` at its first such assignment and fall
+//  back to the legacy printer (docs/hdl-core-fallback-blockers.md section 18).
+//
+//  These helpers emit the SAME tree shape through the typed nodes
+//  (`eBitSel` / `eWord1` / `eUBin(ubOr)` / `eConcat`), which print EXACTLY the
+//  legacy nodes (`a[3]`, `(a[6] | a[7])`, `{x, y}`). That is a hard requirement:
+//  the legacy (`moduleTreeVL`) printer is the REFERENCE output for every other
+//  consumer of these helpers, and its text must stay byte-identical. They are
+//  used ONLY when the operand converts (`toCoreBitsOp` returns Some); otherwise
+//  the legacy helpers stay the fallback -- never a guessed node and never a
+//  fabricated width.
+//
+//  WIDTH INDEX DISCIPLINE. The accumulator width `k` is a plain VALUE parameter
+//  (not a type index) and the next width is passed as the definitional `1 + k` --
+//  exactly the index `eConcat`'s type computes
+//  (`eConcat : TExpr (hBits l) -> TExpr (hBits r) -> TExpr (hBits (l + r))`).
+//  `k + 1` would NOT type-check: `nat_add k 1` reduces to `succ k` while
+//  `1 + k` is stuck on a neutral `k`, so the recursive call's expected
+//  accumulator type would differ from the constructed concat's index.
+//  At the base case `corePack[hBits k]` packs the accumulated width; at
+//  elaboration time `k` has been evaluated to the concrete width, so the box's
+//  HType is the exact declared width the assignment converter checks.
+// ============================================================
+
+/// Typed-core counterpart of `orFrom`: the right-nested OR chain over `eBitSel`
+/// atoms, with `n` = the number of bits from index `i`. `x` is the already-
+/// converted operand (see `toCoreBitsOp`), so every atom is typed.
+///
+/// The operator is the ONE-BIT BITWISE OR (`eUBin(ubOr, ...)` over `hBits 1`
+/// operands, each lifted by `eWord1`), NOT the hBool `eOr`: `eOr` renders `||`
+/// while the legacy tree this helper replaces rendered `|`, and the legacy
+/// (`moduleTreeVL`) printer is the REFERENCE output, so its text must stay
+/// byte-identical. A one-bit `|` is the same function as `||`, but the text
+/// churn is not worth it; `eUBin` is already typed and renders exactly
+/// `(a[6] | a[7])`. (The typed core printer renders the same node with
+/// `$unsigned`-pinned operands over explicit 1-bit temp wires: same semantics
+/// on 1-bit operands, a new printer may have its own text.)
+/// The empty range (n = 0) is `eWord1(eBool false)` = a typed zero; callers
+/// keep the legacy path for width 0 (`propLsbAt` / `propMsbAt`), so the typed
+/// seed is never printed for the widths this helper is used at.
+def orFromTyped(i: Nat, n: Nat, w: Nat, x: TExpr (hBits w)): TExpr (hBits 1) = match n {
+    case zero => eWord1 (eBool false)
+    case succ(m) => match m {
+        case zero => eWord1 (eBitSel(x, i))
+        case succ(_) => eUBin(ubOr, eWord1 (eBitSel(x, i)), orFromTyped(succ i, m, w, x))
+    }
+}
+
 // catVecBools(v) = {v[0], v[1], ..., v[w-1]}（Vec[Bool] → Bits Expr）
 /// `{v[0], v[1], ..., v[w-1]}` — a `Vec[Bool]` turned into one Bits Expr,
 /// MSB-first.
@@ -146,11 +200,27 @@ def floorFrom(p: Nat, e: Expr, acc: Expr): Expr = match p {
 //  Reverse — SpinalHDL Reverse（位反转，位宽不变）
 // ============================================================
 
+/// `reverse` typed accumulator: prepends bit `i` of `x` on the LEFT of the
+/// already-built (right-nested) suffix typed at width `k`, so the emitted shape
+/// is `{x[0], {x[1], ...}}` exactly like the legacy `catBits` tree.
+/// `n` is the number of bits still to prepend (the structural recursion
+/// measure); the base case packs the accumulated width and returns `Expr`.
+def reverseTypedAcc(n: Nat, i: Nat, w: Nat, k: Nat, x: TExpr (hBits w), acc: TExpr (hBits k)): Expr = match n {
+    case zero => tcore(corePack[hBits k] acc)
+    case succ(m) => reverseTypedAcc(m, pred i, w, 1 + k, x, eConcat(eWord1(eBitSel(x, i)), acc))
+}
+
 // reverseBitsExpr(w, e) = {e[0], e[1], ..., e[w-1]}
 /// Bit-reversal expression `{e[0], e[1], ..., e[w-1]}` (width preserved).
+/// When the operand converts to the typed core the tree is emitted through the
+/// typed nodes (see `reverseTypedAcc`); an unconvertible operand keeps the
+/// legacy `catBits` tree byte-for-byte.
 def reverseBitsExpr(w: Nat, e: Expr): Expr = match w {
     case zero => literal(0)
-    case succ(t) => catBits(0, succ t, e)
+    case succ(t) => match toCoreBitsOp[w] e {
+        case None => catBits(0, succ t, e)
+        case Some(x) => reverseTypedAcc(t, pred t, w, 1, x, eWord1(eBitSel(x, t)))
+    }
 }
 
 /// Deferred bit-reverse wrapper (`SpinalHDL Reverse`): carries the value, and the
@@ -198,10 +268,27 @@ def propLsbAt(i: Nat, w: Nat, e: Expr): Expr = match i {
     case succ(q) => binary(orFrom(succ q, w, e), "##", propLsbAt(q, w, e))
 }
 
+/// `propagateOnesToLsb` typed accumulator: right-nested `eConcat` of the
+/// `orFromTyped` one-bit prefix-OR words, in the same order the legacy
+/// `propLsbAt` chain emits (`{or(0..w-1), {or(1..w-1), ..., or(w-1)}}`).
+/// `i` is the current bit position (1..w-1), `n` the number of steps left
+/// (structural recursion measure), `k` the accumulated width as a value.
+def propLsbTypedAcc(n: Nat, i: Nat, w: Nat, k: Nat, x: TExpr (hBits w), acc: TExpr (hBits k)): Expr = match n {
+    case zero => tcore(corePack[hBits k] acc)
+    case succ(m) => propLsbTypedAcc(m, succ i, w, 1 + k, x, eConcat(orFromTyped(i, w - i, w, x), acc))
+}
+
 /// `out[i] = OR(e[i..w-1])` — propagate ones towards the LSB from the first set
 /// bit (result width unchanged).
-def propagateOnesToLsbExpr(w: Nat, e: Expr): Expr =
-    propLsbAt(pred w, w, e)
+/// The typed path needs the operand converted (`toCoreBitsOp`); otherwise the
+/// legacy `propLsbAt` chain stays the fallback byte-for-byte.
+def propagateOnesToLsbExpr(w: Nat, e: Expr): Expr = match w {
+    case zero => propLsbAt(0, 0, e)
+    case succ(t) => match toCoreBitsOp[w] e {
+        case None => propLsbAt(t, succ t, e)
+        case Some(x) => propLsbTypedAcc(t, 1, w, 1, x, orFromTyped(0, w, w, x))
+    }
+}
 
 // toMsb：out[i] = OR(in[0..i])；cat 从 MSB 起：{OR(all), ..., OR(in[0..1]), in[0]}
 /// `propagateOnesToMsb` chain at bit `i`: `out[i] = OR(e[0..i])` — every bit from
@@ -211,10 +298,27 @@ def propMsbAt(i: Nat, w: Nat, e: Expr): Expr = match i {
     case succ(q) => binary(orFrom(0, succ (succ q), e), "##", propMsbAt(q, w, e))
 }
 
+/// `propagateOnesToMsb` typed accumulator: right-nested `eConcat` of the
+/// `orFromTyped` one-bit prefix-OR words, in the same order the legacy
+/// `propMsbAt` chain emits (`{or(0..w-1), {or(0..w-2), ..., x[0]}}`).
+/// `i` is the current bit position (1..w-1), `n` the number of steps left
+/// (structural recursion measure), `k` the accumulated width as a value.
+def propMsbTypedAcc(n: Nat, i: Nat, w: Nat, k: Nat, x: TExpr (hBits w), acc: TExpr (hBits k)): Expr = match n {
+    case zero => tcore(corePack[hBits k] acc)
+    case succ(m) => propMsbTypedAcc(m, succ i, w, 1 + k, x, eConcat(orFromTyped(0, succ i, w, x), acc))
+}
+
 /// `out[i] = OR(e[0..i])` — propagate ones towards the MSB from the first set
 /// bit.
-def propagateOnesToMsbExpr(w: Nat, e: Expr): Expr =
-    propMsbAt(pred w, w, e)
+/// The typed path needs the operand converted (`toCoreBitsOp`); otherwise the
+/// legacy `propMsbAt` chain stays the fallback byte-for-byte.
+def propagateOnesToMsbExpr(w: Nat, e: Expr): Expr = match w {
+    case zero => propMsbAt(0, 0, e)
+    case succ(t) => match toCoreBitsOp[w] e {
+        case None => propMsbAt(t, succ t, e)
+        case Some(x) => propMsbTypedAcc(t, 1, w, 1, x, eWord1(eBitSel(x, 0)))
+    }
+}
 
 /// Deferred propagate-ones wrapper carrying the value and the direction
 /// (`toMsb`); its `Into` instances for UInt / Bits / SInt pick the matching

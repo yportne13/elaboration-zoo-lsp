@@ -32,12 +32,12 @@
 
 use std::path::PathBuf;
 
-/// Conservative floor on the number of CORE files (21 measured after the
-/// 22-widthadapter / 19-stream converter slices, task-35; the gate keeps one file
-/// of slack so a single example's shape change does not fail the build silently).
-/// A drop means a silent regression in the core-first printers; raise it when
-/// coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 20;
+/// Conservative floor on the number of CORE files (22 measured after the
+/// 18-utils producer-side reverse / propagateOnes rewrite, task-36; the gate
+/// keeps one file of slack so a single example's shape change does not fail the
+/// build silently). A drop means a silent regression in the core-first printers;
+/// raise it when coverage improves, never lower it to make the test pass.
+const CORE_FLOOR: usize = 21;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if

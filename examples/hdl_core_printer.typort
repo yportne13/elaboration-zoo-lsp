@@ -387,3 +387,32 @@ println("=== core printer: cvVecIndex (Vec hardware index -> typed mux condition
 println(moduleTreeVLFromCore(cvVecIndex.create.tree))
 println("=== core printer: cvStreamPipe (Stream pipe -> seq core; legacy Bool ops + Bool->Bits[1]) ===")
 println(moduleTreeVLFromSeqCore(cvStreamPipe.create.tree))
+
+// 12. utils 的 reverse / propagateOnes（18-utils 首模块 `utilsRev` 的同款）：
+//     docs/hdl-core-fallback-blockers.md §18 的 producer-side 修复 —— helper 在
+//     操作数可转 typed core 时直接构造 eBitSel / eWord1 / eUBin(ubOr) / eConcat
+//     （打印文本与 legacy 位树逐字节一致：一位 OR 用 BITWISE 节点而不是 hBool
+//     eOr，legacy reference 打印器仍是历史文本 `|`），操作数不可转时保留 legacy
+//     位树作为回退（绝不猜节点）。零寄存器 → comb core。
+//     宽度取 4（而不是 18-utils 的 8），让核心 ANF 文本可以被逐字节钉住；
+//     reverse 与 propagateOnes 分成两个模块，失败归属清楚。
+module cvUtilsRev {
+    input a = Bits[4]
+    input u = UInt[4]
+    output r = Bits[4]
+    output ru = UInt[4]
+    r := reverse(a)
+    ru := reverse(u)
+}
+module cvUtilsProp {
+    input a = Bits[4]
+    output p = Bits[4]
+    output p2 = Bits[4]
+    p := propagateOnes(a, false)
+    p2 := propagateOnes(a, true)
+}
+
+println("=== core printer: cvUtilsRev (reverse -> typed eConcat/eBitSel/eWord1) ===")
+println(moduleTreeVLFromCore(cvUtilsRev.create.tree))
+println("=== core printer: cvUtilsProp (propagateOnes -> typed 1-bit bitwise-OR chains + eConcat) ===")
+println(moduleTreeVLFromCore(cvUtilsProp.create.tree))

@@ -492,3 +492,102 @@ cargo test --test hdl_l13a_examples_gate                  -> 1 passed; 0 failed
 cargo test --lib                                          -> 1077 passed; 0 failed; 13 ignored
 cargo test --tests                                        -> 155 suites, all green (0 failures)
 ```
+
+## Update 2026-12-25 (18-utils: producer-side typed `reverse` / `propagateOnes`)
+
+`examples/hdl/18-utils.typort`'s first module `utilsRev` now prints through the comb
+core. The blocker was a PRODUCER gap, exactly as §1 ("§18") of
+`docs/hdl-core-fallback-blockers.md` measured: `reverse` / `propagateOnes` were built
+from legacy `binary("##")` / `binary("|")` / `unary("!", literal(1))` bit trees by
+`catBits` / `orFrom` / `propLsbAt` / `propMsbAt` (`src/prelude/hdl/hdl-utils.typort`),
+and no `toCore*` converter has a `binary` / `bitsel` / `unary` arm, so the first
+`r := reverse(a)` flipped the comb builder's sticky `supported=false` and the whole
+file fell back.
+
+### Fix
+
+`src/prelude/hdl/hdl-utils.typort`:
+
+- `reverseBitsExpr` emits `eBitSel` -> `eWord1` -> `eConcat` (right-nested, so the shape
+  is `{a[0], {a[1], ...}}`) when the operand converts with `toCoreBitsOp`, keeping
+  `catBits` as the fallback;
+- `propagateOnesToLsbExpr` / `propagateOnesToMsbExpr` do the same with `orFromTyped`
+  (a one-bit `eUBin(ubOr)` chain over `eWord1`-lifted `eBitSel` atoms) and
+  `propLsbTypedAcc` / `propMsbTypedAcc`;
+- the typed accumulator carries its width as a plain VALUE parameter and steps with the
+  definitional `1 + k` (exactly `eConcat`'s `l + r` index); the `k + 1` spelling was
+  measured to fail (`nat_add k 1` reduces to `succ k`, `1 + k` is stuck on a neutral
+  `k`, so the recursive call's expected accumulator type would not match);
+- zero text churn: the per-bit OR is the BITWISE `eUBin(ubOr)` node, not the hBool
+  `eOr`. `eOr` renders `||` where the reference `moduleTreeVL` text rendered `|`, and
+  every other consumer of these helpers prints through the reference printer. The
+  chosen typed nodes render byte-identically (`a[3]`, `(a[6] | a[7])`, `{x, y}`),
+  pinned by `core_utils_producers_keep_the_legacy_printer_text_byte_identical`.
+
+### Changed row
+
+| file | was | now | why |
+|---|---|---|---|
+| 18-utils | FALLBACK | CORE | `utilsRev` lowers through the comb core: 260 ANF temps for the four outputs (reverse of a Bits and a UInt operand, plus both `propagateOnes` directions; the one-bit bitwise OR nodes get their own 1-bit temps), zero registers. Seq delegates to the comb printer (260 seq temps) |
+
+Measured totals (2026-12-25):
+
+```text
+28 files -> CORE 22, FALLBACK 3, SKIP 3
+```
+
+- CORE (22): `02 03 04 05 06 07 08 10 11 13 14 15 17 18 19 20 22 23 24 26 27 28`
+- FALLBACK (3): `12` (Mem), `16` (typed counter helper blocked by the Reference engine),
+  `25` (verilog-reset: explicit async-reset branch needs `SeqReset` recognition)
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 20` to
+`CORE >= 21` (measured 22, one file of slack; never lowered).
+
+### New pinned regression coverage
+
+`examples/hdl_core_printer.typort` gained two width-4 twins (small enough to pin the
+whole module text) and `tests/hdl_core_printer_tests.rs` pins them:
+
+| module | printer | pinned text |
+|---|---|---|
+| `cvUtilsRev` | `moduleTreeVLFromCore` | exact: `reverse` for a `Bits[4]` and a `UInt[4]` operand -> `eBitSel` / `eWord1` / right-nested `eConcat`, concat widths growing 1->2->3->4 |
+| `cvUtilsProp` | `moduleTreeVLFromCore` | exact: both `propagateOnes` directions -> 1-bit `($unsigned(..) | $unsigned(..))` OR chains + right-nested `eConcat`, `p2 = cv28` / `p = cv57` |
+
+Additional pins:
+
+- `core_printer_prints_utils_reverse_through_typed_producers` — the exact core text and
+  the explicit "not the legacy bit tree" assertion;
+- `core_printer_prints_utils_propagate_ones_through_typed_producers` — the exact core
+  text and an explicit "no `||`" assertion (the bitwise node must be used);
+- `core_utils_producers_are_typed_only_for_convertible_operands` — micro-probe rows: a
+  convertible operand yields a `tcore` box of the EXACT declared width (`w=4`) for
+  reverse / toLsb / toMsb, while a legacy operator tree or a Bool leaf stays legacy
+  (`tcore=0`, no guessed width);
+- `core_utils_producers_keep_the_legacy_printer_text_byte_identical` — the reference
+  `moduleTreeVL` text equals a twin module built from the ORIGINAL `catBits` /
+  `propLsbAt` / `propMsbAt` builders on the same operand (module name normalized); the
+  historical `|` is preserved and `||` never leaks into the reference text;
+- `core_printer_falls_back_for_utils_shapes_outside_the_typed_producers` — negative pin:
+  `reverse` on an SInt operand and a `propagateOnes` whose operand is a legacy operator
+  tree both keep `lowerCombCore = None` and return the legacy text verbatim.
+
+Residual shapes that still fall back (documented in §1 of
+`docs/hdl-core-fallback-blockers.md`): SInt operands (need an `eSIntToBits` view plus an
+`eBitsToSInt` pack), a non-convertible legacy-operator operand, and `napot` (wraps
+`setFromFirstOneExpr` behind a raw `unary("~")` operand).
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                    -> Ok (pinned MSVC linker)
+l13a check examples/hdl/18-utils.typort --full-prelude     -> Ok, no errors; utilsRev
+                                                              lowers (comb), legacy text
+                                                              byte-identical for 18a
+cargo test --test hdl_core_printer_tests                   -> 30 passed; 0 failed
+cargo test --test hdl_core_coverage_tests -- --nocapture   -> 1 passed; 0 failed
+                                                              (28 -> CORE 22 / FALLBACK 3 / SKIP 3)
+cargo test --test hdl_l13a_examples_gate                   -> 1 passed; 0 failed (49 examples)
+cargo test --lib                                           -> 1077 passed; 0 failed; 13 ignored
+cargo test --tests                                         -> 155 suites, all green
+```

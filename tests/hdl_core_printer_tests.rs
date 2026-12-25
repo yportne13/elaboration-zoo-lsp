@@ -978,3 +978,464 @@ fn warning_free(s: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// The full prelude elaborates on a deep recursion stack; run the probe on a
+/// 512 MiB thread (like `with_big_stack_legacy` in the L13 lib tests) so the
+/// test does not depend on the ambient `RUST_MIN_STACK`.
+fn with_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn big-stack probe thread")
+        .join()
+    {
+        Ok(v) => v,
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+/* ====================================================================
+ * Gap (c): 18-utils — the reverse / propagateOnes producers.
+ *
+ * `reverseBitsExpr` built a legacy `binary("##")` bit tree from `catBits` and
+ * `propagateOnes` built `binary("|")` / `unary("!", literal(1))` trees from
+ * `orFrom`; no `toCore*` converter has a `binary` / `bitsel` / `unary` arm, so
+ * `r := reverse(a)` flipped the comb builder's sticky `supported=false` at its
+ * FIRST assignment and the whole file fell back
+ * (docs/hdl-core-fallback-blockers.md section 18). The helpers now emit the SAME
+ * tree shape through the typed nodes (`eBitSel` / `eWord1` / `eUBin(ubOr)` /
+ * `eConcat`) whenever the OPERAND converts (`toCoreBitsOp`), keeping the legacy
+ * builders as the fallback. The OR node is the one-bit BITWISE node (not hBool
+ * `eOr`) so the legacy (`moduleTreeVL`) TEXT stays byte-identical - see
+ * `core_utils_producers_keep_the_legacy_printer_text_byte_identical`. The typed accumulator width is a plain VALUE parameter and
+ * the next width is the definitional `1 + k` — exactly `eConcat`'s `l + r`
+ * index — so the packed CoreBox HType is the exact declared width; the `k + 1`
+ * spelling was measured to fail (`nat_add k 1` reduces to `succ k`, `1 + k`
+ * does not).
+ * ==================================================================== */
+#[test]
+fn core_printer_prints_utils_reverse_through_typed_producers() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvUtilsRev (reverse -> typed eConcat/eBitSel/eWord1) ===");
+    // Exact core text: `reverse` lowers through eBitSel -> eWord1 -> eConcat
+    // (right-nested, so the shape is `{a[0], {a[1], ...}}` exactly like the
+    // legacy catBits tree) for BOTH a Bits and a UInt operand. Every word lift
+    // is an explicit `[0:0]` wire; the concatenation widths grow 1->2->3->4 by
+    // construction (the definitional `1 + k` accumulator index).
+    let expected = r#"module cvUtilsRev (
+  output wire [3:0] ru,
+  output wire [3:0] r,
+  input wire [3:0] u,
+  input wire [3:0] a
+);
+  wire cv0;
+  assign cv0 = (u[0]);
+  wire [0:0] cv1;
+  assign cv1 = (cv0);
+  wire cv2;
+  assign cv2 = (u[1]);
+  wire [0:0] cv3;
+  assign cv3 = (cv2);
+  wire cv4;
+  assign cv4 = (u[2]);
+  wire [0:0] cv5;
+  assign cv5 = (cv4);
+  wire cv6;
+  assign cv6 = (u[3]);
+  wire [0:0] cv7;
+  assign cv7 = (cv6);
+  wire [1:0] cv8;
+  assign cv8 = {cv5, cv7};
+  wire [2:0] cv9;
+  assign cv9 = {cv3, cv8};
+  wire [3:0] cv10;
+  assign cv10 = {cv1, cv9};
+  assign ru = cv10;
+  wire cv11;
+  assign cv11 = (a[0]);
+  wire [0:0] cv12;
+  assign cv12 = (cv11);
+  wire cv13;
+  assign cv13 = (a[1]);
+  wire [0:0] cv14;
+  assign cv14 = (cv13);
+  wire cv15;
+  assign cv15 = (a[2]);
+  wire [0:0] cv16;
+  assign cv16 = (cv15);
+  wire cv17;
+  assign cv17 = (a[3]);
+  wire [0:0] cv18;
+  assign cv18 = (cv17);
+  wire [1:0] cv19;
+  assign cv19 = {cv16, cv18};
+  wire [2:0] cv20;
+  assign cv20 = {cv14, cv19};
+  wire [3:0] cv21;
+  assign cv21 = {cv12, cv20};
+  assign r = cv21;
+endmodule
+
+"#;
+    assert_eq!(s.trim(), expected.trim(), "reverse core text changed: {s}");
+    // The typed producer path was taken: the module is NOT the legacy fallback
+    // (`assign r = {a[0], {a[1], ...` is what the legacy printer emits).
+    assert!(!s.contains("assign r = {a[0]"), "reverse fell back to the legacy bit tree: {s}");
+    // The `eWord1` lifts are their own 1-bit wires (never a bare bit select).
+    assert!(s.contains("  wire [0:0] cv1;"), "eWord1 lift wire missing: {s}");
+    assert!(s.contains("  assign cv1 = (cv0);"), "eWord1 lift missing: {s}");
+}
+
+#[test]
+fn core_printer_prints_utils_propagate_ones_through_typed_producers() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+    let s = section(&out, "=== core printer: cvUtilsProp (propagateOnes -> typed 1-bit bitwise-OR chains + eConcat) ===");
+    // Exact core text: the prefix-OR chains are typed `eUBin(ubOr)` trees over
+    // `eWord1`-lifted `eBitSel` atoms (one-bit BITWISE OR, NOT the hBool eOr: the
+    // legacy `moduleTreeVL` text keeps its historical `|` and must stay
+    // byte-identical), each 1-bit word concatenated right-nested for toLsb / toMsb.
+    let expected = r#"
+module cvUtilsProp (
+  output wire [3:0] p2,
+  output wire [3:0] p,
+  input wire [3:0] a
+);
+  wire cv0;
+  assign cv0 = (a[0]);
+  wire [0:0] cv1;
+  assign cv1 = (cv0);
+  wire cv2;
+  assign cv2 = (a[1]);
+  wire [0:0] cv3;
+  assign cv3 = (cv2);
+  wire cv4;
+  assign cv4 = (a[2]);
+  wire [0:0] cv5;
+  assign cv5 = (cv4);
+  wire cv6;
+  assign cv6 = (a[3]);
+  wire [0:0] cv7;
+  assign cv7 = (cv6);
+  wire [0:0] cv8;
+  assign cv8 = ($unsigned(cv5) | $unsigned(cv7));
+  wire [0:0] cv9;
+  assign cv9 = ($unsigned(cv3) | $unsigned(cv8));
+  wire [0:0] cv10;
+  assign cv10 = ($unsigned(cv1) | $unsigned(cv9));
+  wire cv11;
+  assign cv11 = (a[0]);
+  wire [0:0] cv12;
+  assign cv12 = (cv11);
+  wire cv13;
+  assign cv13 = (a[1]);
+  wire [0:0] cv14;
+  assign cv14 = (cv13);
+  wire cv15;
+  assign cv15 = (a[2]);
+  wire [0:0] cv16;
+  assign cv16 = (cv15);
+  wire [0:0] cv17;
+  assign cv17 = ($unsigned(cv14) | $unsigned(cv16));
+  wire [0:0] cv18;
+  assign cv18 = ($unsigned(cv12) | $unsigned(cv17));
+  wire cv19;
+  assign cv19 = (a[0]);
+  wire [0:0] cv20;
+  assign cv20 = (cv19);
+  wire cv21;
+  assign cv21 = (a[1]);
+  wire [0:0] cv22;
+  assign cv22 = (cv21);
+  wire [0:0] cv23;
+  assign cv23 = ($unsigned(cv20) | $unsigned(cv22));
+  wire cv24;
+  assign cv24 = (a[0]);
+  wire [0:0] cv25;
+  assign cv25 = (cv24);
+  wire [1:0] cv26;
+  assign cv26 = {cv23, cv25};
+  wire [2:0] cv27;
+  assign cv27 = {cv18, cv26};
+  wire [3:0] cv28;
+  assign cv28 = {cv10, cv27};
+  assign p2 = cv28;
+  wire cv29;
+  assign cv29 = (a[3]);
+  wire [0:0] cv30;
+  assign cv30 = (cv29);
+  wire cv31;
+  assign cv31 = (a[2]);
+  wire [0:0] cv32;
+  assign cv32 = (cv31);
+  wire cv33;
+  assign cv33 = (a[3]);
+  wire [0:0] cv34;
+  assign cv34 = (cv33);
+  wire [0:0] cv35;
+  assign cv35 = ($unsigned(cv32) | $unsigned(cv34));
+  wire cv36;
+  assign cv36 = (a[1]);
+  wire [0:0] cv37;
+  assign cv37 = (cv36);
+  wire cv38;
+  assign cv38 = (a[2]);
+  wire [0:0] cv39;
+  assign cv39 = (cv38);
+  wire cv40;
+  assign cv40 = (a[3]);
+  wire [0:0] cv41;
+  assign cv41 = (cv40);
+  wire [0:0] cv42;
+  assign cv42 = ($unsigned(cv39) | $unsigned(cv41));
+  wire [0:0] cv43;
+  assign cv43 = ($unsigned(cv37) | $unsigned(cv42));
+  wire cv44;
+  assign cv44 = (a[0]);
+  wire [0:0] cv45;
+  assign cv45 = (cv44);
+  wire cv46;
+  assign cv46 = (a[1]);
+  wire [0:0] cv47;
+  assign cv47 = (cv46);
+  wire cv48;
+  assign cv48 = (a[2]);
+  wire [0:0] cv49;
+  assign cv49 = (cv48);
+  wire cv50;
+  assign cv50 = (a[3]);
+  wire [0:0] cv51;
+  assign cv51 = (cv50);
+  wire [0:0] cv52;
+  assign cv52 = ($unsigned(cv49) | $unsigned(cv51));
+  wire [0:0] cv53;
+  assign cv53 = ($unsigned(cv47) | $unsigned(cv52));
+  wire [0:0] cv54;
+  assign cv54 = ($unsigned(cv45) | $unsigned(cv53));
+  wire [1:0] cv55;
+  assign cv55 = {cv43, cv54};
+  wire [2:0] cv56;
+  assign cv56 = {cv35, cv55};
+  wire [3:0] cv57;
+  assign cv57 = {cv30, cv56};
+  assign p = cv57;
+endmodule
+"#;
+    assert_eq!(s.trim(), expected.trim(), "propagateOnes core text changed: {s}");
+    // The typed path was taken, and it uses the BITWISE node: the reference
+    // legacy text keeps `(a[6] | a[7])` (never `||`), pinned separately by
+    // `core_utils_producers_keep_the_legacy_printer_text_byte_identical`.
+    assert!(s.contains("  assign cv8 = ($unsigned(cv5) | $unsigned(cv7));"), "1-bit bitwise-OR temp missing: {s}");
+    assert!(!s.contains("||"), "propagateOnes must not print the logical `||`: {s}");
+    // toLsb starts at the top bit (or(w-1..w-1) as the LSB element) while toMsb
+    // starts at bit 0: both orientations are pinned in the same exact text.
+    assert!(s.contains("  assign p = cv57;"), "toLsb result wiring missing: {s}");
+    assert!(s.contains("  assign p2 = cv28;"), "toMsb result wiring missing: {s}");
+}
+
+/// Measured producer-level pin: the typed helpers are CONDITIONAL on the operand.
+/// A convertible operand (`createInWidth`, the fixture-factory leaf shape of a
+/// Bits/UInt port or wire) yields a `tcore` box whose HType width is the exact
+/// declared width; a legacy operator tree (outside the `toCoreBitsOp` whitelist)
+/// keeps the legacy builder. The width rows pin the accumulator's index
+/// arithmetic (`1 + k` per step reduces to the declared width, never a guess).
+#[test]
+fn core_utils_producers_are_typed_only_for_convertible_operands() {
+    with_big_stack(|| {
+    let src = r#"
+def cwUTB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cwUTTcore(e: Expr): Boolean = match e {
+    case tcore(_) => true
+    case _ => false
+}
+def cwUTWidth(e: Expr): Nat = match e {
+    case tcore(box) => match box.ty {
+        case hBits(w) => w
+        case _ => 9999
+    }
+    case _ => 9999
+}
+def cwUTRow(name: String, e: Expr): String =
+    let t = string_concat(" tcore=", cwUTB2s(cwUTTcore(e)));
+    let w = string_concat(" w=", nat_to_dec(cwUTWidth(e)));
+    string_concat(name, string_concat(t, w))
+
+println("CWUTIL|")
+println(cwUTRow("rev_leaf", reverseBitsExpr(4, createInWidth("a", 4))))
+println(cwUTRow("rev_legacy", reverseBitsExpr(4, binary(createInWidth("a", 4), "+", literal(1)))))
+println(cwUTRow("lsb_leaf", propagateOnesToLsbExpr(4, createInWidth("a", 4))))
+println(cwUTRow("lsb_legacy", propagateOnesToLsbExpr(4, binary(createInWidth("a", 4), "&", createInWidth("b", 4)))))
+println(cwUTRow("msb_leaf", propagateOnesToMsbExpr(4, createInWidth("a", 4))))
+println(cwUTRow("msb_bool", propagateOnesToMsbExpr(4, createIn("flag"))))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("utils producer micro-probe must elaborate");
+    let rows = out
+        .split("CWUTIL|")
+        .nth(1)
+        .expect("CWUTIL rows missing")
+        .trim()
+        .to_string();
+    let expected = [
+        "rev_leaf tcore=1 w=4",
+        "rev_legacy tcore=0 w=9999",
+        "lsb_leaf tcore=1 w=4",
+        "lsb_legacy tcore=0 w=9999",
+        "msb_leaf tcore=1 w=4",
+        "msb_bool tcore=0 w=9999",
+    ]
+    .join("\n");
+    assert_eq!(rows, expected, "utils producer dispatch/width drifted: {out}");
+    })
+}
+
+/// Negative pin for the residual shapes of the producer-side fix. `reverse` /
+/// `propagateOnes` on an SInt operand cannot convert: `toCoreBitsOp` has no
+/// `createSIntInWidth` arm (the SInt leaf carries hSInt, not hBits, and the
+/// SInt wrapper's assignment converter would reject an hBits box anyway), and a
+/// `propagateOnes` whose operand is a legacy operator tree (`toCoreBitsOp`
+/// rejects it) keeps the legacy builders. Both modules must therefore stay
+/// `lowerCombCore = None` and return the legacy text VERBATIM - never a guessed
+/// typed node.
+#[test]
+fn core_printer_falls_back_for_utils_shapes_outside_the_typed_producers() {
+    let src = r#"
+module cvUtilsRevSInt {
+    input s = SInt[8]
+    output rs = SInt[8]
+    rs := reverse(s)
+}
+module cvUtilsPropLegacyOperand {
+    input a = Bits[4]
+    input b = Bits[4]
+    output p = Bits[4]
+    p := propagateOnes(Bits.mk(None, binary(a.zz_expr, "&", b.zz_expr)), false)
+}
+def cwUNB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def cwUNComb(t: ModuleTree): Boolean = match lowerCombCore (headModuleDef t.data) {
+    case None => false
+    case Some(_) => true
+}
+println("CWNEGFLAGS|")
+println(cwUNB2s(cwUNComb(cvUtilsRevSInt.create.tree)))
+println(cwUNB2s(cwUNComb(cvUtilsPropLegacyOperand.create.tree)))
+println("CWNEGLEGACY1|")
+println(moduleTreeVL(cvUtilsRevSInt.create.tree))
+println("CWNEGCORE1|")
+println(moduleTreeVLFromCore(cvUtilsRevSInt.create.tree))
+println("CWNEGLEGACY2|")
+println(moduleTreeVL(cvUtilsPropLegacyOperand.create.tree))
+println("CWNEGCORE2|")
+println(moduleTreeVLFromCore(cvUtilsPropLegacyOperand.create.tree))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("utils fallback probe must elaborate");
+    let flags = out
+        .split("CWNEGFLAGS|")
+        .nth(1)
+        .expect("negative-pin flags missing")
+        .trim_start();
+    assert!(flags.lines().next().map(|l| l.trim()) == Some("0"), "SInt reverse must stay a fallback: {out}");
+    assert!(flags.lines().nth(1).map(|l| l.trim()) == Some("0"), "legacy-operand propagateOnes must stay a fallback: {out}");
+    // Fallback contract: the core printer returns the legacy text verbatim,
+    // including the legacy `|` bit-tree and the `{s[0], {s[1], ...` reversal.
+    let legacy1 = warning_free(out.split("CWNEGLEGACY1|").nth(1).expect("legacy1 text missing").split("CWNEGCORE1|").next().unwrap());
+    let core1 = warning_free(out.split("CWNEGCORE1|").nth(1).expect("core1 text missing").split("CWNEGLEGACY2|").next().unwrap());
+    let legacy2 = warning_free(out.split("CWNEGLEGACY2|").nth(1).expect("legacy2 text missing").split("CWNEGCORE2|").next().unwrap());
+    let core2 = warning_free(out.split("CWNEGCORE2|").nth(1).expect("core2 text missing"));
+    assert_eq!(core1.trim(), legacy1.trim(), "SInt reverse must fall back verbatim: {out}");
+    assert_eq!(core2.trim(), legacy2.trim(), "legacy-operand propagateOnes must fall back verbatim: {out}");
+    assert!(legacy1.contains("{s[0], {s[1], "), "legacy reverse shape missing: {out}");
+    assert!(legacy2.contains("(a & b)[2] | "), "legacy OR shape missing: {out}");
+}
+
+/* ====================================================================
+ * Reference-printer contract (zero text churn).
+ *
+ * The producer-side typed rewrite must NOT change the legacy
+ * (`moduleTreeVL`) text for any user of these helpers: that printer is the
+ * reference output, while the core printer is the new one. The typed nodes
+ * are chosen so their rendering IS the historical bit-tree text
+ * (`eBitSel` -> `a[3]`, `eWord1` -> the bare bit, `eUBin(ubOr)` ->
+ * `(a[6] | a[7])` - NOT the hBool `eOr`, which renders `||` - and `eConcat`
+ * -> `{x, y}`). This test proves it at the helper level: a module using
+ * `reverse` / `propagateOnes` prints byte-identically to its twin built from
+ * the ORIGINAL legacy builders (`catBits` / `propLsbAt` / `propMsbAt`) on the
+ * same operand, modulo the module name.
+ * ==================================================================== */
+#[test]
+fn core_utils_producers_keep_the_legacy_printer_text_byte_identical() {
+    let src = r#"
+module cvUtilsChurnTyped {
+    input a = Bits[4]
+    output r = Bits[4]
+    output p = Bits[4]
+    output p2 = Bits[4]
+    r := reverse(a)
+    p := propagateOnes(a, false)
+    p2 := propagateOnes(a, true)
+}
+module cvUtilsChurnLegacy {
+    input a = Bits[4]
+    output r = Bits[4]
+    output p = Bits[4]
+    output p2 = Bits[4]
+    r := Bits.mk(None, catBits(0, 4, a.zz_expr))
+    p := Bits.mk(None, propLsbAt(3, 4, a.zz_expr))
+    p2 := Bits.mk(None, propMsbAt(3, 4, a.zz_expr))
+}
+println("CHURN_TYPED|")
+println(moduleTreeVL(cvUtilsChurnTyped.create.tree))
+println("CHURN_LEGACY|")
+println(moduleTreeVL(cvUtilsChurnLegacy.create.tree))
+println("CHURN_END|")
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("zero-churn probe must elaborate");
+    let typed = warning_free(
+        out.split("CHURN_TYPED|")
+            .nth(1)
+            .expect("typed text missing")
+            .split("CHURN_LEGACY|")
+            .next()
+            .unwrap(),
+    );
+    let legacy = warning_free(
+        out.split("CHURN_LEGACY|")
+            .nth(1)
+            .expect("legacy text missing")
+            .split("CHURN_END|")
+            .next()
+            .unwrap(),
+    );
+    // The ONLY allowed difference is the module name.
+    let typed_normalized = typed.trim().replacen(
+        "module cvUtilsChurnTyped (",
+        "module cvUtilsChurnLegacy (",
+        1,
+    );
+    assert_eq!(
+        typed_normalized,
+        legacy.trim(),
+        "the typed producers changed the legacy printer text: {out}"
+    );
+    // The historical operators/shapes are preserved in the reference text:
+    // one-bit `|` (not `||`), the same right-nested concat and OR chains.
+    assert!(typed.contains("(a[2] | a[3])"), "legacy bitwise `|` text lost: {out}");
+    assert!(!typed.contains("||"), "the typed producer leaked `||` into the legacy text: {out}");
+    assert!(
+        typed.contains("assign r = {a[0], {a[1], {a[2], a[3]}}}"),
+        "reverse text changed: {out}"
+    );
+    assert!(
+        typed.contains("assign p2 = {(a[0] | (a[1] | (a[2] | a[3]))), {"),
+        "toMsb text changed: {out}"
+    );
+}
+
