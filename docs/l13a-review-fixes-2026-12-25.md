@@ -94,3 +94,17 @@
   cargo check --lib --features l12-twin                       # 孪生编译检查
   cargo build --release --features l13a --bin l13a --bin l13a-lsp-bench
   ```
+## 5. merge 后主线复核（2026-12-26，main 上实测）
+
+合并到主线（HEAD 含 `0fd8c389`）后，在主线工作树复跑全量门禁，发现**一处真实回归**并已回退：
+
+| 项 | 结论 |
+|---|---|
+| 现象 | `cargo test --tests` 在 `hdl_l13a_examples_gate` 失败：`examples/hdl_ripple_adder.typort` 报 `can't unify Bool == Boolean`（其后 20+ 条 `name not in scope` 是级联）；3/3 可复现 |
+| 定位 | 二分到本分支的 `ece503ff`；再按 hunk 回退，命中 `elaboration.rs` 中「`trait_wrap` 候选遍历改为按 trait 名排序」这一处（回退该处后例子恢复 Ok） |
+| 机制 | 该循环把所有声明了同名方法的 trait 收集到 `traits`，后续按收集顺序取第一个可解候选；**候选是否与接收者类型相符没有被逐一验证**。哈希序下 ripple_adder 恰好先取到可用候选；按 trait 名排序后先取到不适用候选，最终在隐式 `Into`/`And` 解析处爆发 `Bool == Boolean`。这不是排序本身错，而是「首个候选直接用」的既存缺陷被确定性顺序暴露 |
+| 处置 | 暂**回退排序**（保留原哈希序），使主线恢复绿；**确定性顺序必须与「逐候选验证/回溯」一起做**，单改顺序不安全。已在 `elaboration.rs` 该处写明原因，回归由 `hdl_l13a_examples_gate`（含 ripple_adder）钉住 |
+| 复核口径 | 回退后：examples gate 49/49 Ok；`cargo test --lib` 1088 passed / 0 failed / 13 ignored；HDL 侧 `l13a_param_width_tests` 3/3、`hdl_core_coverage_tests` CORE 25 / FALLBACK 0 / SKIP 3 不受影响 |
+
+> 教训（与本次分支自己的 §9.7a 同源）：**只跑 lib 与自选示例不足以判绿**——integration 的
+> `hdl_l13a_examples_gate` 覆盖 49 个示例，是这类跨文件/跨引擎口径回归的第一道闸。

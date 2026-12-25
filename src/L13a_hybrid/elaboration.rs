@@ -2598,11 +2598,12 @@ impl Infer {
         let mut has_method = false;
         // 直接借用方法表：旧实现每次 trait_wrap 都深克隆整张
         // trait_definition（含每个 trait 的全部方法 Raw）。
-        // 确定性候选顺序：FxHashMap 迭代序在多次运行间不稳定，多 trait 同名方法同时可解时
-        // 取 `.next()` 会随哈希种子漂移。先收集引用并按 trait 名排序再遍历。
-        let mut trait_entries: Vec<_> = self.trait_definition.iter().collect();
-        trait_entries.sort_by(|a, b| a.0.cmp(b.0));
-        for (trait_name, (trait_params, out_param, methods)) in trait_entries {
+        // **回退确定性排序**（2026-12-26，merge 后复核）：按 trait 名排序会改变多 trait
+        // 同名方法候选的先后，实测使 `examples/hdl_ripple_adder.typort` 由 Ok 变
+        // `can't unify Bool == Boolean`（examples gate 红），because 后续按 `traits` 顺序
+        // 取第一个可解候选，候选是否与接收者类型相符没有被逐一验证。在补上"逐候选验证"
+        // 之前保留原（哈希）顺序；确定性顺序与候选验证必须一起做。
+        for (trait_name, (trait_params, out_param, methods)) in self.trait_definition.iter() {
             let Some(method) = methods.iter().find(|m| m.0.data == t.data) else {
                 continue;
             };
