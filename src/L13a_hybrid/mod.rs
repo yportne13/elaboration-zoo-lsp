@@ -1184,6 +1184,7 @@ fn close_tm_to_binds(
     old_n: u32,
     target_n: u32,
     slots: &[CloseLocal],
+    kept_before: &[u32],
     depth: u32,
     inline_budget: &mut u32,
 ) -> Option<Tm> {
@@ -1192,7 +1193,7 @@ fn close_tm_to_binds(
               target_n: u32,
               depth: u32,
               budget: &mut u32|
-     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, depth, budget) };
+     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, kept_before, depth, budget) };
     match tm {
         Tm::Var(ix) => {
             if ix.0 < depth {
@@ -1206,12 +1207,8 @@ fn close_tm_to_binds(
             let j = level as u32;
             match &slots[j as usize] {
                 CloseLocal::Bind { .. } => {
-                    // 保留绑定器的外层序下标：第 k 个 Bind 在外层序中的序号。
-                    let kept_idx = slots[..=j as usize]
-                        .iter()
-                        .filter(|s| matches!(s, CloseLocal::Bind { .. }))
-                        .count() as u32
-                        - 1;
+                    // 保留绑定器的外层序下标：由 `kept_before` 前缀和 O(1) 查出（原为 O(j) 扫描）。
+                    let kept_idx = kept_before.get(j as usize).copied()?;
                     if kept_idx >= target_n {
                         return None;
                     }
@@ -1223,7 +1220,7 @@ fn close_tm_to_binds(
                     }
                     *inline_budget -= 1;
                     // 定义的右端项是在“此前局部变量”的上下文中写的（大小 j）。
-                    close_tm_to_binds(tm, j, target_n, slots, depth, inline_budget)
+                    close_tm_to_binds(tm, j, target_n, slots, kept_before, depth, inline_budget)
                 }
             }
         }
@@ -1309,11 +1306,19 @@ fn close_tm_to_binds(
 /// 旧实现用 `close_ty(cxt.locals, ...)`，把每个局部 let 的原始右端项包成
 /// `Tm::Let`；求解时 `lams` 为取下一个 Π 会重新求值这些 Let，昂贵字段
 /// 表达式会重算并耗尽共享 fuel（07-registers 的 `Vec[ModuleDef] 0` 求解）。
-fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
+fn close_meta_ty(cxt: &Cxt, ty: &Tm) -> Option<Tm> {
     let mut locals = Vec::new();
     collect_close_locals(&cxt.locals, &mut locals);
     if locals.len() as u32 != cxt.lvl.0 {
         return None;
+    }
+    let mut kept_before = Vec::with_capacity(locals.len());
+    let mut k = 0u32;
+    for l in &locals {
+        kept_before.push(k);
+        if matches!(l, CloseLocal::Bind { .. }) {
+            k += 1;
+        }
     }
     let mut budget = 100_000u32;
     let mut binds: Vec<(Span<SmolStr>, Tm, u32)> = Vec::new();
@@ -1321,15 +1326,13 @@ fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
     let mut kept = 0u32;
     for l in &locals {
         if let CloseLocal::Bind { name, ty: bty } = l {
-            // 该绑定器的类型项写在“此前局部变量”的旧上下文（大小 slot）里；
-            // 新上下文里在它前面已有 kept 个保留绑定器。
-            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], 0, &mut budget)?;
+            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], &kept_before[..slot], 0, &mut budget)?;
             binds.push((name.clone(), dom, kept));
             kept += 1;
         }
         slot += 1;
     }
-    let body = close_tm_to_binds(&ty, cxt.lvl.0, kept, &locals, 0, &mut budget)?;
+    let body = close_tm_to_binds(ty, cxt.lvl.0, kept, &locals, &kept_before, 0, &mut budget)?;
     let mut out = body;
     for (name, dom, _) in binds.into_iter().rev() {
         out = Tm::Pi(name, Icit::Expl, Rc::new(dom), Rc::new(out));
@@ -1498,10 +1501,10 @@ impl Infer {
             }
         }
         let quoted = self.quote(decl, cxt.lvl, a);
-        let closed = match close_meta_ty(cxt, quoted.clone()) {
+        let closed = match close_meta_ty(cxt, &quoted) {
             Some(closed) => closed,
             // 无法表示（例如类型真的引用了无法内联的局部定义）：回退到旧闭合，
-            // 保持行为不变；不静默丢变量。
+            // 保持行为不变；不静默丢变量。只在 fallback 时 move 原 `quoted`。
             None => close_ty(cxt.locals.clone(), quoted),
         };
         let m = self.new_meta(self.eval(decl, &List::new(), &closed));

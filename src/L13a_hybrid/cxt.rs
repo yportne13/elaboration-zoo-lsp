@@ -616,8 +616,14 @@ impl Cxt {
         let name_mark = {
             let mut s = self.names.borrow_mut();
             s.unwind(self.name_mark);
+            // 宇宙 `Type n` 不含任何刚性变量，包裹 `VSub` 对它是纯恒等——跳过这些条目
+            // 可省去 Rc 分配、HashMap 重写与 trail 还原（普通 let 变量的类型也常是 Type n）。
             let entries: Vec<(SmolStr, Rc<(Lvl, VTy)>)> =
-                s.map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                s.map
+                    .iter()
+                    .filter(|(_, v)| !matches!(v.1, super::Val::U(_) | super::Val::LiteralType))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
             for (k, e) in entries {
                 let new_e = Rc::new((e.0, wrap(&e.1)));
                 let prev = s.map.insert(k.clone(), new_e);
