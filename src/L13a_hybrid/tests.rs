@@ -2814,7 +2814,7 @@ fn visibility_boundary_decl_value_is_not_refined() {
     // def d := x（缓存值直接引用槽位 Lvl(0)）
     let cxt = cxt.decl_insert(
         "d",
-        cxt::DeclEntry { prim: None, eta: None, prim_names: None,
+        cxt::DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
             ty: Val::U(0),
             val: Val::vvar(Lvl(0)),
         },

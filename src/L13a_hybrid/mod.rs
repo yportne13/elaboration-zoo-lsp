@@ -950,7 +950,7 @@ pub struct Infer {
     /// 幂等）。卡住 match 每次消费（quote / rename / unify 的 Match 臂）原
     /// 是 O(#decls) 键克隆 + 逐条 `ty` 深拷贝重建；命中时 O(1) 取共享表。
     /// 每 `Infer` 一份（随运行销毁，条目数 ≈ 处理过的 def 数）。
-    simpl_cache: RefCell<FxHashMap<u64, Rc<Decls>>>,
+    simpl_cache: Rc<RefCell<FxHashMap<u64, Rc<Decls>>>>,
     /// unify 递归深度防护（L13 同款做法）。每次外部配置（unify_catch /
     /// pattern 编译入口）充值；递归中递减，归零即 Err——防索引槽互相嵌入
     /// 的构造子值比较（SuccCase 的 typ 含索引、索引又是 SuccCase）无限递归。
@@ -1350,7 +1350,7 @@ impl Infer {
             current_span: None,
             source_path_id: None,
             mutable_map: RefCell::new(FxHashMap::default()),
-            simpl_cache: RefCell::new(FxHashMap::default()),
+            simpl_cache: Rc::new(RefCell::new(FxHashMap::default())),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
             match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
@@ -1407,7 +1407,7 @@ impl Clone for Infer {
             current_span: None,
             source_path_id: self.source_path_id,
             mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
-            simpl_cache: RefCell::new(FxHashMap::default()),
+            simpl_cache: Rc::clone(&self.simpl_cache),
             unify_fuel: std::cell::Cell::new(self.unify_fuel.get()),
             match_cmp_budget: std::cell::Cell::new(self.match_cmp_budget.get()),
             unify_kind: std::cell::Cell::new(self.unify_kind.get()),
@@ -1776,7 +1776,7 @@ impl Infer {
                     if !matches!(&e.val, Val::Decl(n2, s2) if *n2 == *name && s2.is_empty())
                         && burn(&self.unify_fuel) =>
                 {
-                    let recursive = self_ref_decl(&e.val, name.as_str(), 0);
+                    let recursive = e.is_self_ref(name.as_str());
                     let unfolded = self.force(decl, self.v_app_sp(decl, e.val.clone(), sp.clone()));
                     if recursive && matches!(unfolded, Val::Match(..)) {
                         Val::Decl(name, sp)
@@ -3380,7 +3380,7 @@ fn is_ctor_like(v: &Val) -> bool {
 /// 函数保持纯构建语义（供缓存 miss 与直接调用）。
 /// 值里是否出现 `Decl(本名, …)`（直接自引用）；`Closure` 的 **Tm 体**也扫。
 /// 深度上限防病态大值遍历；超过上限按「可能自引用」处理（保守：冻结）。
-fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
+pub(crate) fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
     if depth > 64 {
         return true;
     }
@@ -3552,44 +3552,43 @@ fn simpl_decl(decl: &Decls) -> Decls {
     let map = decl
         .iter()
         .map(|(k, e)| {
-            let val = if matches!(e.val, Val::Sum(..))
+            let keep_val = matches!(e.val, Val::Sum(..))
                 || is_ctor_like(&e.val)
                 || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
-            {
-                e.val.clone()
-            } else if self_ref_decl(&e.val, k.as_str(), 0) {
-                // **只冻结自引用（递归）def**：非递归 def（`double` 之类）保留值，
-                // 否则 quote/rename 的 Match 臂用本表**求值分支体**时全局 def 永久
-                // 不透明，同一子项一处展开、一处停在 `Decl` 应用 ⇒「同形判不等」
-                // （adder_proof 的 `double (pow2 _l)` vs 展开体）。
-                // 递归 def 冻结（`pow2`/`nat_add`/`to_nat`…），防重展开发散。
-                Val::Decl(k.clone(), List::new())
-            } else {
-                e.val.clone()
-            };
-            (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
+                || !e.is_self_ref(k.as_str());
+            let need_freeze = !keep_val
+                && !(matches!(&e.val, Val::Decl(n2, s2) if n2.as_str() == k.as_str() && s2.is_empty()));
+            if !need_freeze && e.prim.is_none() && e.eta.is_none() && e.prim_names.is_none() {
+                return (k.clone(), Rc::clone(e));
+            }
+            let val = if need_freeze { Val::Decl(k.clone(), List::new()) } else { e.val.clone() };
+            let self_ref_cell = std::cell::OnceCell::new();
+            let _ = self_ref_cell.set(need_freeze);
+            (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, self_ref: self_ref_cell, ty: e.ty.clone(), val }))
         })
         .collect();
     Decls {
         map,
-        // 简化表继承源表代数：simpl 幂等（非 Sum 条目已归一为
-        // Decl(自身名, [])），对简化表再简化内容不变——缓存命中安全
         ver: decl.ver,
     }
 }
 
 impl Infer {
-    /// [`simpl_decl`] 的缓存版：同代数（同实例）的表只构建一次。简化结果
-    /// 以 `Rc<Decls>` 共享——调用方（quote / rename / unify 的 Match 臂）拿
-    /// 到同一张表，后续递归（分支体内的嵌套卡住 match）直接命中。
+    /// [`simpl_decl`] 的缓存版：同代数（同实例）的表只构建一次，缓存跨 `Infer` 克隆共享。
     fn simpl_decl_cached(&self, decl: &Decls) -> Rc<Decls> {
         if let Some(cached) = self.simpl_cache.borrow().get(&decl.ver) {
             return Rc::clone(cached);
         }
         let built = Rc::new(simpl_decl(decl));
-        self.simpl_cache
-            .borrow_mut()
-            .insert(decl.ver, Rc::clone(&built));
+        let mut cache = self.simpl_cache.borrow_mut();
+        if cache.len() >= 8 {
+            // 只保留最新几个代数：ver 单调递增，淘汰最小 ver 的旧表
+            if let Some(min_ver) = cache.keys().min().copied() {
+                cache.remove(&min_ver);
+            }
+        }
+        cache.insert(decl.ver, Rc::clone(&built));
+        drop(cache);
         built
     }
 }

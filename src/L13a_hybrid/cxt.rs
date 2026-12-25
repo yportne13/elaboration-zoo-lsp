@@ -87,6 +87,15 @@ pub struct DeclEntry {
     pub eta: Option<Tm>,
     /// builtin 的 Π 参数名（partial application 的 η 展开显示用）。
     pub prim_names: Option<Rc<Vec<Span<SmolStr>>>>,
+    /// 自引用（递归）缓存：纯值惰性计算一次，`force` / `simpl_decl` / `unify`
+    /// 不再每次展开 `Decl` 都全树扫描函数体 `Tm`。默认空，首次查询填充。
+    pub self_ref: std::cell::OnceCell<bool>,
+}
+
+impl DeclEntry {
+    pub(crate) fn is_self_ref(&self, name: &str) -> bool {
+        *self.self_ref.get_or_init(|| super::self_ref_decl(&self.val, name, 0))
+    }
 }
 
 /// 源码名表 + 撤销轨迹（L08 孪生 `bump_spine_iter.rs` 的 `name_map` +
@@ -210,7 +219,7 @@ impl Cxt {
         let mut cxt = Self::empty();
         cxt.decl_insert_mut(
             "String",
-            DeclEntry { prim: None, eta: None, prim_names: None,
+            DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                 ty: Val::U(0),
                 val: Val::LiteralType,
             },
@@ -325,7 +334,7 @@ impl Cxt {
         let val = Val::Decl(nm.clone(), List::new());
         self.decl_insert_mut(
             nm,
-            DeclEntry { ty, val, prim: Some(prim), eta: Some(eta), prim_names: Some(Rc::new(names)) },
+            DeclEntry { ty, val, prim: Some(prim), eta: Some(eta), prim_names: Some(Rc::new(names)), self_ref: std::cell::OnceCell::new() },
         );
         self
     }

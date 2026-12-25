@@ -1161,7 +1161,7 @@ impl Infer {
                 // O(D²) 放大器）。
                 cxt.decl_insert_mut(
                     name.data.to_string(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp.clone(),
                         val: Val::Decl(SmolStr::new(&name.data), List::new()),
                     },
@@ -1367,7 +1367,7 @@ impl Infer {
                 }
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     },
@@ -1490,7 +1490,7 @@ impl Infer {
                 // 就地插入，避免每个 enum 深拷整表。
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp.clone(),
                         val: Val::Decl(SmolStr::new(&name.data), List::new()),
                     },
@@ -1499,7 +1499,7 @@ impl Infer {
                 let vt = self.eval(cxt.decl(), &cxt.env, &t_tm);
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     },
@@ -1533,7 +1533,7 @@ impl Infer {
                     self.check_ctor_wf(&cxt, &name.data, &ctor_name.data, &vtyp)?;
                     let t_tm = self.check(&cxt, bod, vtyp.clone())?;
                     let vt = self.eval(cxt.decl(), &cxt.env, &t_tm);
-                    let entry = DeclEntry { prim: None, eta: None, prim_names: None,
+                    let entry = DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     };

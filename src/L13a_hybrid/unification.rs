@@ -1493,10 +1493,10 @@ impl Infer {
                 // 调用当成可逆构造子来解参数（`f x = f y` 不蕴含 `x = y`）。
                 // 特化模式（模式匹配方程求解）下只接受实参已经定义性相等；
                 // 有可解变量时宁可 Undecided，也不伪造精化。
-                let is_recursive = decl
-                    .get(a.as_str())
-                    .map(|e| super::self_ref_decl(&e.val, a.as_str(), 0))
-                    .unwrap_or(false);
+                // `spec` 为 None 时 `is_recursive` 不影响分支（下方两个分支在 spec=None 下完全一致），
+                // 避免普通转换检查白付自引用扫描。
+                let is_recursive = spec.is_some()
+                    && decl.get(a.as_str()).map(|e| e.is_self_ref(a.as_str())).unwrap_or(false);
                 if spec.is_some() && is_recursive {
                     self.unify_sp(decl, l, cxt, sp, sp_prime, None)
                 } else {
