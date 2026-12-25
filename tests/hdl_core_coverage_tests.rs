@@ -32,13 +32,15 @@
 
 use std::path::PathBuf;
 
-/// Conservative floor on the number of CORE files (23 measured after the
-/// 16-counter typed-helper rewrite, task-37: the producer-side typed increment /
-/// overflow / enable nodes let `counterFree` lower through the seq core; the gate
-/// keeps one file of slack so a single example's shape change does not fail the
-/// build silently). A drop means a silent regression in the core-first printers;
-/// raise it when coverage improves, never lower it to make the test pass.
-const CORE_FLOOR: usize = 22;
+/// Conservative floor on the number of CORE files (24 measured after the
+/// async-active-low reset branch recognition (docs/hdl-core-fallback-blockers.md
+/// 25): 25-verilog-reset vCntAsync now prints through the seq core with a real
+/// asynchronous reset - negedge rst_n in the sensitivity list - while every
+/// unmodelled reset-gated write still falls back). The gate keeps one file of
+/// slack so a single example's shape change does not fail the build silently. A
+/// drop means a silent regression in the core-first printers; raise it when
+/// coverage improves, never lower it to make the test pass.
+const CORE_FLOOR: usize = 23;
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if

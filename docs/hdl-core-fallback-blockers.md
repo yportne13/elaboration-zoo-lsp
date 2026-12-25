@@ -44,6 +44,16 @@ the working tree even though the *function names* cited are stable.
 > `docs/hdl-seq-core-impl.md` §10.5 and the new section of
 > `docs/hdl-core-printer-coverage.md`.
 
+> **Status update 2026-12-25 (task-39, landed).** §4 (`25-verilog-reset`) is
+> FIXED. The explicit asynchronous active-low reset branch is now recognised and
+> lowered as a SeqReset, the ActiveLow polarity gate is open, and the compat-fold
+> clk/rst_n ports are deduped exactly like the legacy emitter. `vCntAsync` prints
+> through the seq core as a real ASYNC reset (sensitivity list
+> `posedge clk or negedge rst_n`, reset arm `q <= (!rst_n ? 8'd0 : cv0)`).
+> Measured totals 28 -> CORE 24 / FALLBACK 1 / SKIP 3 (only `12-memory` still
+> falls back). The measurements and staged proof below are kept as the original
+> diagnosis; the resolution section at the end of §4 records what actually landed.
+
 Goal: for each of `examples/hdl/18-utils.typort` (`utilsRev`), `19-stream.typort`
 (`streamPipe`), `22-widthadapter.typort` (`vecIndex`) and the file the coverage table
 calls "25-compose", determine the EXACT reason `lowerCombCore` (and, where the module
@@ -403,7 +413,7 @@ has no registers, so `lowerSeqCore` stays `None` (zero regs, `hdl-seq-core.typor
 the file verdict flips to CORE through the comb path. **Recommended first fix**, also
 because it is the cheapest end-to-end validation of the probe method.
 
-## 4. `25-verilog-reset.typort` / first module `vCntAsync`
+## 4. `25-verilog-reset.typort` / first module `vCntAsync` — FIXED (task-39)
 
 Module body (Verilog-compat, lines 23-35):
 
@@ -528,6 +538,116 @@ honest to relax `seqPolarityOK` for ActiveLow. Cost **medium** - this is the bul
 Cost: **medium** overall (small + small + medium). Do not implement 25 by just flipping
 `seqPolarityOK`.
 
+### Resolution (task-39, landed 2026-12-25)
+
+The slice landed in three verified stages; every stage was measured by a
+.typort probe (example text + a tail calling the prelude predicates directly,
+run through target/debug/l13a.exe check <probe> --full-prelude). The probe tails
+live under target/rp/ (untracked, rebuilt per stage).
+
+**Stage A - reserved-port dedupe (hdl-seq-core.typort, validation + printer).**
+
+- New helpers seqSigIsIn (does the comb sig list carry an INPUT port of this
+  name?) and seqImplicitReserved (a domain clock/reset name that the module
+  does NOT declare as an input).
+- V6 (seqSigNamesReserved) now rejects a reserved-name sig only when its
+  direction is NOT dIn; a same-named dIn port is the clock/reset wire
+  (exactly the legacy emitter's clk_out/reset_out precedence rule).
+- read-clean checks (seqNoReservedReads/seqDefReadsClean/seqNextReadsClean)
+  take the sig list and forbid only IMPLICIT reserved reads.
+- seqVExtraPorts emits the implicit clock/reset port only when no same-named
+  dIn sig exists (no duplicate input wire clk).
+
+Measured on 25/vCntAsync with the domain gate still closed:
+
+```
+PROBE| clock=clk reset=rst_n cfg=Async pol=ActiveLow domSup=0 lowerSeqCore=0 inRst=1
+STAGE| inClk=1 inRst=1 sigReserved=0
+STAGE| valid=1 sr=0 dr=1 nr=1
+ports:   input wire [7:0] d, input wire rst_n, input wire clk, output reg [7:0] q
+```
+
+i.e. the hand-built core (seqLowerParts, domain gate bypassed) was VALID with no
+reserved-name conflict and exactly one declaration per clock/reset port. Its
+printed text was the trap: always @(posedge clk) with the reset folded into
+muxes - proof that opening the polarity gate at that point would print a silently
+synchronous reset.
+
+**Stage B - async reset-branch recognition + strict rejections (gate still closed).**
+
+seqSplitResets is the new pass: gather every clocked update, classify its enable
+STRUCTURALLY against the domain's effective reset predicate (seqRstEff: eVar reset
+for ActiveHigh, eNot(eVar reset) for ActiveLow) and its exact complement
+(eNot(resetEff)), and split the update list:
+
+- a reset-gated write is lowered to SeqReset { cond = seqRstEff cd, value } only
+  when it is a WHOLE-register write with a closed printed literal and the
+  register carries no declaration init;
+- the complement-gated write stays as the reset ternary's false arm with its
+  enable DROPPED (the update remains, so the body is its value);
+- any unmodelled reset-gated write (non-literal RHS, partial write, two branches
+  for one register, register with an init), a complement write on a register with
+  no branch, or ANY other enable that reads the reset name REJECTS the module.
+
+seqNextOf/seqBuildNexts thread the collected values into SeqReset; hasRst becomes
+seqAnyInit regs || rsts != [] (a valid branch is a reset port even without a
+declaration init).
+
+Measured with seqPolarityOK still ActiveHigh-only:
+
+```
+25/vCntAsync : UPD q role=BRANCH | UPD q role=OTHERWISE | SPLIT bodyUpds=1 rsts=1 vals=q=0;
+               BYPASS valid=1 anyRst=1 | domSup=0 lowerSeqCore=0   (stays FALLBACK)
+               text: always @(posedge clk or negedge rst_n) q <= (!rst_n ? 8'd0 : cv0)
+ActiveHigh variant: domSup=1 lowerSeqCore=1 (same async shape, faithful to legacy)
+non-literal branch value      -> SPLIT NONE + seqLowerParts NONE (reject)
+partial reset write (q[3:0])  -> SPLIT NONE (kind full=0)        (reject)
+register with init + branch   -> SPLIT NONE                      (reject)
+two reset branches per reg    -> SPLIT NONE                      (reject)
+if (rst_n) as ActiveLow reset -> role=no, enRstRead=1 -> SPLIT NONE (reject)
+```
+
+**Stage C - open ActiveLow.**
+
+seqPolarityOK accepts ActiveLow (and ActiveHigh) now that the recognition
+exists; the gate's comment records the ordering constraint. vCntAsync flips to
+seq CORE:
+
+```
+module vCntAsync (
+  input wire [7:0] d,
+  input wire rst_n,
+  input wire clk,
+  output reg [7:0] q
+);
+  wire [7:0] cv0;
+  assign cv0 = ($unsigned(d) + $unsigned(8'd1));
+  always @(posedge clk or negedge rst_n) begin
+    q <= (!rst_n ? 8'd0 : cv0);
+  end
+endmodule
+```
+
+measured totals 28 files -> CORE 24, FALLBACK 1 (only 12-memory), SKIP 3;
+coverage floor raised from CORE >= 22 to CORE >= 23.
+
+**Pinned regression coverage.** examples/hdl_seq_core.typort gained five compat
+cases and tests/hdl_seq_core_tests.rs pins their exact text / lowering:
+
+| case | pin |
+|---|---|
+| seqAsyncRstLow | lowers (rfl true); text has negedge rst_n in the sensitivity list and q <= (!rst_n ? 8'd0 : cv0); exactly one always block; clk port declared once |
+| seqAsyncRstNonLit | non-literal reset RHS -> rejected (rfl false) + legacy text verbatim |
+| seqAsyncRstPartial | partial reset write -> rejected + legacy text verbatim |
+| seqAsyncRstTwo | two reset branches -> rejected + legacy text verbatim |
+| seqSyncRstPlain | plain synchronous reset -> CORE, but always @(posedge clk) + reset folded as muxes (no negedge / no reset ternary) |
+
+The user-declared clock-port pin (seqLegacyUserClk) had to change honestly: an
+explicit same-named dIn port is DEDUPED (legacy parity), so it now lowers
+(seqUserClkPort, pinned CORE text with input wire clk exactly once). A NON-dIn
+reserved-name sig still rejects: the new negative pin seqLegacyOutClk (output clk)
+pins V6 rejection + legacy fallback verbatim.
+
 ## Converter micro-probes (measured, normalized)
 
 These were run with `target/fb-probe/tail_micro.typort` against hand-built legacy `Expr`
@@ -584,7 +704,7 @@ Explicitly NOT the blocker in any of the four: the port-precedence funnel `coreA
 | 1 | 22-widthadapter (`vecIndex`) | **small** | one helper, existing typed comparator, comb-only, no seq machinery | comb CORE; file CORE (zero regs) |
 | 2 | 19-stream (`streamPipe`) | **small-medium** | two converter slices (legacy Bool ops + `Bool`<->`Bits[1]`); also fixes 25's comb `!!rst_n` hole | seq CORE; file CORE |
 | 3 | 18-utils (`utilsRev`) | **medium** | comb-only, but needs typed rewrites of `reverse`/`propagateOnes`; width-index reduction risk | comb CORE; file CORE (zero regs) |
-| 4 | 25-verilog-reset (`vCntAsync`) | **medium** | the only one needing a design decision (explicit-reset-branch -> `SeqReset`); two small converter/port fixes ride along | seq CORE; file CORE |
+| 4 | 25-verilog-reset (`vCntAsync`) | **medium** | the only one needing a design decision (explicit-reset-branch -> `SeqReset`); two small converter/port fixes ride along | **DONE (task-39)**: seq CORE with a real async reset (`negedge rst_n` in the sensitivity list); file CORE |
 
 Rationale for the order: 22 is a 3-line validation of the whole diagnosis/measurement
 loop. 19's Bool-op converter arm is the most reused slice (it also fixes the measured
@@ -636,4 +756,4 @@ was modified, so the five gates are untouched by this task.
 | 18-utils | `utilsRev` | `md.core.supported=false` (lowerCombCore arm 1) — **FIXED (task-36)** | legacy `binary("##")` cat / `binary("\|")` / `unary("!")` bit trees from `reverse`/`propagateOnes` | typed rewrites of those helpers: LANDED as eConcat/eBitSel/eWord1/eUBin(ubOr) with byte-identical legacy text | medium |
 | 19-stream | `streamPipe` | comb: `supported=false` at first reg decl; seq: `seqCombOf=None` (seqCombStep) | legacy Bool `binary("\|\|")`/`unary("!")` from `Stream` helpers; plus `p1_valid` (hBits 1) written from a Bool leaf | `toCoreBool` legacy Bool-op arms + `Bool`<->`Bits[1]` bridge (`eWord1`) | small-medium |
 | 22-widthadapter | `vecIndex` | `supported=false` at the `picked` assignment | mux condition = legacy `binary(sel, "==", literal)`, built in `vecAtUIntHelp` | none new - use the existing `UInt === Nat` typed comparator in the helper | small |
-| 25-verilog-reset | `vCntAsync` | comb: `supported=false` at `q` reg decl; seq: `seqDomainSupported=false` (ActiveLow) | async-reset branch + `sizedLiteral` RHS / `sizedLiteral` in `+` operand / `clk`,`rst_n` sigs shadowing cd names | explicit reset-branch -> `SeqReset`; `sizedLiteral` arms; clock/reset port dedupe | medium |
+| 25-verilog-reset | `vCntAsync` | **FIXED (task-39)**: was comb `supported=false` at `q` reg decl + seq `seqDomainSupported=false` (ActiveLow) | async-reset branch + `sizedLiteral` RHS / `sizedLiteral` in `+` operand / `clk`,`rst_n` sigs shadowing cd names | LANDED: `seqSplitResets` (structural async branch recognition -> `SeqReset`, strict rejects), `sizedLiteral` bridge (task-38/4d277fad), reserved-port dedupe; ActiveLow gate opened last | medium |

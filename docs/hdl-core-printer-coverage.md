@@ -669,5 +669,93 @@ Pins (`tests/hdl_core_printer_tests.rs`, `tests/hdl_seq_core_tests.rs`):
 ### Verification
 
 ```text
-PLACEHOLDER_VERIFICATION
+```text
+cargo build --features l13a --bin l13a                   -> Ok (pinned MSVC linker)
+cargo test --test hdl_core_coverage_tests -- --nocapture -> 1 passed; 0 failed; totals 28 -> CORE 24 / FALLBACK 1 / SKIP 3
+cargo test --test hdl_seq_core_tests                     -> 38 passed; 0 failed
+cargo test --test hdl_core_printer_tests                 -> 35 passed; 0 failed
+cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed (49 examples)
+cargo test --lib                                         -> 1077 passed; 0 failed; 13 ignored
+cargo test --tests                                       -> 155 suites, all ok (test result: ok x155)
+```
+```
+---
+
+## Update 2026-12-25 (25-verilog-reset: async active-low reset -> SeqReset; task-39)
+
+The last FALLBACK outside `12-memory` is gone. `vCntAsync` (`25-verilog-reset`) prints
+through `moduleTreeVLFromSeqCore` with a REAL asynchronous reset: the sensitivity list keeps
+```posedge clk or negedge rst_n``` and the reset arm is the ternary on the effective ActiveLow
+predicate `!rst_n`. This is a semantics-preserving coverage win, not a text trick: the
+previous section of the blocker doc (task-34) measured that folding the two generated whens
+into next-state muxes would print a SILENTLY SYNCHRONOUS reset (`always @(posedge clk)` +
+`q <= (rst_n ? d+1 : 0)`), which is why nothing here relaxes the polarity gate before the
+reset-branch recognition exists.
+
+### Fix (three verified stages, all in the prelude; see blocker doc section 4)
+
+1. **Reserved-port dedupe** (`src/prelude/hdl/hdl-seq-core.typort`): V6 rejects a
+   reserved-name sig only when it is NOT a `dIn` port; a same-named input IS the clock/reset
+   wire (the legacy emitter's own `clk_out`/`reset_out` precedence rule). Read-clean checks
+   forbid only IMPLICIT reserved reads, and `seqVExtraPorts` suppresses the implicit port when
+   the sig list already declares it (no duplicate `input wire clk`).
+2. **Async reset-branch recognition** (`seqSplitResets`): for any Async domain, an update whose
+   enable is STRUCTURALLY exactly the effective reset predicate (`eVar reset` / `eNot(eVar reset)`)
+   is lowered to `SeqReset { cond = seqRstEff cd, value }` when it is a whole-register write
+   with a closed printed literal and the register has no declaration init; the exact complement
+   write becomes the reset ternary's false arm with its enable dropped. EVERY unmodelled reset-gated
+   write (non-literal RHS, partial write, two branches, register with an init), a complement write
+   without a branch, or any other reset-name read in an enable REJECTS the module -> legacy fallback.
+   The structural (non-simplifying) predicate match is the guarantee that no async reset can ever
+   print as a sync fold and no sync reset can be mistaken for async.
+3. **Open ActiveLow** (`seqPolarityOK`) only after 1+2 were measured, because `seqRstEff` and
+   `seqVResetInSensitivity` already print the ActiveLow predicate and the reset edge correctly.
+
+### Changed row
+
+| file | was | now | why |
+|---|---|---|---|
+| 25-verilog-reset | FALLBACK | CORE (seq) | `vCntAsync` prints `wire [7:0] cv0; assign cv0 = ($unsigned(d) + $unsigned(8'd1)); always @(posedge clk or negedge rst_n) begin q <= (!rst_n ? 8'd0 : cv0); end` - 1 ANF temp, reset as SeqReset |
+
+Measured totals (2026-12-25):
+
+```
+28 files -> CORE 24, FALLBACK 1, SKIP 3
+```
+
+- CORE (24): `02 03 04 05 06 07 08 10 11 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28`
+- FALLBACK (1): `12` (Mem: memory writes/reads remain outside the core; large slice, out of scope)
+- SKIP (3): `01 09 21` (parameterized first modules)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 22` to
+`CORE >= 23` (measured 24, one file of slack; never lowered).
+
+### New pinned regression coverage
+
+`examples/hdl_seq_core.typort` gained five compat cases; `tests/hdl_seq_core_tests.rs` pins
+their exact text / rejection:
+
+| module | printer | pinned text / pin |
+|---|---|---|
+| `seqAsyncRstLow` | `moduleTreeVLFromSeqCore` | exact async active-low reset: `always @(posedge clk or negedge rst_n)`, `q <= (!rst_n ? 8'd0 : cv0)`; exactly one always block; `input wire clk` declared once |
+| `seqAsyncRstNonLit` | legacy fallback | non-literal reset RHS -> `lowerSeqCore = None` (rfl false) and `moduleTreeVLFromSeqCore == moduleTreeVL` verbatim |
+| `seqAsyncRstPartial` | legacy fallback | partial reset write -> rejected + legacy bit-write text verbatim |
+| `seqAsyncRstTwo` | legacy fallback | two reset branches for one register -> rejected + legacy text verbatim |
+| `seqSyncRstPlain` | `moduleTreeVLFromSeqCore` | plain synchronous reset stays `always @(posedge clk)` with the rst muxes - no `negedge`, no `or posedge`, no reset ternary inside the always block |
+
+The reserved-name dedupe also flipped the old user-declared-clock-port pin honestly (an explicit
+same-named `dIn` port is deduped, exactly like the legacy emitter), so that case is now
+`seqUserClkPort` + a CORE pin; the negative direction is pinned by `seqLegacyOutClk` (an
+`output clk` is NOT a `dIn` port -> V6 rejects -> legacy fallback verbatim).
+
+### Verification
+
+```text
+cargo build --features l13a --bin l13a                   -> Ok (pinned MSVC linker)
+cargo test --test hdl_core_coverage_tests -- --nocapture -> 1 passed; 0 failed; totals 28 -> CORE 24 / FALLBACK 1 / SKIP 3
+cargo test --test hdl_seq_core_tests                     -> 38 passed; 0 failed
+cargo test --test hdl_core_printer_tests                 -> 35 passed; 0 failed
+cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed (49 examples)
+cargo test --lib                                         -> 1077 passed; 0 failed; 13 ignored
+cargo test --tests                                       -> 155 suites, all ok (test result: ok x155)
 ```

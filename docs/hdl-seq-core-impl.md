@@ -138,7 +138,8 @@ Seq-3 起 `value` 还可能是 `eVar q`（无初值寄存器在同域有复位�
 | `tcore` 作为顶层语句 | `seqStmtRejected`（语句位置出现 tcore 不可分类） |
 | ~~非 `*Init` 的寄存器一律拒绝~~ | **已支持（Seq-3）**：`createReg`/`createOutReg`（Bool）与 `createRegWidth`/`createOutRegWidth`/`createSIntRegWidth`/`createSIntOutRegWidth`（无初值）都建 `SeqReg(init=None)`；`*Cd` 声明仍按本表第 1 行拒绝 |
 | 初值非 `literal`（如 `regInit(a+1)`）、宽度 0 | `seqRegInit`/`seqRegInitSInt`/`seqRegNoInit`/`seqRegNoInitSInt` → `seqRegBad` |
-| **用户自己声明 `clk`/`reset` 端口（compat 形态）** | `seqSigNamesReserved`（V6）⇒ `seqCoreValid` false ⇒ 回退（示例 `seqLegacyUserClk` 钉住） |
+| **用户自己声明与 `clk`/`reset` 同名的非 `dIn` 端口**（如 `output clk`） | `seqSigNamesReserved`（V6）⇒ `seqCoreValid` false ⇒ 回退（示例 `seqLegacyOutClk` 钉住）；同名的真实 `dIn` 端口则按 legacy 发射器的 `clk_out`/`reset_out` 优先规则去重（示例 `seqUserClkPort` 钉住） |
+| **Async 域里未识别的复位门控写**：非 literal 复位值 / 部分写 / 一寄存器两条复位分支 / 寄存器同时带初值；或与复位谓词互补却没有对应分支的写；或其它读复位名的 enable | `seqSplitResets` = `None` ⇒ 回退（示例 `seqAsyncRstNonLit` / `seqAsyncRstPartial` / `seqAsyncRstTwo` 钉住）；识别成功的复位分支走 `SeqReset`（§10.6） |
 | `assign` 到寄存器名（compat `always @(*)` 形态） | `coreRecordStmt` 的 `coreAssignLhsName` 拒收 ⇒ `supported=false` ⇒ `None` |
 | 组合 def 读未声明名字、多驱动、组合环 | coreRecordStmt/校验 ⇒ `None` |
 | ~~when body / when 条件直接读寄存器~~ | **已支持（切片 3）**：寄存器读是组合叶子，typed 转换器接受 `create*Reg*`；见 `docs/hdl-reg-leaf-experiment-rejected.md` |
@@ -699,3 +700,40 @@ covering 证据（新的 example case 与测试）：
 回退链不变：`16-counter` 现在整文件三个 module 都走 seq core；`25-verilog-reset` 是仅剩的“需要新切片”的回退（§10 末尾的分类器实测 28 -> CORE 23 / FALLBACK 2 / SKIP 3）。
 
 验证命令与实测见 `docs/hdl-core-printer-coverage.md` 新增小节的 Verification 段（本任务未提交、未 push）。
+
+### 10.6 task-39: async active-low reset branch -> SeqReset (2026-12-25)
+
+`25-verilog-reset` (`vCntAsync`) is the last FALLBACK outside the memory example, and it is now
+CORE. The compat fold turns the explicit asynchronous reset branch
+
+```
+always @(posedge clk or negedge rst_n) if (!rst_n) q <= 8'h00; else q <= d + 8'h01;
+```
+
+into two plain clocked whens: one gated EXACTLY by the domain's effective reset predicate
+(`eNot(eVar rst_n)` for ActiveLow) and one gated EXACTLY by its complement (the flat
+`!!rst_n` condition). Folding those into next-state muxes would print a silently
+SYNCHRONOUS reset, so the slice grew an explicit recognition pass instead:
+
+- `seqRstEff cd` already builds the effective predicate; `seqBoolIsRstEff` /
+  `seqBoolIsRstCompl` match it STRUCTURALLY (no simplification and no wrappers accepted, so
+  a reset-named enable can never be half-modelled);
+- `seqSplitResets` lowers a reset-gated WHOLE-register write with a closed printed literal
+  (and a register that has no declaration init) to `SeqReset { cond = seqRstEff cd, value }`,
+  drops the reset write from the body fold, and EMPTIES the enable of the exact complement
+  write (it is the reset ternary's false arm);
+- every other reset-gated shape (non-literal RHS, partial write, two branches, register with
+  an init), a complement write without a branch, and any other enable that reads the domain
+  reset name rejects the module -> the legacy printer, verbatim;
+- `seqNextOf`/`seqBuildNexts` thread the recognised values (and `hasRst = anyInit || rsts != []`)
+  into `SeqReset`, so the existing printer machinery prints `always @(posedge clk or negedge rst_n)`
+  with `q <= (!rst_n ? 8'd0 : ...)`;
+- only then was `seqPolarityOK` opened for ActiveLow (the ordering is the semantic guarantee);
+- the compat fold's real `clk`/`rst_n` `dIn` sigs are deduped against the implicit SeqCore ports,
+  mirroring the legacy emitter's `clk_out`/`reset_out` rule, and V6 rejects a reserved name
+  only when it is NOT a `dIn` port.
+
+Pinned in `examples/hdl_seq_core.typort` cases 32-36 and `tests/hdl_seq_core_tests.rs`:
+async active-low lowers with the reset edge in the sensitivity list; non-literal / partial /
+two-branch reset shapes fall back verbatim; a plain synchronous reset still prints
+`always @(posedge clk)` with muxes. Coverage totals 28 -> CORE 24 / FALLBACK 1 / SKIP 3 and

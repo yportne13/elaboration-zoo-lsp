@@ -687,19 +687,47 @@ fn seq_core_falls_back_to_legacy_for_an_instance() {
     assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
 }
 
-/// A compat module that declares its own `clk` port is rejected (V6: the clock
-/// and reset names may not be value ports), so it keeps the legacy text.
+/// A module that declares its own clk as a real dIn port is DEDUPED, not
+/// rejected: the compat fold emits clk/rst_n that way and the legacy emitter
+/// gives an explicit same-named port precedence over the synthesized one. The
+/// clock port must appear exactly ONCE (no second input wire clk) and the
+/// implicit reset port (reset, no declaration init-less domain) still exists.
 #[test]
-fn seq_core_falls_back_for_a_user_declared_clock_port() {
+fn seq_core_dedupes_an_explicit_clock_port() {
     let out = output();
     let s = section(
         &out,
-        "=== seq-core: seqLegacyUserClk (user-declared clk port -> legacy fallback) ===",
+        "=== seq-core: seqUserClkPort (explicit dIn clk port -> dedupe, no fallback) ===",
     );
-    assert!(s.contains("module seqLegacyUserClk ("), "header missing: {s}");
-    assert!(s.contains("  input wire clk,\n"), "user clk port missing: {s}");
+    assert!(s.contains("module seqUserClkPort ("), "header missing: {s}");
+    assert_eq!(
+        s.matches("input wire clk").count(),
+        1,
+        "explicit clock port must be declared exactly once: {s}"
+    );
+    assert!(s.contains("  output reg [3:0] q,"), "reg port missing: {s}");
+    assert!(s.contains("  input wire reset\n);"), "implicit reset port missing: {s}");
+    assert!(
+        s.contains("  always @(posedge clk or posedge reset) begin\n"),
+        "canonical async-reset header missing: {s}"
+    );
+    assert!(s.contains("    q <= (reset ? 4'd1 : d);\n"), "reset ternary missing: {s}");
+    assert!(!s.contains("if (reset)"), "legacy if leaked: {s}");
+}
+
+/// The reserved-name rule still REJECTS a same-named signal that is NOT a real
+/// input (output clk): the explicit output is not the clock wire, so the
+/// implicit clock would collide with it. V6 rejects -> legacy fallback verbatim.
+#[test]
+fn seq_core_falls_back_for_a_non_din_reserved_name() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqLegacyOutClk (non-dIn reserved name -> V6 reject) ===",
+    );
+    assert!(s.contains("module seqLegacyOutClk ("), "header missing: {s}");
+    assert!(s.contains("output wire [3:0] clk"), "output clk port missing: {s}");
     assert!(s.contains("if (reset) begin"), "legacy reset branch missing: {s}");
-    assert!(s.contains("    q <= d;\n"), "legacy assignment missing: {s}");
     assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
     assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
 }
@@ -750,3 +778,114 @@ fn seq_core_lowers_a_gated_init_less_out_reg_with_the_hold_mux() {
     assert_eq!(s.matches("r <=").count(), 1, "one assignment per register: {s}");
 }
 
+// ---------------- compat async reset branch -> SeqReset (blockers 25) ----------------
+
+/// The Verilog-compat async active-low reset (the 25-verilog-reset vCntAsync
+/// shape) is recognised as a RESET BRANCH, not folded into a mux: the emitted
+/// always keeps the asynchronous reset edge in its sensitivity list and the
+/// reset ternary prints the effective ActiveLow predicate !rst_n. This is the
+/// semantic pin: anything that folded the reset into a synchronous always block
+/// would lose negedge rst_n here.
+#[test]
+fn seq_core_lowers_a_compat_async_active_low_reset_to_seq_reset() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqAsyncRstLow (compat async active-low reset -> SeqReset, negedge in sensitivity) ===",
+    );
+    assert!(s.contains("module seqAsyncRstLow ("), "header missing: {s}");
+    // Port dedupe: clk/rst_n are real dIn sigs from the compat fold, so each
+    // must be declared exactly once (the implicit SeqCore ports are suppressed).
+    assert_eq!(s.matches("input wire clk").count(), 1, "clock declared twice: {s}");
+    assert!(s.contains("  input wire rst_n,\n"), "reset port missing: {s}");
+    // The async reset edge MUST be in the sensitivity list.
+    assert!(
+        s.contains("  always @(posedge clk or negedge rst_n) begin\n"),
+        "async reset edge is missing from the sensitivity list: {s}"
+    );
+    assert_eq!(s.matches("always @").count(), 1, "exactly one always block: {s}");
+    // Reset arm: the effective ActiveLow predicate is the selector.
+    assert!(s.contains("  wire [7:0] cv0;\n"), "ANF temp missing: {s}");
+    assert!(
+        s.contains("  assign cv0 = ($unsigned(d) + $unsigned(8'd1));\n"),
+        "next-state body not ANF'd: {s}"
+    );
+    assert!(
+        s.contains("    q <= (!rst_n ? 8'd0 : cv0);\n"),
+        "reset ternary with the ActiveLow predicate missing: {s}"
+    );
+    assert!(!s.contains("if (!rst_n)"), "legacy reset branch leaked: {s}");
+}
+
+/// A reset-gated write whose value is NOT a closed literal cannot be a reset
+/// value: the recognition rejects the module and the legacy printer keeps the
+/// text verbatim (never a guessed reset, never a silent synchronous fold).
+#[test]
+fn seq_core_falls_back_for_a_non_literal_reset_value() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqAsyncRstNonLit (non-literal reset value -> legacy fallback) ===",
+    );
+    assert!(s.contains("module seqAsyncRstNonLit ("), "header missing: {s}");
+    assert!(s.contains("if (!rst_n) begin"), "legacy reset branch missing: {s}");
+    assert!(s.contains("      q <= d;\n"), "legacy reset value missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+    assert!(!s.contains(" ? "), "canonical ternary leaked into fallback: {s}");
+}
+
+/// A partial reset write (q[3:0] <= 4'h0) is not a whole-register reset value:
+/// rejected -> legacy fallback (the legacy printer keeps the bit write).
+#[test]
+fn seq_core_falls_back_for_a_partial_reset_value() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqAsyncRstPartial (reset branch is a partial write -> legacy fallback) ===",
+    );
+    assert!(s.contains("module seqAsyncRstPartial ("), "header missing: {s}");
+    assert!(s.contains("      q[3:0] <= 4'd0;\n"), "legacy bit write missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+}
+
+/// Two reset branches for ONE register are two competing reset values: rejected
+/// -> legacy fallback. (No always block may carry an unmodelled async reset.)
+#[test]
+fn seq_core_falls_back_for_two_reset_branches_on_one_register() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqAsyncRstTwo (two reset branches for one register -> legacy fallback) ===",
+    );
+    assert!(s.contains("module seqAsyncRstTwo ("), "header missing: {s}");
+    assert!(s.contains("      q <= 8'd0;\n"), "legacy first reset missing: {s}");
+    assert!(s.contains("      q <= 8'd1;\n"), "legacy second reset missing: {s}");
+    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
+}
+
+/// A SYNCHRONOUS reset (plain rst input, clocked always) must keep its
+/// synchronous behaviour: the recognition only fires for an enable that is
+/// EXACTLY the domain reset predicate, and this module's domain has no computed
+/// reset port at all. The core prints always @(posedge clk) with the reset
+/// folded as ordinary muxes - no async reset edge, no reset ternary.
+#[test]
+fn seq_core_keeps_a_synchronous_reset_synchronous() {
+    let out = output();
+    let s = section(
+        &out,
+        "=== seq-core: seqSyncRstPlain (synchronous reset stays a synchronous always) ===",
+    );
+    assert!(s.contains("module seqSyncRstPlain ("), "header missing: {s}");
+    assert!(
+        s.contains("  always @(posedge clk) begin\n"),
+        "synchronous always header missing: {s}"
+    );
+    assert!(!s.contains("negedge"), "synchronous reset grew an async edge: {s}");
+    assert!(!s.contains("or posedge"), "synchronous reset grew a reset edge: {s}");
+    // The reset selector (a ternary INSIDE the always block) is what a SeqReset
+    // prints; a synchronous reset must stay a plain next-state assignment over
+    // combinational muxes.
+    assert!(s.contains("    q <= cv2;\n"), "plain next-state assignment missing: {s}");
+    assert!(!s.contains("    q <= ("), "reset ternary appeared inside the always block: {s}");
+    assert!(s.contains("  assign cv1 = (rst ? 8'd0 : q);\n"), "rst mux missing: {s}");
+}

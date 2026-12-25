@@ -473,20 +473,36 @@ def seqLegacyInst_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyInst.c
 println("=== seq-core: seqLegacyInst (instance -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyInst.create.tree))
 
-// --- 27. 回退：用户自己声明 clk 端口（Verilog-compat 形态）。切片要求 clk/reset 是隐式
-//         端口（V6：值端口里出现 clockName/resetName ⇒ 回退）。 ----------------------------
+// --- 27. 保留名去重：模块自己声明了名为 clk 的真实 dIn 端口。兼容折叠正是这样发
+//         射 clk / rst_n；legacy 发射器对同名显式端口也优先（不再合成隐式端口）。
+//         所以 V6 只拒绝“保留名不是 dIn”的冲突声明，这个模块正常下降，端口只出现一次。
 
-module seqLegacyUserClk {
+module seqUserClkPort {
     input clk = Bool
     input d = UInt[4]
     output reg q = UInt[4] init 1
     q := d
 }
-def seqLegacyUserClkCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyUserClk.create.tree.data))
-def seqLegacyUserClk_rejected: Eq (seqIsSome seqLegacyUserClkCore) false = rfl
-def seqLegacyUserClk_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree)) (moduleTreeVL(seqLegacyUserClk.create.tree))) true = rfl
-println("=== seq-core: seqLegacyUserClk (user-declared clk port -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyUserClk.create.tree))
+def seqUserClkPortCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqUserClkPort.create.tree.data))
+def seqUserClkPort_lowers: Eq (seqIsSome seqUserClkPortCore) true = rfl
+println("=== seq-core: seqUserClkPort (explicit dIn clk port -> dedupe, no fallback) ===")
+println(moduleTreeVLFromSeqCore(seqUserClkPort.create.tree))
+
+// --- 27b. 回退：保留名出现在非 dIn 端口（output clk）。同名端口不是输入，隐式时钟线
+//          与它冲突，V6 拒绝而不是猜方向 -> legacy 回退。 ---------------------------
+
+module seqLegacyOutClk {
+    input d = UInt[4]
+    output clk = UInt[4]
+    output reg q = UInt[4] init 1
+    clk := d
+    q := d
+}
+def seqLegacyOutClkCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyOutClk.create.tree.data))
+def seqLegacyOutClk_rejected: Eq (seqIsSome seqLegacyOutClkCore) false = rfl
+def seqLegacyOutClk_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyOutClk.create.tree)) (moduleTreeVL(seqLegacyOutClk.create.tree))) true = rfl
+println("=== seq-core: seqLegacyOutClk (non-dIn reserved name -> V6 reject) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyOutClk.create.tree))
 
 // --- 28. 07-registers 形态：无初值 `output reg` + 无复位域（regBasic）。
 //         域里没有任何初值 ⇒ 没有 reset 端口，次态就是 body；端口行即声明。
@@ -551,3 +567,118 @@ def seqCounterGatedCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqCounter
 def seqCounterGated_lowers: Eq (seqIsSome seqCounterGatedCore) true = rfl
 println("=== seq-core: seqCounterGated (counterInc(8, en) -> typed ops + hold mux) ===")
 println(moduleTreeVLFromSeqCore(seqCounterGated.create.tree))
+// --- 32. compat 异步低有效复位（25-verilog-reset 的 vCntAsync 同款）。兼容层把
+//         `always @(posedge clk or negedge rst_n)` 里的
+//         `if (!rst_n) q <= 8'h00; else q <= d + 8'h01;` 折成两个普通时钟写：
+//         一个的 enable 恰是 ClockDomain 的有效复位谓词，另一个恰是它的补条件。
+//         复位分支识别器（seqSplitResets）把前者提升为 SeqReset(cond = !rst_n,
+//         value = 8'd0)，后者丢掉 enable 作为复位三目的 false 分支。打印出的 always
+//         敏感表因此带 negedge rst_n —— 真异步复位，而不是被折成同步 mux。
+
+module seqAsyncRstLow(
+    input clk,
+    input rst_n,
+    input [7:0] d,
+    output reg [7:0] q
+);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            q <= 8'h00;
+        else
+            q <= d + 8'h01;
+    end
+endmodule
+def seqAsyncRstLowCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqAsyncRstLow.create.tree.data))
+def seqAsyncRstLow_lowers: Eq (seqIsSome seqAsyncRstLowCore) true = rfl
+println("=== seq-core: seqAsyncRstLow (compat async active-low reset -> SeqReset, negedge in sensitivity) ===")
+println(moduleTreeVLFromSeqCore(seqAsyncRstLow.create.tree))
+
+// --- 33. 回退：复位分支的 RHS 不是封闭字面量（q <= d）。识别条目只接受 closed
+//         printed literal；否则整个模块回退 legacy（绝不把普通计算当复位值猜）。
+
+module seqAsyncRstNonLit(
+    input clk,
+    input rst_n,
+    input [7:0] d,
+    output reg [7:0] q
+);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            q <= d;
+        else
+            q <= d + 8'h01;
+    end
+endmodule
+def seqAsyncRstNonLitCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqAsyncRstNonLit.create.tree.data))
+def seqAsyncRstNonLit_rejected: Eq (seqIsSome seqAsyncRstNonLitCore) false = rfl
+def seqAsyncRstNonLit_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqAsyncRstNonLit.create.tree)) (moduleTreeVL(seqAsyncRstNonLit.create.tree))) true = rfl
+println("=== seq-core: seqAsyncRstNonLit (non-literal reset value -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqAsyncRstNonLit.create.tree))
+
+// --- 34. 回退：复位分支写的是寄存器的一部分（q[3:0] <= 4'h0）。部分写不是整寄存器
+//         复位值，识别器拒绝 -> legacy 回退。 -------------------------------------
+
+module seqAsyncRstPartial(
+    input clk,
+    input rst_n,
+    input [7:0] d,
+    output reg [7:0] q
+);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            q[3:0] <= 4'h0;
+        else
+            q <= d;
+    end
+endmodule
+def seqAsyncRstPartialCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqAsyncRstPartial.create.tree.data))
+def seqAsyncRstPartial_rejected: Eq (seqIsSome seqAsyncRstPartialCore) false = rfl
+println("=== seq-core: seqAsyncRstPartial (reset branch is a partial write -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqAsyncRstPartial.create.tree))
+
+// --- 35. 回退：同一寄存器有两条复位分支（两个 always 各一条）。两个竞争复位值不可
+//         判定，识别器拒绝 -> legacy 回退。 ---------------------------------------
+
+module seqAsyncRstTwo(
+    input clk,
+    input rst_n,
+    input [7:0] d,
+    output reg [7:0] q
+);
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            q <= 8'h00;
+        else
+            q <= d;
+    end
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            q <= 8'h01;
+    end
+endmodule
+def seqAsyncRstTwoCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqAsyncRstTwo.create.tree.data))
+def seqAsyncRstTwo_rejected: Eq (seqIsSome seqAsyncRstTwoCore) false = rfl
+println("=== seq-core: seqAsyncRstTwo (two reset branches for one register -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqAsyncRstTwo.create.tree))
+
+// --- 36. 同步复位对照：端口名 `rst` 不是折叠魔法名，时钟域没有真实复位端口；两个写被
+//         Seq-1 折成 rst mux，打印是 `always @(posedge clk)`（没有 negedge、没有复位
+//         三目）：同步语义保持不变，不会被异步复位识别器误认。 -----------------------
+
+module seqSyncRstPlain(
+    input clk,
+    input rst,
+    input [7:0] d,
+    output reg [7:0] q
+);
+    always @(posedge clk) begin
+        if (rst)
+            q <= 8'h00;
+        else
+            q <= d;
+    end
+endmodule
+def seqSyncRstPlainCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqSyncRstPlain.create.tree.data))
+def seqSyncRstPlain_lowers: Eq (seqIsSome seqSyncRstPlainCore) true = rfl
+println("=== seq-core: seqSyncRstPlain (synchronous reset stays a synchronous always) ===")
+println(moduleTreeVLFromSeqCore(seqSyncRstPlain.create.tree))

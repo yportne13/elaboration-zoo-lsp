@@ -522,9 +522,16 @@ def seqEdgeOK(e: ClockEdge): Boolean = match e {
     case FallingEdge => false
 }
 
+/// Reset-polarity gate. Stage C opens it for ActiveLow because the explicit
+/// async-reset-branch recognition (seqSplitResets) is now in place: every
+/// reset-gated write is lifted to a SeqReset, seqRstEff prints the ActiveLow
+/// predicate as !rst_n, and seqVResetInSensitivity puts the reset edge into the
+/// sensitivity list. Relaxing this gate WITHOUT that recognition would fold the
+/// reset into muxes and print a silently synchronous reset - which is exactly
+/// why the recognition landed first (docs/hdl-core-fallback-blockers.md 25).
 def seqPolarityOK(p: ResetPolarity): Boolean = match p {
     case ActiveHigh => true
-    case ActiveLow => false
+    case ActiveLow => true
 }
 
 def seqDomainSupported(cd: ClockDomain): Boolean =
@@ -890,6 +897,216 @@ def seqRstEff(cd: ClockDomain): TExpr hBool = match cd.resetPolarity {
     case ActiveLow => eNot (eVar[hBool] cd.resetName)
 }
 
+// ---------- async reset-branch recognition (docs/hdl-core-fallback-blockers.md 25) ----------
+//
+// The Verilog-compat fold turns an explicit asynchronous reset branch
+//
+//     always @(posedge clk or negedge rst_n)
+//         if (!rst_n) q <= 8'h00; else q <= d + 8'h01;
+//
+// into two plain clocked whens: one gated EXACTLY by the domain's effective
+// reset predicate and one gated EXACTLY by its complement. Folding both into
+// next-state muxes would print a SYNCHRONOUS reset: the reset SELECTOR of
+// SeqCore only exists for a declaration init (Seq-0/Seq-3). The recognition
+// below lifts the reset-gated write to a SeqReset instead, so the already
+// existing Async machinery (seqRstEff predicate + seqVResetInSensitivity
+// sensitivity list) prints a true asynchronous reset.
+//
+// HONEST RULES (never guessed, always reject -> legacy fallback):
+//   * a reset-gated write is recognised ONLY when its enable is EXACTLY the
+//     effective reset predicate (structural, no simplification), its value is
+//     a WHOLE-register write with a closed printed literal, and its register
+//     has no declaration init (two competing reset values would be ambiguous);
+//   * a second reset branch for the same register rejects;
+//   * the complement-gated write (EXACTLY eNot(resetEff), the when chain's
+//     flat otherwise condition) is KEPT as the reset ternary's false arm: its
+//     enable is DROPPED, so the reset selects it and the register is "only
+//     written while not in reset";
+//   * a reset-gated write that is not recognised, or a complement write on a
+//     register with no recognised branch, or ANY other enable that reads the
+//     domain reset name, rejects the whole module.
+// An Async domain with a reset value but no clocked content cannot reach
+// SeqCore (every SeqCore register has at least one update), so the slice can
+// never print a reset-sensitive always block without the reset ternary.
+
+/// One recognised asynchronous-reset branch of a state variable.
+struct SeqRstVal {
+    target: String
+    value: CoreBox
+}
+
+/// Role of one gathered update against the domain's effective reset predicate.
+enum SeqRstRole {
+    /// Neither the reset predicate nor its exact complement (or no enable).
+    seqRstNo
+    /// Gated EXACTLY by the effective reset predicate: a reset branch.
+    seqRstBranch
+    /// Gated EXACTLY by eNot(resetEff): the reset ternary's false arm.
+    seqRstOtherwise
+}
+
+/// Is this typed Bool exactly a variable named n? (one structural level only)
+def seqBoolVarNamed(e: TExpr hBool, n: String): Boolean = match e {
+    case eVar(m) => str_eq(m, n)
+    case _ => false
+}
+
+/// Is the typed Bool exactly the effective reset predicate (as an ATOM: eVar
+/// reset for ActiveHigh, eNot(eVar reset) for ActiveLow)? Structural and
+/// exact - a double negation or any wrapper is NOT the predicate.
+def seqBoolIsRstEff(cd: ClockDomain, e: TExpr hBool): Boolean = match cd.resetPolarity {
+    case ActiveHigh => seqBoolVarNamed e cd.resetName
+    case ActiveLow => match e {
+        case eNot(x) => seqBoolVarNamed x cd.resetName
+        case _ => false
+    }
+}
+
+/// Is the typed Bool exactly eNot(resetEff), the flat otherwise condition of
+/// the generated when chain? (ActiveHigh: !reset; ActiveLow: !!rst_n, which is
+/// structurally eNot(eNot(eVar rst_n) and never simplified away.)
+def seqBoolIsRstCompl(cd: ClockDomain, e: TExpr hBool): Boolean = match e {
+    case eNot(x) => seqBoolIsRstEff cd x
+    case _ => false
+}
+
+def seqRstRoleOf(cd: ClockDomain, en: Option[TExpr hBool]): SeqRstRole = match en {
+    case None => seqRstNo
+    case Some(c) => match seqBoolIsRstEff cd c {
+        case true => seqRstBranch
+        case false => match seqBoolIsRstCompl cd c {
+            case true => seqRstOtherwise
+            case false => seqRstNo
+        }
+    }
+}
+
+/// Does this update's enable READ the domain reset name? Any such read outside
+/// a recognised branch/complement pair rejects the module (an unmodelled
+/// reset-gated write could otherwise print a synchronous reset).
+def seqEnableReadsRst(cd: ClockDomain, en: Option[TExpr hBool]): Boolean = match en {
+    case None => false
+    case Some(c) => coreNameIn (cirReads c lnil) cd.resetName
+}
+
+def seqIsBitsLit[w: Nat](e: TExpr (hBits w)): Boolean = match e {
+    case eBitsLit(_, _) => true
+    case _ => false
+}
+
+def seqIsSIntLit[w: Nat](e: TExpr (hSInt w)): Boolean = match e {
+    case eSIntLit(_, _) => true
+    case _ => false
+}
+
+def seqIsBoolLit(e: TExpr hBool): Boolean = match e {
+    case eBool(_) => true
+    case _ => false
+}
+
+/// Is the write value a CLOSED printed literal at the register's type? Only
+/// such values are atom-printable as the reset value (seqVAtom), so an operator
+/// tree / a variable read cannot be confused with a declared reset value.
+def seqRstValueLiteralOK(r: SeqReg, box: CoreBox): Boolean = match r.ty {
+    case hBool => match coreBoxAt[hBool] box {
+        case None => false
+        case Some(e) => seqIsBoolLit e
+    }
+    case hBits(w) => match coreBoxAt[hBits w] box {
+        case None => false
+        case Some(e) => seqIsBitsLit[w] e
+    }
+    case hSInt(w) => match coreBoxAt[hSInt w] box {
+        case None => false
+        case Some(e) => seqIsSIntLit[w] e
+    }
+    case hUInt(_) => false
+}
+
+/// Recognise one reset branch. Rejections (None): unknown target, a register
+/// that also carries a declaration init, a partial write, or a value outside
+/// the closed-literal discipline.
+def seqRstValOf(regs: List[SeqReg], u: SeqUpd): Option[SeqRstVal] = match seqRegFind(regs, u.target) {
+    case None => None
+    case Some(r) => match r.init {
+        case Some(_) => None
+        case None => match u.kind {
+            case seqUpdPart(_, _, _) => None
+            case seqUpdFull(box) => match seqRstValueLiteralOK r box {
+                case true => Some (SeqRstVal.mk(u.target, box))
+                case false => None
+            }
+        }
+    }
+}
+
+def seqRstValIn(xs: List[SeqRstVal], n: String): Boolean = match xs {
+    case lnil => false
+    case lcons(x, t) => match str_eq(x.target, n) {
+        case true => true
+        case false => seqRstValIn t n
+    }
+}
+
+def seqRstValFind(xs: List[SeqRstVal], n: String): Option[SeqRstVal] = match xs {
+    case lnil => None
+    case lcons(x, t) => match str_eq(x.target, n) {
+        case true => Some x
+        case false => seqRstValFind t n
+    }
+}
+
+/// First pass: collect every reset branch, rejecting every unmodelled
+/// reset-gated shape. Two branches for one register reject too.
+def seqRstBranches(cd: ClockDomain, regs: List[SeqReg], upds: List[SeqUpd], acc: List[SeqRstVal]): Option[List[SeqRstVal]] = match upds {
+    case lnil => Some (list_reverse acc)
+    case lcons(u, t) => match seqRstRoleOf cd u.enable {
+        case seqRstBranch => match seqRstValOf regs u {
+            case None => None
+            case Some(v) => match seqRstValIn acc u.target {
+                case true => None
+                case false => seqRstBranches(cd, regs, t, lcons v acc)
+            }
+        }
+        case seqRstOtherwise => seqRstBranches(cd, regs, t, acc)
+        case seqRstNo => match seqEnableReadsRst cd u.enable {
+            case true => None
+            case false => seqRstBranches(cd, regs, t, acc)
+        }
+    }
+}
+
+/// Second pass: drop the reset branches (they became SeqReset) and empty the
+/// enable of the complement write (it is the reset ternary's false arm). A
+/// complement write on a register with NO recognised branch rejects.
+def seqRstBodyUpds(cd: ClockDomain, rsts: List[SeqRstVal], upds: List[SeqUpd], acc: List[SeqUpd]): Option[List[SeqUpd]] = match upds {
+    case lnil => Some (list_reverse acc)
+    case lcons(u, t) => match seqRstRoleOf cd u.enable {
+        case seqRstBranch => seqRstBodyUpds(cd, rsts, t, acc)
+        case seqRstOtherwise => match seqRstValIn rsts u.target {
+            case true => seqRstBodyUpds(cd, rsts, t, lcons (SeqUpd.mk(u.target, None, u.kind)) acc)
+            case false => None
+        }
+        case seqRstNo => seqRstBodyUpds(cd, rsts, t, lcons u acc)
+    }
+}
+
+def seqRstValsEmpty(xs: List[SeqRstVal]): Boolean = match xs {
+    case lnil => true
+    case lcons(_, _) => false
+}
+
+/// Split the gathered updates into (body updates, recognised reset values).
+/// None rejects the module (legacy fallback), never a guessed reset.
+def seqSplitResets(cd: ClockDomain, regs: List[SeqReg], upds: List[SeqUpd]): Option[Tuple2[List[SeqUpd], List[SeqRstVal]]] =
+    match seqRstBranches(cd, regs, upds, lnil) {
+        case None => None
+        case Some(rsts) => match seqRstBodyUpds(cd, rsts, upds, lnil) {
+            case None => None
+            case Some(body) => Some (Tuple2.mk(body, rsts))
+        }
+    }
+
 /// Does any state variable in this domain carry a reset value? The domain has
 /// a reset port / reset branch iff it does (design §2.3, faithful to legacy).
 /// This is the ONE reset-port-existence predicate of the slice: a module with a
@@ -993,30 +1210,43 @@ def seqFoldBox(upds: List[SeqUpd], cur: CoreBox): Option[CoreBox] = match upds {
 /// the register's init — or `eVar q` (hold through reset) for a register
 /// without one, which is exactly the Seq-3 rule: an init-less register is
 /// never updated while the domain's reset holds, and never cleared either.
-def seqNextOf(r: SeqReg, upds: List[SeqUpd], hasRst: Boolean): Option[SeqNext] =
+/// Reset value of one equation: the declaration init when present, else the
+/// recognised asynchronous reset branch, else (only when the domain has a
+/// reset from some other source) the hold-through-reset value eVar q. Rejected
+/// combinations never reach this function (recognition rejects an init plus a
+/// explicit branch).
+def seqResetValueOf(r: SeqReg, rsts: List[SeqRstVal], hasRst: Boolean): Option[CoreBox] = match r.init {
+    case Some(b) => Some b
+    case None => match hasRst {
+        case false => None
+        case true => match seqRstValFind rsts r.name {
+            case Some(v) => Some v.value
+            case None => Some (corePack[r.ty] (eVar[r.ty] r.name))
+        }
+    }
+}
+
+def seqNextOf(r: SeqReg, upds: List[SeqUpd], hasRst: Boolean, rsts: List[SeqRstVal]): Option[SeqNext] =
     match seqFoldBox upds (corePack (eVar[r.ty] r.name)) {
         case None => None
         case Some(box) => match coreBoxAt[r.ty] box {
             case None => None
             case Some(body) =>
-                let rv: CoreBox = match r.init {
-                    case None => corePack[r.ty] (eVar[r.ty] r.name)
-                    case Some(b) => b
-                };
-                let rst: Option[SeqReset] = match hasRst {
-                    case false => None
-                    case true => Some (SeqReset.mk((seqRstEff r.cd), rv))
+                let rv: Option[CoreBox] = seqResetValueOf r rsts hasRst;
+                let rst: Option[SeqReset] = match rv {
+                    case None => None
+                    case Some(v) => Some (SeqReset.mk((seqRstEff r.cd), v))
                 };
                 Some (SeqNext.mk(r.name, r.ty, body, rst))
         }
     }
 
 /// One equation per register, in register order.
-def seqBuildNexts(regs: List[SeqReg], upds: List[SeqUpd], hasRst: Boolean, acc: List[SeqNext]): Option[List[SeqNext]] = match regs {
+def seqBuildNexts(regs: List[SeqReg], upds: List[SeqUpd], hasRst: Boolean, rsts: List[SeqRstVal], acc: List[SeqNext]): Option[List[SeqNext]] = match regs {
     case lnil => Some (list_reverse acc)
-    case lcons(r, t) => match seqNextOf(r, (seqUpdsOf upds r.name), hasRst) {
+    case lcons(r, t) => match seqNextOf(r, (seqUpdsOf upds r.name), hasRst, rsts) {
         case None => None
-        case Some(n) => seqBuildNexts(t, upds, hasRst, lcons n acc)
+        case Some(n) => seqBuildNexts(t, upds, hasRst, rsts, lcons n acc)
     }
 }
 
@@ -1074,9 +1304,42 @@ def seqRegsCovered(regs: List[SeqReg], nexts: List[SeqNext]): Boolean = match re
 def seqIsReserved(n: String, cd: ClockDomain): Boolean =
     str_eq(n, cd.clockName) || str_eq(n, cd.resetName)
 
+/// Is this name a declared INPUT port of the comb sig list? V6's reserved-name
+/// rule distinguishes an IMPLICIT clock/reset port from a module that really
+/// declares a port with the clock/reset name: the legacy emitter already gives
+/// an explicit same-named port precedence over the synthesized one
+/// (clk_out/reset_out in hdl-verilog's module emission), and the Verilog-compat
+/// fold DOES declare clk/rst_n as real Bool inputs. A reserved name is therefore
+/// reserved only when it is implicit; a real dIn port of that name IS the
+/// clock/reset wire.
+def seqSigIsIn(sigs: List[CoreSig], n: String): Boolean = match sigs {
+    case lnil => false
+    case lcons(s, t) => match s.dir {
+        case dIn => match str_eq(s.name, n) {
+            case true => true
+            case false => seqSigIsIn t n
+        }
+        case _ => seqSigIsIn t n
+    }
+}
+
+/// A reserved clock/reset name that the module does NOT declare as an input:
+/// the only case in which the name is an implicit port, so the only case in
+/// which a comb sig / body read of it would be a value use of the clock/reset.
+def seqImplicitReserved(n: String, sigs: List[CoreSig], cd: ClockDomain): Boolean =
+    seqIsReserved(n, cd) && seqNot(seqSigIsIn sigs n)
+
+/// V6 (declaration side): a comb sig may carry the clock/reset name only when
+/// it is a real dIn port (the dedupe rule above). Any OTHER direction with a
+/// reserved name is a conflicting declaration (an output/internal/wire called
+/// clk or rst_n), which this slice rejects instead of guessing which side the
+/// name means.
 def seqSigNamesReserved(sigs: List[CoreSig], cd: ClockDomain): Boolean = match sigs {
     case lnil => false
-    case lcons(s, t) => seqIsReserved(s.name, cd) || seqSigNamesReserved(t, cd)
+    case lcons(s, t) => match s.dir {
+        case dIn => seqSigNamesReserved(t, cd)
+        case _ => seqIsReserved(s.name, cd) || seqSigNamesReserved(t, cd)
+    }
 }
 
 def seqRegNamesReserved(regs: List[SeqReg], cd: ClockDomain): Boolean = match regs {
@@ -1084,21 +1347,22 @@ def seqRegNamesReserved(regs: List[SeqReg], cd: ClockDomain): Boolean = match re
     case lcons(r, t) => seqIsReserved(r.name, cd) || seqRegNamesReserved(t, cd)
 }
 
-/// V6 (read side): comb equations and next bodies never read clk/reset as
-/// values (they are implicit ports, not user wires).
-def seqNoReservedReads(names: List[String], cd: ClockDomain): Boolean = match names {
+/// V6 (read side): comb equations and next bodies never read an IMPLICIT
+/// clock/reset as a value. A same-named real dIn port is an ordinary wire (the
+/// compat fold exports clk/rst_n that way), so reading it is allowed.
+def seqNoReservedReads(names: List[String], sigs: List[CoreSig], cd: ClockDomain): Boolean = match names {
     case lnil => true
-    case lcons(n, t) => seqNot(seqIsReserved(n, cd)) && seqNoReservedReads(t, cd)
+    case lcons(n, t) => seqNot(seqImplicitReserved n sigs cd) && seqNoReservedReads(t, sigs, cd)
 }
 
-def seqDefReadsClean(defs: List[CoreDef], cd: ClockDomain): Boolean = match defs {
+def seqDefReadsClean(defs: List[CoreDef], sigs: List[CoreSig], cd: ClockDomain): Boolean = match defs {
     case lnil => true
-    case lcons(d, t) => seqNoReservedReads(cirReads(d.rhs, lnil), cd) && seqDefReadsClean(t, cd)
+    case lcons(d, t) => seqNoReservedReads(cirReads(d.rhs, lnil), sigs, cd) && seqDefReadsClean(t, sigs, cd)
 }
 
-def seqNextReadsClean(nexts: List[SeqNext], cd: ClockDomain): Boolean = match nexts {
+def seqNextReadsClean(nexts: List[SeqNext], sigs: List[CoreSig], cd: ClockDomain): Boolean = match nexts {
     case lnil => true
-    case lcons(n, t) => seqNoReservedReads(cirReads(n.body, lnil), cd) && seqNextReadsClean(t, cd)
+    case lcons(n, t) => seqNoReservedReads(cirReads(n.body, lnil), sigs, cd) && seqNextReadsClean(t, sigs, cd)
 }
 
 /// V3 (state side, Seq-1): every name a next-state body reads — the hold seed
@@ -1122,7 +1386,7 @@ def seqCombOK(S: SeqCore): Boolean =
 /// The printer entry's own validation (design §2.7 V1-V4/V6): never trust a
 /// caller-built SeqCore, never print a half-validated one.
 def seqCoreValid(S: SeqCore): Boolean =
-    seqRegsDisjoint(S.regs, S.comb.sigs) && seqRegsSingleDomain(S.regs, S.cd) && seqNextsTargetOK(S.next, S.regs) && seqRegsCovered(S.regs, S.next) && seqNot(seqSigNamesReserved(S.comb.sigs, S.cd)) && seqNot(seqRegNamesReserved(S.regs, S.cd)) && seqDefReadsClean(S.comb.defs, S.cd) && seqNextReadsClean(S.next, S.cd) && (seqNextRefsDeclared S.regs S.comb.sigs S.next) && (seqCombOK S)
+    seqRegsDisjoint(S.regs, S.comb.sigs) && seqRegsSingleDomain(S.regs, S.cd) && seqNextsTargetOK(S.next, S.regs) && seqRegsCovered(S.regs, S.next) && seqNot(seqSigNamesReserved(S.comb.sigs, S.cd)) && seqNot(seqRegNamesReserved(S.regs, S.cd)) && seqDefReadsClean(S.comb.defs, S.comb.sigs, S.cd) && seqNextReadsClean(S.next, S.comb.sigs, S.cd) && (seqNextRefsDeclared S.regs S.comb.sigs S.next) && (seqCombOK S)
 
 // ---------- lowering ----------
 
@@ -1131,17 +1395,24 @@ def seqCoreValid(S: SeqCore): Boolean =
 /// least one gathered write (V8, Seq-1 form — a gated register may have
 /// several, which the fold merges into one equation). The final struct is run
 /// through seqCoreValid so a partially-valid lowering is never returned.
+def seqAssembleCore(md: ModuleDef, comb: CombCore, regs: List[SeqReg], body: List[SeqUpd], rsts: List[SeqRstVal]): Option[SeqCore] =
+    let hasRst = (seqAnyInit regs) || (seqNot (seqRstValsEmpty rsts));
+    match seqBuildNexts(regs, body, hasRst, rsts, lnil) {
+        case None => None
+        case Some(nexts) =>
+            let S: SeqCore = SeqCore.mk(md.name, md.cd, comb, regs, nexts);
+            match seqCoreValid S {
+                case true => Some S
+                case false => None
+            }
+    }
+
 def seqAssemble(md: ModuleDef, comb: CombCore, regs: List[SeqReg], upds: List[SeqUpd]): Option[SeqCore] =
     match seqRegsHaveUpd regs upds {
         case false => None
-        case true => match seqBuildNexts(regs, upds, (seqAnyInit regs), lnil) {
+        case true => match seqSplitResets(md.cd, regs, upds) {
             case None => None
-            case Some(nexts) =>
-                let S: SeqCore = SeqCore.mk(md.name, md.cd, comb, regs, nexts);
-                match seqCoreValid S {
-                    case true => Some S
-                    case false => None
-                }
+            case Some(parts) => seqAssembleCore(md, comb, regs, parts._1, parts._2)
         }
     }
 
@@ -1313,14 +1584,23 @@ def seqVAlwaysBody(nexts: List[SeqNext], acc: String, k: Nat, lines: String): Op
     }
 }
 
-/// Clock port (always, every sequential module has a clock) and the reset
-/// port only when the domain really carries a reset value (faithful to
-/// legacy: a domain without an init has no reset port).
+/// Clock port and reset port. The clock is implicit for every sequential
+/// module; the reset only when the domain really carries a reset value
+/// (faithful to legacy: a domain without an init has no reset port). Both are
+/// DEDUPED against the comb sig list exactly like the legacy emitter: an
+/// explicit same-named dIn port (the Verilog-compat fold's real clk/rst_n
+/// inputs) suppresses the synthesized line, so no port is declared twice.
 def seqVExtraPorts(S: SeqCore, first: Boolean, acc: String): String =
-    let a1 = seqVAddPort(first, acc, cvCat2("  input wire ", S.cd.clockName));
+    let clk = match seqSigIsIn S.comb.sigs S.cd.clockName {
+        case true => Tuple2.mk(first, acc)
+        case false => Tuple2.mk(false, (seqVAddPort(first, acc, cvCat2("  input wire ", S.cd.clockName))))
+    };
     match seqVHasRst(S.next) {
-        case true => seqVAddPort(false, a1, cvCat2("  input wire ", S.cd.resetName))
-        case false => a1
+        case false => clk._2
+        case true => match seqSigIsIn S.comb.sigs S.cd.resetName {
+            case true => clk._2
+            case false => seqVAddPort (clk._1) (clk._2) (cvCat2("  input wire ", S.cd.resetName))
+        }
     }
 
 def seqVPortsText(S: SeqCore): String =
