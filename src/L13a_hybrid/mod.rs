@@ -2247,17 +2247,16 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 }
                 let line = format!("{}|{}|{}|{}", code, module, signal, message);
                 let mut map = self.mutable_map.borrow_mut();
-                let existing = match map.get("CheckIssues") {
-                    Some(v) => lit(v).unwrap_or_default(),
-                    None => String::new(),
-                };
-                if !existing.split('\n').any(|l| l == line) {
-                    let next = if existing.is_empty() {
-                        line
-                    } else {
-                        format!("{}\n{}", existing, line)
-                    };
-                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                if let Some(Val::LiteralIntro(s)) = map.get_mut("CheckIssues") {
+                    // 原地查重与追加：不再每次全串 clone + format! 重建（O(N^2) 拷贝）。
+                    if !s.data.split('\n').any(|l| l == line) {
+                        if !s.data.is_empty() {
+                            s.data.push('\n');
+                        }
+                        s.data.push_str(&line);
+                    }
+                } else {
+                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(line)));
                 }
                 Some(Val::U(0))
             }
@@ -2298,14 +2297,12 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 for (code, m, sig, msg) in comb_cycles::comb_cycle_reports(&module, &blob) {
                     let line = format!("{}|{}|{}|{}", code, m, sig, msg);
                     let mut map = self.mutable_map.borrow_mut();
-                    let next = match map.get("CheckIssues") {
-                        Some(v) => match v {
-                            Val::LiteralIntro(prev) => format!("{}\n{}", prev.data, line),
-                            _ => line,
-                        },
-                        None => line,
-                    };
-                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                    if let Some(Val::LiteralIntro(s)) = map.get_mut("CheckIssues") {
+                        s.data.push('\n');
+                        s.data.push_str(&line);
+                    } else {
+                        map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(line)));
+                    }
                 }
                 Some(Val::U(0))
             }

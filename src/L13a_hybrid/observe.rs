@@ -437,23 +437,27 @@ impl Infer {
         if !self.lsp_collect {
             return;
         }
-        let text = {
+        // 先在借用下读长度并直接切出增量后缀：原先每次调用（LSP 每个顶层 decl 一次）
+        // 在比较游标之前就整串 clone() 全部 CheckIssues，无新告警也白拷全文。
+        let fresh: Vec<String> = {
             let map = self.mutable_map.borrow();
-            match map.get("CheckIssues") {
-                Some(Val::LiteralIntro(s)) => s.data.clone(),
-                _ => String::new(),
+            let Some(Val::LiteralIntro(s)) = map.get("CheckIssues") else {
+                return;
+            };
+            let mut start = self.issue_drained;
+            if start > s.data.len() {
+                start = 0;
             }
+            if start == s.data.len() {
+                return;
+            }
+            while start < s.data.len() && !s.data.is_char_boundary(start) {
+                start += 1;
+            }
+            let slice = &s.data[start..];
+            self.issue_drained = s.data.len();
+            split_issue_lines(slice).map(|l| l.to_owned()).collect()
         };
-        if text.len() < self.issue_drained {
-            self.issue_drained = 0;
-        }
-        if text.len() == self.issue_drained {
-            return;
-        }
-        let fresh: Vec<String> = split_issue_lines(&text[self.issue_drained..])
-            .map(|l| l.to_owned())
-            .collect();
-        self.issue_drained = text.len();
         for line in fresh {
             self.check_issue_lines.push((decl_idx, line));
         }
