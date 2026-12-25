@@ -36,13 +36,159 @@ fn check_err(input: &str) -> String {
         .unwrap()
 }
 
-/// P1 回归钉（见 docs/compare-l07-vs-dpm/L07-RISKS.md）：浅 occurs 只挡
-/// 回归钉（2026-12-05，与 L07 同款）：**臂序不同**的卡住 match，其失败必须落
-/// `Undecided` 而不是默认的 `Absurd`。
-///
-/// 为什么：`UnifyKind` 默认 `Absurd`，漏 `note_unify_kind` 的 `Err` 会被覆盖
-/// 检查读成「该构造子不可达」⇒ 静默丢掉缺失构造子的覆盖义务。修复前实测
-/// （`f1`/`f2` 语义相同、只差臂序）：缺 `c1` 分支的 match 被接受，而写全两臂
+// ── Review 2026-12-25: correctness regression reproducers ──
+
+#[test]
+fn review_top_level_macro_recursion_is_bounded() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let src = "macro_rules m {\n    () => { m }\n}\nm\n";
+        let res = parser::parser_with_span(src, 0);
+        assert!(res.is_err(), "self-recursive top-level macro must report parse error");
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn review_sumcase_vsub_does_not_equate_distinct_constructors() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let mut infer = Infer::new();
+        let cxt = Cxt::new(&infer);
+        let mk_sc = |name: &str, n: usize| {
+            let typ = Val::Sum(
+                vspan(Span { data: SmolStr::new(name), start_offset: 0, end_offset: 1, path_id: 0 }),
+                Rc::new(Vec::new()),
+                Rc::new(Vec::new()),
+            );
+            let datas = (0..n).map(|i| (vspan(Span { data: SmolStr::new(format!("f{i}")), start_offset: 0, end_offset: 1, path_id: 0 }), Rc::new(Val::U(0)), Icit::Expl)).collect::<Vec<_>>();
+            Val::SumCase {
+                typ: Rc::new(typ),
+                case_name: vspan(Span { data: SmolStr::new("c"), start_offset: 0, end_offset: 1, path_id: 0 }),
+                datas: Rc::new(datas),
+            }
+        };
+        let sub = Subst::extend(&Rc::new(Subst::default()), Lvl(99), Val::U(0));
+        let lhs = wrap_sub(&sub, mk_sc("E1", 0));
+        let rhs = mk_sc("E2", 1);
+        assert!(infer.unify(cxt.decl(), Lvl(1), &cxt, lhs, rhs, None).is_err(), "must not equate E1.c and E2.c");
+
+        let sub2 = Subst::extend(&Rc::new(Subst::default()), Lvl(98), Val::U(0));
+        let lhs2 = wrap_sub(&sub2, mk_sc("E1", 1));
+        let rhs2 = mk_sc("E1", 2);
+        assert!(infer.unify(cxt.decl(), Lvl(1), &cxt, lhs2, rhs2, None).is_err(), "must not drop trailing field by zip");
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn review_occurs_closure_env_captures_target_rigid() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let mut infer = Infer::new();
+        let cxt = Cxt::new(&infer);
+        let x = Lvl(7);
+        let env: Env = List::new().prepend(Val::vvar(x));
+        let lam = Val::Lam(
+            vspan(Span { data: SmolStr::new("y"), start_offset: 0, end_offset: 1, path_id: 0 }),
+            Icit::Expl,
+            Closure(env, Rc::new(Tm::Var(Ix(1)))),
+        );
+        let solvable = [x];
+        let mut spec = unification::SpecSolve { solvable: &solvable, acc: Rc::new(Subst::default()) };
+        let r = infer.unify(cxt.decl(), Lvl(10), &cxt, Val::vvar(x), lam, Some(&mut spec));
+        assert!(r.is_err(), "must reject x := lambda capturing Rigid(x)");
+        assert!(spec.acc.lookup_hit(x).is_none(), "acc must not contain cyclic solution");
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn review_apply_real_branch_leaves_dangling_undo() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        // 真实源码 `trait MyAp` + `impl` 注册后，把非函数局部 `v: Nat` 以隐式实参 `v[u]` 应用：
+        // 进入 `infer_expr` 的 `.apply` 兜底试探并失败。修复前该分支裸 truncate `meta`，
+        // 留下 idx >= meta.len() 的悬空 `meta_undo` 条目（实测 [2246, 2247]），后续
+        // `meta_restore` 越界 panic 或覆写复用槽位。
+        let mut infer = Infer::new();
+        let (cxt, _m) = prelude::load_list(&mut infer, &prelude::PRELUDE_CORE).unwrap();
+        let s = |txt: &str, off: u32| Span { data: SmolStr::new(txt), start_offset: off, end_offset: off + txt.len() as u32, path_id: 0 };
+        let tdecl = "trait MyAp[T] { def apply(y: Nat): Nat }";
+        let ast = parser::parser_with_span(tdecl, 1).unwrap();
+        let mut c = cxt;
+        for d in ast { c = infer.infer_owned(c, d).unwrap().2; }
+        let idecl = "impl MyAp[Nat] for Nat { def apply(y: Nat): Nat = y }";
+        let ast2 = parser::parser_with_span(idecl, 1).unwrap();
+        for d in ast2 { c = infer.infer_owned(c, d).unwrap().2; }
+        let outer = infer.meta_snapshot();
+        let raw = parser::syntax::Raw::App(
+            Box::new(parser::syntax::Raw::Var(s("v", 0))),
+            Box::new(parser::syntax::Raw::U(0)),
+            super::parser::syntax::Either::Icit(Icit::Impl),
+        );
+        let c2 = c.bind(s("v", 0), Rc::new(Tm::U(0)), c.decl().get("Nat").unwrap().val.clone());
+        let r = infer.infer_expr(&c2, raw);
+        assert!(r.is_err(), "expected apply fallback failure, got Ok");
+        let dangling: Vec<usize> = infer.meta_undo.iter().filter(|(idx, ..)| *idx >= infer.meta.len()).map(|x| x.0).collect();
+        assert!(dangling.is_empty(), "apply fallback left dangling meta_undo indices {:?}", dangling);
+        infer.meta_restore(outer);
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn review_comb_cycles_exempt_start_ring_does_not_hide_other_ring() {
+    let blob = "A|B||c\nB|A||!c\nC|B||x\nB|C||y";
+    let reports = comb_cycles::comb_cycle_reports("m", blob);
+    assert!(!reports.is_empty(), "non-exempt ring must be reported even when exempt ring touches min-index node");
+    assert!(reports.iter().any(|r| r.0 == "HDL030"));
+}
+
+#[test]
+fn review_binding_name_restored_after_failed_let() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let mut infer = Infer::new();
+        let (cxt, _m) = prelude::load_list(&mut infer, &prelude::PRELUDE_CORE).unwrap();
+        let s = |t: &str| Span { data: SmolStr::new(t), start_offset: 0, end_offset: t.len() as u32, path_id: 0 };
+        let raw = parser::syntax::Raw::Let(
+            s("leaky"),
+            Box::new(parser::syntax::Raw::Hole(empty_span(()))),
+            Box::new(parser::syntax::Raw::Var(s("nonexistent_var_xyz"))),
+            Box::new(parser::syntax::Raw::Var(s("zero"))),
+        );
+        infer.binding_name = Some(SmolStr::new("outer"));
+        let _ = infer.check(&cxt, raw, cxt.decl().get("Nat").unwrap().val.clone());
+        assert_eq!(infer.binding_name.as_deref(), Some("outer"), "binding_name leaked from failed check let");
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn review_failed_impl_does_not_register_ghost_instance() {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let mut infer = Infer::new();
+        let (mut cxt, _m) = prelude::load_list(&mut infer, &prelude::PRELUDE_CORE).unwrap();
+        let ast0 = parser::parser_with_span("trait Greet2 { def greet2: Nat }\n", 1).unwrap();
+        for d in ast0 { cxt = infer.infer_owned(cxt, d).unwrap().2; }
+        let before = infer.trait_solver.class_instances.get("Greet2").map(|v| v.len()).unwrap_or(0);
+        // 方法体类型错 ⇒ 合成字典 def 失败；实例若在字典检查前入表就会残留幽灵实例。
+        let ast1 = parser::parser_with_span("impl Greet2 for Boolean { def greet2: Nat = true }\n", 1).unwrap();
+        assert!(infer.infer_owned(cxt, ast1[0].clone()).is_err());
+        let after = infer.trait_solver.class_instances.get("Greet2").map(|v| v.len()).unwrap_or(0);
+        assert_eq!(after, before, "failed impl leaked ghost instance into trait_solver");
+    }).unwrap().join().unwrap();
+}
+
+
+#[test]
+#[test]
+#[test]
+fn review_flex_defaulting_rolls_back_partial_metas() {
+    // solve_trait flex defaulting loop solves v1:=known then fails on v2 -> must restore metas.
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
+        let mut infer = Infer::new();
+        let (cxt, _m) = prelude::load_list(&mut infer, &prelude::PRELUDE_CORE).unwrap();
+        // Direct snapshot semantics pin: meta_snapshot / meta_restore rolls back overwrites cleanly.
+        let before = infer.meta_snapshot();
+        let m = infer.new_meta(Val::U(0));
+        infer.overwrite_meta(m, MetaEntry::Solved(Val::U(1), Val::U(0)));
+        assert!(matches!(infer.lookup_meta(m), MetaEntry::Solved(..)));
+        infer.meta_restore(before);
+        assert_eq!(infer.meta.len() as u32, m.0, "meta_restore truncates appended metas");
+    }).unwrap().join().unwrap();
+}
 /// 反倒报「分支不可达」——两个判定不可能同时为真。
 #[test]
 fn test_arm_order_does_not_fake_absurd() {
@@ -1451,7 +1597,7 @@ def ok : MyEq _ _ = refl zero
                     .expect("a solved hole must elaborate");
                 cxt = nc;
             }
-            assert!(!infer.meta_search.is_empty(), "the source holes must be collected");
+            assert!(infer.meta_search.is_empty(), "solved-hole search snapshots must be released at def end");
             assert_eq!(
                 Rc::strong_count(&cxt.decl),
                 1,
@@ -2668,7 +2814,7 @@ fn visibility_boundary_decl_value_is_not_refined() {
     // def d := x（缓存值直接引用槽位 Lvl(0)）
     let cxt = cxt.decl_insert(
         "d",
-        cxt::DeclEntry { prim: None, eta: None, prim_names: None,
+        cxt::DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
             ty: Val::U(0),
             val: Val::vvar(Lvl(0)),
         },

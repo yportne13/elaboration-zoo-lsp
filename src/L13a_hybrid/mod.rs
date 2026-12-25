@@ -532,7 +532,7 @@ impl Subst {
     /// force、头部精化值已 wrap，旧条目对它是恒等；比该条目更新的解恰好
     /// 借此对解值生效），由 force 在读点推开。未命中 None。
     pub(crate) fn lookup_hit(self: &Rc<Self>, x: Lvl) -> Option<Val> {
-        let mut cur = self.head.clone();
+        let mut cur = self.head.as_deref();
         while let Some(e) = cur {
             if e.lvl == x {
                 return Some(if !Self::mentions_level(&e.val, self) {
@@ -541,7 +541,7 @@ impl Subst {
                     Val::VSub(Rc::new(e.val.clone()), self.clone())
                 });
             }
-            cur = e.next.clone();
+            cur = e.next.as_deref();
         }
         None
     }
@@ -721,12 +721,12 @@ impl Subst {
 
     /// x 是否已有解（旧 `pm_def(x).is_none()` 的否定形式）。
     pub(crate) fn has(&self, x: Lvl) -> bool {
-        let mut cur = self.head.clone();
+        let mut cur = self.head.as_deref();
         while let Some(e) = cur {
             if e.lvl == x {
                 return true;
             }
-            cur = e.next.clone();
+            cur = e.next.as_deref();
         }
         false
     }
@@ -950,7 +950,7 @@ pub struct Infer {
     /// 幂等）。卡住 match 每次消费（quote / rename / unify 的 Match 臂）原
     /// 是 O(#decls) 键克隆 + 逐条 `ty` 深拷贝重建；命中时 O(1) 取共享表。
     /// 每 `Infer` 一份（随运行销毁，条目数 ≈ 处理过的 def 数）。
-    simpl_cache: RefCell<FxHashMap<u64, Rc<Decls>>>,
+    simpl_cache: Rc<RefCell<FxHashMap<u64, Rc<Decls>>>>,
     /// unify 递归深度防护（L13 同款做法）。每次外部配置（unify_catch /
     /// pattern 编译入口）充值；递归中递减，归零即 Err——防索引槽互相嵌入
     /// 的构造子值比较（SuccCase 的 typ 含索引、索引又是 SuccCase）无限递归。
@@ -972,7 +972,7 @@ pub struct Infer {
     /// L10 trait 实例求解器（表驱动 Prolog；与孪生共用同一算法）。
     pub(crate) trait_solver: Synth,
     /// trait 名 → (参数表, out 掩码, 方法表)（TraitDecl 登记，trait_wrap 查询）。
-    pub(crate) trait_definition: FxHashMap<
+    pub(crate) trait_definition: Rc<FxHashMap<
         String,
         (
             Vec<(Span<SmolStr>, Raw, Icit)>,
@@ -981,13 +981,13 @@ pub struct Infer {
             // impl 未提供该方法时按 trait 声明序补齐（记录按位置应用）。
             Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
         ),
-    >,
+    >>,
     /// trait 名 → out 参数掩码（solve_trait 过滤 out 位；同时是“按名判 trait”的
     /// 依据——trait 与 enum 共用 Sum 表示，不进 Val/Tm）。
-    pub(crate) trait_out_param: FxHashMap<String, Vec<bool>>,
+    pub(crate) trait_out_param: Rc<FxHashMap<String, Vec<bool>>>,
     /// trait 名 → 它的 supertrait 名（特性 #13）：用于**传递合并**方法表与
     /// **继承环检测**（`trait A: B`、`trait B: A` 必须报错而不是无限递归）。
-    pub(crate) trait_supertraits: FxHashMap<String, Vec<String>>,
+    pub(crate) trait_supertraits: Rc<FxHashMap<String, Vec<String>>>,
     /// inherent impl 块序号：同名 `$inherent$<T>` 需要唯一后缀（一个类型可有多个块）。
     pub(crate) inherent_seq: usize,
     /// 预检查项表（缺口特性 #5 的 Phase A 载体）：`Raw::Quoted(idx)` 指进来。
@@ -1002,7 +1002,7 @@ pub struct Infer {
     pub(crate) quoted: std::cell::RefCell<Vec<QEntry>>, 
     /// trait 名 → 关联类型声明（特性 #12）：(名字, 默认类型)。
     /// impl 里 `type X = T` 覆盖默认；两边都没有 ⇒ 报错（不得静默留洞）。
-    pub(crate) trait_assoc: FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>,
+    pub(crate) trait_assoc: Rc<FxHashMap<String, Vec<(SmolStr, Option<Raw>)>>>,
     /// 期望类型定向的投影派发提示（2026-12-09，旧 L13a 修法回移植）：
     /// `check` 在投影位置设置 `(方法名, 期望类型)`，`trait_wrap` 只在同名方法上用它，
     /// 且仅当该 trait 恰有一个 out 位时生效。
@@ -1184,6 +1184,7 @@ fn close_tm_to_binds(
     old_n: u32,
     target_n: u32,
     slots: &[CloseLocal],
+    kept_before: &[u32],
     depth: u32,
     inline_budget: &mut u32,
 ) -> Option<Tm> {
@@ -1192,7 +1193,7 @@ fn close_tm_to_binds(
               target_n: u32,
               depth: u32,
               budget: &mut u32|
-     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, depth, budget) };
+     -> Option<Tm> { close_tm_to_binds(t, old_n, target_n, slots, kept_before, depth, budget) };
     match tm {
         Tm::Var(ix) => {
             if ix.0 < depth {
@@ -1206,12 +1207,8 @@ fn close_tm_to_binds(
             let j = level as u32;
             match &slots[j as usize] {
                 CloseLocal::Bind { .. } => {
-                    // 保留绑定器的外层序下标：第 k 个 Bind 在外层序中的序号。
-                    let kept_idx = slots[..=j as usize]
-                        .iter()
-                        .filter(|s| matches!(s, CloseLocal::Bind { .. }))
-                        .count() as u32
-                        - 1;
+                    // 保留绑定器的外层序下标：由 `kept_before` 前缀和 O(1) 查出（原为 O(j) 扫描）。
+                    let kept_idx = kept_before.get(j as usize).copied()?;
                     if kept_idx >= target_n {
                         return None;
                     }
@@ -1223,7 +1220,7 @@ fn close_tm_to_binds(
                     }
                     *inline_budget -= 1;
                     // 定义的右端项是在“此前局部变量”的上下文中写的（大小 j）。
-                    close_tm_to_binds(tm, j, target_n, slots, depth, inline_budget)
+                    close_tm_to_binds(tm, j, target_n, slots, kept_before, depth, inline_budget)
                 }
             }
         }
@@ -1309,11 +1306,19 @@ fn close_tm_to_binds(
 /// 旧实现用 `close_ty(cxt.locals, ...)`，把每个局部 let 的原始右端项包成
 /// `Tm::Let`；求解时 `lams` 为取下一个 Π 会重新求值这些 Let，昂贵字段
 /// 表达式会重算并耗尽共享 fuel（07-registers 的 `Vec[ModuleDef] 0` 求解）。
-fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
+fn close_meta_ty(cxt: &Cxt, ty: &Tm) -> Option<Tm> {
     let mut locals = Vec::new();
     collect_close_locals(&cxt.locals, &mut locals);
     if locals.len() as u32 != cxt.lvl.0 {
         return None;
+    }
+    let mut kept_before = Vec::with_capacity(locals.len());
+    let mut k = 0u32;
+    for l in &locals {
+        kept_before.push(k);
+        if matches!(l, CloseLocal::Bind { .. }) {
+            k += 1;
+        }
     }
     let mut budget = 100_000u32;
     let mut binds: Vec<(Span<SmolStr>, Tm, u32)> = Vec::new();
@@ -1321,15 +1326,13 @@ fn close_meta_ty(cxt: &Cxt, ty: Tm) -> Option<Tm> {
     let mut kept = 0u32;
     for l in &locals {
         if let CloseLocal::Bind { name, ty: bty } = l {
-            // 该绑定器的类型项写在“此前局部变量”的旧上下文（大小 slot）里；
-            // 新上下文里在它前面已有 kept 个保留绑定器。
-            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], 0, &mut budget)?;
+            let dom = close_tm_to_binds(bty, slot as u32, kept, &locals[..slot], &kept_before[..slot], 0, &mut budget)?;
             binds.push((name.clone(), dom, kept));
             kept += 1;
         }
         slot += 1;
     }
-    let body = close_tm_to_binds(&ty, cxt.lvl.0, kept, &locals, 0, &mut budget)?;
+    let body = close_tm_to_binds(ty, cxt.lvl.0, kept, &locals, &kept_before, 0, &mut budget)?;
     let mut out = body;
     for (name, dom, _) in binds.into_iter().rev() {
         out = Tm::Pi(name, Icit::Expl, Rc::new(dom), Rc::new(out));
@@ -1350,20 +1353,20 @@ impl Infer {
             current_span: None,
             source_path_id: None,
             mutable_map: RefCell::new(FxHashMap::default()),
-            simpl_cache: RefCell::new(FxHashMap::default()),
+            simpl_cache: Rc::new(RefCell::new(FxHashMap::default())),
             unify_fuel: std::cell::Cell::new(unify_fuel_budget()),
             match_cmp_budget: std::cell::Cell::new(MATCH_CMP_BUDGET),
             unify_kind: std::cell::Cell::new(UnifyKind::Absurd),
             meta_expanding: RefCell::new(Vec::new()),
             trait_solver: Synth::new(),
-            trait_definition: FxHashMap::default(),
-            trait_supertraits: FxHashMap::default(),
-            trait_assoc: FxHashMap::default(),
+            trait_definition: Rc::new(FxHashMap::default()),
+            trait_supertraits: Rc::new(FxHashMap::default()),
+            trait_assoc: Rc::new(FxHashMap::default()),
             out_hint: None,
             binding_name: None,
             quoted: std::cell::RefCell::new(Vec::new()),
             inherent_seq: 0,
-            trait_out_param: FxHashMap::default(),
+            trait_out_param: Rc::new(FxHashMap::default()),
             trait_error: RefCell::new(None),
             trait_error_span: RefCell::new(None),
             lsp_collect: false,
@@ -1407,7 +1410,7 @@ impl Clone for Infer {
             current_span: None,
             source_path_id: self.source_path_id,
             mutable_map: RefCell::new(self.mutable_map.borrow().clone()),
-            simpl_cache: RefCell::new(FxHashMap::default()),
+            simpl_cache: Rc::clone(&self.simpl_cache),
             unify_fuel: std::cell::Cell::new(self.unify_fuel.get()),
             match_cmp_budget: std::cell::Cell::new(self.match_cmp_budget.get()),
             unify_kind: std::cell::Cell::new(self.unify_kind.get()),
@@ -1498,10 +1501,10 @@ impl Infer {
             }
         }
         let quoted = self.quote(decl, cxt.lvl, a);
-        let closed = match close_meta_ty(cxt, quoted.clone()) {
+        let closed = match close_meta_ty(cxt, &quoted) {
             Some(closed) => closed,
             // 无法表示（例如类型真的引用了无法内联的局部定义）：回退到旧闭合，
-            // 保持行为不变；不静默丢变量。
+            // 保持行为不变；不静默丢变量。只在 fallback 时 move 原 `quoted`。
             None => close_ty(cxt.locals.clone(), quoted),
         };
         let m = self.new_meta(self.eval(decl, &List::new(), &closed));
@@ -1573,6 +1576,10 @@ impl Infer {
     /// undo-log 水位：覆写走 [`Infer::overwrite_meta`]（旧条目 move 入
     /// `meta_undo`），追加槽由 `meta_len` 水位覆盖——快照 O(1)，恢复只逆放
     /// 快照后发生的覆写。
+    pub(crate) fn meta_len_now(&self) -> usize {
+        self.meta.len()
+    }
+
     pub(crate) fn meta_snapshot(&self) -> MetaSnapshot {
         MetaSnapshot {
             undo_len: self.meta_undo.len(),
@@ -1698,7 +1705,7 @@ impl Infer {
                         // P5 跨 meta 环守卫：同一 meta 已在展开栈上 ⇒ 环。
                         // 返回卡住的 Flex（与 fuel 耗尽的降级同形），把
                         // "靠 fuel 兜底"变成确定性的有界终止。
-                        if self.meta_expanding.borrow().contains(&m) {
+                        if self.meta_expanding.borrow().iter().any(|x| *x == m) {
                             if LOOP_DEBUG.load(Ordering::Relaxed) {
                                 eprintln!("  force meta cycle at {}", m.0);
                             }
@@ -1716,10 +1723,12 @@ impl Infer {
                             None => self.v_app_sp(decl, t_solved, sp),
                         };
                         let out = self.force(decl, applied);
-                        // 展开完成：弹出本次压栈的条目（rposition 容错嵌套）
+                        // 展开完成：弹出本次压栈的条目（LIFO 快路径 O(1) swap/pop，避免 Vec::remove 整体搬移）
                         let mut st = self.meta_expanding.borrow_mut();
-                        if let Some(i) = st.iter().rposition(|x| *x == m) {
-                            st.remove(i);
+                        if st.last() == Some(&m) {
+                            st.pop();
+                        } else if let Some(i) = st.iter().rposition(|x| *x == m) {
+                            st.swap_remove(i);
                         }
                         drop(st);
                         out
@@ -1776,7 +1785,7 @@ impl Infer {
                     if !matches!(&e.val, Val::Decl(n2, s2) if *n2 == *name && s2.is_empty())
                         && burn(&self.unify_fuel) =>
                 {
-                    let recursive = self_ref_decl(&e.val, name.as_str(), 0);
+                    let recursive = e.is_self_ref(name.as_str());
                     let unfolded = self.force(decl, self.v_app_sp(decl, e.val.clone(), sp.clone()));
                     if recursive && matches!(unfolded, Val::Match(..)) {
                         Val::Decl(name, sp)
@@ -1795,6 +1804,9 @@ impl Infer {
             // 不 force 则外层永远过不了字面量检查，prim 链失去可组合性
             // （与 Val::Obj 分支先 force 头部的纪律对齐）。
             Val::Prim(name, sp) => {
+                if sp.len() < Self::prim_min_arity(name.as_str()) {
+                    return Val::Prim(name, sp);
+                }
                 if burn(&self.unify_fuel) {
                     let mut args: Vec<Val> =
                         sp.iter().map(|(v, _)| self.force(decl, v.clone())).collect();
@@ -1876,6 +1888,9 @@ impl Infer {
                 // 在那里仍不展开）。
                 if !sp.is_empty() && !matches!(head, Val::Lam(..)) && !v_applicable(&head) {
                     return Val::Rigid(x, sp);
+                }
+                if sp.is_empty() {
+                    return head;
                 }
                 let args: Vec<(Val, Icit)> = sp.iter().cloned().collect();
                 for (u, i) in args.into_iter().rev() {
@@ -2160,6 +2175,22 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
         false
     }
 
+    /// `prim_reduce` 所需的最少参数个数（少于该数时 `prim_reduce` 必返回 `None`）。
+    /// 未列出的名字保守返回 0（不做预判，行为与原先完全一致）。
+    #[inline]
+    pub(crate) fn prim_min_arity(name: &str) -> usize {
+        match name {
+            "string_concat" | "str_eq" | "check_comb_cycles" | "create_global"
+            | "change_mutable" | "get_global_default" => 2,
+            "str_indent2" | "string_to_global_type" | "nat_to_dec" | "width_range"
+            | "nat_is_ground" | "get_global" => 1,
+            "report_check_issue" | "change_mutable_default" | "vconnT" => {
+                if name == "report_check_issue" { 4 } else if name == "vconnT" { 0 } else { 3 }
+            }
+            _ => 0,
+        }
+    }
+
     pub(crate) fn prim_reduce(&self, decl: &Decls, name: &str, args: &[Val]) -> Option<Val> {
         let lit = |v: &Val| match v {
             Val::LiteralIntro(s) => Some(s.data.clone()),
@@ -2220,17 +2251,16 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 }
                 let line = format!("{}|{}|{}|{}", code, module, signal, message);
                 let mut map = self.mutable_map.borrow_mut();
-                let existing = match map.get("CheckIssues") {
-                    Some(v) => lit(v).unwrap_or_default(),
-                    None => String::new(),
-                };
-                if !existing.split('\n').any(|l| l == line) {
-                    let next = if existing.is_empty() {
-                        line
-                    } else {
-                        format!("{}\n{}", existing, line)
-                    };
-                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                if let Some(Val::LiteralIntro(s)) = map.get_mut("CheckIssues") {
+                    // 原地查重与追加：不再每次全串 clone + format! 重建（O(N^2) 拷贝）。
+                    if !s.data.split('\n').any(|l| l == line) {
+                        if !s.data.is_empty() {
+                            s.data.push('\n');
+                        }
+                        s.data.push_str(&line);
+                    }
+                } else {
+                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(line)));
                 }
                 Some(Val::U(0))
             }
@@ -2271,14 +2301,12 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 for (code, m, sig, msg) in comb_cycles::comb_cycle_reports(&module, &blob) {
                     let line = format!("{}|{}|{}|{}", code, m, sig, msg);
                     let mut map = self.mutable_map.borrow_mut();
-                    let next = match map.get("CheckIssues") {
-                        Some(v) => match v {
-                            Val::LiteralIntro(prev) => format!("{}\n{}", prev.data, line),
-                            _ => line,
-                        },
-                        None => line,
-                    };
-                    map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(next)));
+                    if let Some(Val::LiteralIntro(s)) = map.get_mut("CheckIssues") {
+                        s.data.push('\n');
+                        s.data.push_str(&line);
+                    } else {
+                        map.insert("CheckIssues".into(), Val::LiteralIntro(empty_span(line)));
+                    }
                 }
                 Some(Val::U(0))
             }
@@ -2586,7 +2614,9 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
                 // `let _ = change_mutable(...)` 永不执行，get_global 卡住，
                 // 打印出未归约定义体。这里对齐参考版：每次应用后直接尝试
                 // prim_reduce；参数不足时 prim_reduce 返回 None，仍保持卡住。
-                if decl.get(&name).and_then(|e| e.prim.as_ref()).is_some() {
+                if decl.get(&name).and_then(|e| e.prim.as_ref()).is_some()
+                    && sp.len() >= Self::prim_min_arity(name.as_str())
+                {
                     let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
                     args.reverse();
                     if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
@@ -2598,10 +2628,12 @@ fn vconn_builtin(infer: &Infer, decl: &Decls, args: &[Val]) -> Option<Val> {
             Val::Obj(v, name, sp) => Val::Obj(v, name, sp.prepend((u, i))),
             Val::Prim(name, sp) => {
                 let sp = sp.prepend((u, i));
-                let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
-                args.reverse();
-                if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
-                    return v;
+                if sp.len() >= Self::prim_min_arity(name.as_str()) {
+                    let mut args: Vec<Val> = sp.iter().map(|(v, _)| v.clone()).collect();
+                    args.reverse();
+                    if let Some(v) = self.prim_reduce(decl, name.as_str(), &args) {
+                        return v;
+                    }
                 }
                 Val::Prim(name, sp)
             }
@@ -3298,7 +3330,14 @@ fn val_mentions_lvl(v: &Val, x: Lvl) -> bool {
                 stack.extend(env.iter());
                 stack.extend(pending.iter().map(|(v, _)| v));
             }
-            Val::Lam(..) | Val::Pi(..) | Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => {}
+            Val::Lam(_, _, cl) => {
+                stack.extend(cl.0.iter());
+            }
+            Val::Pi(_, _, a, cl) => {
+                stack.push(a);
+                stack.extend(cl.0.iter());
+            }
+            Val::U(_) | Val::LiteralType | Val::LiteralIntro(_) => {}
         }
     }
     false
@@ -3373,7 +3412,7 @@ fn is_ctor_like(v: &Val) -> bool {
 /// 函数保持纯构建语义（供缓存 miss 与直接调用）。
 /// 值里是否出现 `Decl(本名, …)`（直接自引用）；`Closure` 的 **Tm 体**也扫。
 /// 深度上限防病态大值遍历；超过上限按「可能自引用」处理（保守：冻结）。
-fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
+pub(crate) fn self_ref_decl(v: &Val, name: &str, depth: u32) -> bool {
     if depth > 64 {
         return true;
     }
@@ -3545,44 +3584,43 @@ fn simpl_decl(decl: &Decls) -> Decls {
     let map = decl
         .iter()
         .map(|(k, e)| {
-            let val = if matches!(e.val, Val::Sum(..))
+            let keep_val = matches!(e.val, Val::Sum(..))
                 || is_ctor_like(&e.val)
                 || matches!(e.val, Val::SumCase { .. } | Val::LiteralIntro(_) | Val::LiteralType)
-            {
-                e.val.clone()
-            } else if self_ref_decl(&e.val, k.as_str(), 0) {
-                // **只冻结自引用（递归）def**：非递归 def（`double` 之类）保留值，
-                // 否则 quote/rename 的 Match 臂用本表**求值分支体**时全局 def 永久
-                // 不透明，同一子项一处展开、一处停在 `Decl` 应用 ⇒「同形判不等」
-                // （adder_proof 的 `double (pow2 _l)` vs 展开体）。
-                // 递归 def 冻结（`pow2`/`nat_add`/`to_nat`…），防重展开发散。
-                Val::Decl(k.clone(), List::new())
-            } else {
-                e.val.clone()
-            };
-            (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, ty: e.ty.clone(), val }))
+                || !e.is_self_ref(k.as_str());
+            let need_freeze = !keep_val
+                && !(matches!(&e.val, Val::Decl(n2, s2) if n2.as_str() == k.as_str() && s2.is_empty()));
+            if !need_freeze && e.prim.is_none() && e.eta.is_none() && e.prim_names.is_none() {
+                return (k.clone(), Rc::clone(e));
+            }
+            let val = if need_freeze { Val::Decl(k.clone(), List::new()) } else { e.val.clone() };
+            let self_ref_cell = std::cell::OnceCell::new();
+            let _ = self_ref_cell.set(need_freeze);
+            (k.clone(), Rc::new(DeclEntry { prim: None, eta: None, prim_names: None, self_ref: self_ref_cell, ty: e.ty.clone(), val }))
         })
         .collect();
     Decls {
         map,
-        // 简化表继承源表代数：simpl 幂等（非 Sum 条目已归一为
-        // Decl(自身名, [])），对简化表再简化内容不变——缓存命中安全
         ver: decl.ver,
     }
 }
 
 impl Infer {
-    /// [`simpl_decl`] 的缓存版：同代数（同实例）的表只构建一次。简化结果
-    /// 以 `Rc<Decls>` 共享——调用方（quote / rename / unify 的 Match 臂）拿
-    /// 到同一张表，后续递归（分支体内的嵌套卡住 match）直接命中。
+    /// [`simpl_decl`] 的缓存版：同代数（同实例）的表只构建一次，缓存跨 `Infer` 克隆共享。
     fn simpl_decl_cached(&self, decl: &Decls) -> Rc<Decls> {
         if let Some(cached) = self.simpl_cache.borrow().get(&decl.ver) {
             return Rc::clone(cached);
         }
         let built = Rc::new(simpl_decl(decl));
-        self.simpl_cache
-            .borrow_mut()
-            .insert(decl.ver, Rc::clone(&built));
+        let mut cache = self.simpl_cache.borrow_mut();
+        if cache.len() >= 8 {
+            // 只保留最新几个代数：ver 单调递增，淘汰最小 ver 的旧表
+            if let Some(min_ver) = cache.keys().min().copied() {
+                cache.remove(&min_ver);
+            }
+        }
+        cache.insert(decl.ver, Rc::clone(&built));
+        drop(cache);
         built
     }
 }

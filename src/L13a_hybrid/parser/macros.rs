@@ -167,6 +167,10 @@ impl MacroMatcher {
                             }
                             state.1.get(mname.data.as_str()).cloned().and_then(|x| x.iter()
                             .flat_map(|m| {
+                                let _guard = match super::MacroDepthGuard::enter() {
+                                    Some(g) => g,
+                                    None => return Err(super::macro_depth_error(input)),
+                                };
                                 m.matcher.to_parser().parse(input, state)
                                     .and_then(|(i, t)| {
                                         let t = m.transcriber.replace(t)?;

@@ -711,7 +711,8 @@ impl Infer {
     }
 
     fn solve(&mut self, decl: &Decls, gamma: Lvl, m: MetaVar, sp: Spine, rhs: Val) -> Result<(), UnifyError> {
-        let dbg = std::env::var_os("L13A_UNIFY_DBG").is_some();
+        static UNIFY_DBG_ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("L13A_UNIFY_DBG").is_some());
+        let dbg = *UNIFY_DBG_ON;
         if dbg {
             eprintln!(
                 "[solve] meta=?{} spine_len={} rhs_kind={}",
@@ -959,12 +960,14 @@ impl Infer {
                     return Ok(None);
                 }
                 let known = known[0].clone();
+                let flex_snap = self.meta_snapshot();
                 for v in args.iter() {
                     if matches!(v, Val::Flex(..))
                         && self
                             .unify(decl, cxt.lvl, cxt, v.clone(), known.clone(), None)
                             .is_err()
                     {
+                        self.meta_restore(flex_snap);
                         return Ok(None);
                     }
                 }
@@ -979,6 +982,7 @@ impl Infer {
                     .map(|(v, _)| v.clone())
                     .collect();
                 if args.iter().any(|v| matches!(v, Val::Flex(..))) {
+                    self.meta_restore(flex_snap);
                     return Ok(None);
                 }
             }
@@ -1039,6 +1043,8 @@ impl Infer {
                         // 可能返回类型不对的字典——见 docs/l13a-correctness-2026-12-17.md
                         // §2.5 / §5。
                         let typ = (**typ).clone();
+                        // best-effort 钉隐参：这里整体 Err 时的部分解也是 `val = self.eval(...)`
+                        // 重求值字典闭包的输入（见上方注释），保持原有非回滚行为。
                         let _ = self.unify(decl, cxt.lvl, cxt, typ, x.clone(), None);
                         val = self.eval(decl, &cxt.env, &tm);
                     }
@@ -1269,7 +1275,9 @@ impl Infer {
         v: &Val,
         x: Lvl,
     ) -> Result<(), UnifyError> {
-        if !acc.mentions_any_solved(v) {
+        // 目标 x 尚未进 acc 时，`mentions_any_solved` 只看「是否引用已解变量」，对
+        // env/结构里直接含裸 `Rigid(x)` 的值返回 false；须同时检查目标本身是否出现。
+        if !acc.mentions_any_solved(v) && !val_mentions_lvl(v, x) {
             return Ok(());
         }
         match acc.occurs_transitive(v, x) {
@@ -1283,6 +1291,18 @@ impl Infer {
     }
 
     pub fn unify(
+        &mut self,
+        decl: &Decls,
+        l: Lvl,
+        cxt: &Cxt,
+        t: Val,
+        u: Val,
+        spec: Option<&mut SpecSolve<'_>>,
+    ) -> Result<(), UnifyError> {
+        self.unify_body(decl, l, cxt, t, u, spec)
+    }
+
+    fn unify_body(
         &mut self,
         decl: &Decls,
         l: Lvl,
@@ -1474,10 +1494,10 @@ impl Infer {
                 // 调用当成可逆构造子来解参数（`f x = f y` 不蕴含 `x = y`）。
                 // 特化模式（模式匹配方程求解）下只接受实参已经定义性相等；
                 // 有可解变量时宁可 Undecided，也不伪造精化。
-                let is_recursive = decl
-                    .get(a.as_str())
-                    .map(|e| super::self_ref_decl(&e.val, a.as_str(), 0))
-                    .unwrap_or(false);
+                // `spec` 为 None 时 `is_recursive` 不影响分支（下方两个分支在 spec=None 下完全一致），
+                // 避免普通转换检查白付自引用扫描。
+                let is_recursive = spec.is_some()
+                    && decl.get(a.as_str()).map(|e| e.is_self_ref(a.as_str())).unwrap_or(false);
                 if spec.is_some() && is_recursive {
                     self.unify_sp(decl, l, cxt, sp, sp_prime, None)
                 } else {
@@ -1650,8 +1670,20 @@ impl Infer {
                     datas: params_b,
                 },
             ) if ca.data == cb.data => {
-                if let (Val::Sum(na, _, _), Val::Sum(nb, _, _)) = (ta.as_ref(), tb.as_ref()) {
-                    if na.data != nb.data {
+                // 家族头与字段数必须严格核验：frcs 会把非空 σ 包进 typ（typ 常为 VSub 而
+                // 非裸 Sum），此时 `if let (Val::Sum, Val::Sum)` 不命中会静默跳过家族检查；
+                // 而 zip 不查长度会把尾部多余字段丢掉。家族不同或字段数不同即真矛盾（Absurd）。
+                let ta_w = self.force(decl, (**ta).clone());
+                let tb_w = self.force(decl, (**tb).clone());
+                match (&ta_w, &tb_w) {
+                    (Val::Sum(na, _, _), Val::Sum(nb, _, _)) => {
+                        if na.data != nb.data || params_a.len() != params_b.len() {
+                            return Err(UnifyError);
+                        }
+                    }
+                    _ => {
+                        // 类型头尚未归成 Sum：保守判无法判定，不默认 Absurd。
+                        self.note_unify_kind(super::UnifyKind::Undecided);
                         return Err(UnifyError);
                     }
                 }

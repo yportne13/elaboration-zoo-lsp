@@ -129,17 +129,21 @@ const MAX_MACRO_EXPANSION_DEPTH: u32 = 256;
 thread_local! {
     /// 当前线程的宏展开重解析深度（普通解析不计入）。
     static MACRO_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// 本次 parser_with_macros* 调用是否命中过宏展开深度上限（用于穿透多规则
+    /// fallback：内层 Err 被规则尝试吞掉后，仍保证顶层 parse 诚实报错而非 Ok）。
+    static MACRO_DEPTH_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// RAII 深度守卫：`enter` 成功即计数 +1，`Drop`（含 panic 展开）时 -1。
-struct MacroDepthGuard;
+pub(super) struct MacroDepthGuard;
 
 impl MacroDepthGuard {
     /// 进入下一层展开；已达上限返回 `None`（调用方推 IError 并退化）。
-    fn enter() -> Option<Self> {
+    pub(super) fn enter() -> Option<Self> {
         MACRO_DEPTH.with(|d| {
             let n = d.get();
             if n >= MAX_MACRO_EXPANSION_DEPTH {
+                MACRO_DEPTH_EXHAUSTED.with(|c| c.set(true));
                 None
             } else {
                 d.set(n + 1);
@@ -147,6 +151,14 @@ impl MacroDepthGuard {
             }
         })
     }
+}
+
+pub(crate) fn macro_depth_was_exhausted() -> bool {
+    MACRO_DEPTH_EXHAUSTED.with(|c| c.get())
+}
+
+pub(crate) fn reset_macro_depth_exhausted() {
+    MACRO_DEPTH_EXHAUSTED.with(|c| c.set(false));
 }
 
 impl Drop for MacroDepthGuard {
@@ -301,7 +313,17 @@ fn splice_transcriber<'t>(
                     .map(|n| (n, by_name.remove(n).unwrap()))
                     .collect()
             };
-            let loop_num = vars.iter().map(|v| v.1.len()).max().unwrap_or(0);
+            // 与 `MacroTranscriber::replace` Group 同口径（macros.rs）：任一引用元变量
+            // 零捕获 ⇒ 整组展开 0 次（`slices` 为空的元变量不会在 `metavars` 里出现，
+            // 因此还需检查 `used` 中是否有变量根本没出现在 vars 里——那说明它零捕获）。
+            let used_names: std::collections::HashSet<&str> = used.iter().map(|s| s.as_str()).collect();
+            let has_zero_capture = used_names.len() > vars.len()
+                || vars.iter().any(|v| v.1.is_empty());
+            let loop_num = if has_zero_capture {
+                0
+            } else {
+                vars.iter().map(|v| v.1.len()).max().unwrap_or(0)
+            };
             for i in 0..loop_num {
                 let tables: Result<Vec<(&'t str, &'t [OwnedToken])>, IError> = vars.iter()
                     .map(|(name, slices)| {
@@ -444,6 +466,7 @@ pub fn parser_with_macros_full(
     HashMap<String, Rc<Vec<MacroRule>>>,
     Vec<MacroExpansionInfo>,
 ) {
+    reset_macro_depth_exhausted();
     let clean: HashMap<String, Rc<Vec<MacroRule>>> = global
         .iter()
         .filter(|(k, _)| !k.starts_with("__exported__"))
@@ -501,6 +524,17 @@ pub fn parser_with_macros_full(
                                 expansions,
                             );
                         }
+                        if macro_depth_was_exhausted() {
+                            return (
+                                Err((
+                                    format!("macro expansion too deep (limit {})", MAX_MACRO_EXPANSION_DEPTH),
+                                    rest.first().map(|t| t.to_span()),
+                                )),
+                                exports,
+                                expansions,
+                            );
+                        }
+
                         (Ok(decls), exports, expansions)
                     } else {
                         let t = &rest[0];
@@ -2278,6 +2312,16 @@ fn p_top<'a: 'b, 'b>(
                     path_id: tok.path_id,
                 })
                 .collect();
+            let _guard = match MacroDepthGuard::enter() {
+                Some(g) => g,
+                None => {
+                    state.0.push(macro_depth_error(input));
+                    if is_cut {
+                        return Ok((matcher_rest, None));
+                    }
+                    continue;
+                }
+            };
             let mut temp_state: MacroState = (vec![], std::rc::Rc::clone(&state.1), vec![]);
             let ret = match p_top(&t_borrowed, &mut temp_state) {
                 Ok(r) => r,

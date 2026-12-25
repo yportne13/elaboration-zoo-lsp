@@ -87,6 +87,15 @@ pub struct DeclEntry {
     pub eta: Option<Tm>,
     /// builtin 的 Π 参数名（partial application 的 η 展开显示用）。
     pub prim_names: Option<Rc<Vec<Span<SmolStr>>>>,
+    /// 自引用（递归）缓存：纯值惰性计算一次，`force` / `simpl_decl` / `unify`
+    /// 不再每次展开 `Decl` 都全树扫描函数体 `Tm`。默认空，首次查询填充。
+    pub self_ref: std::cell::OnceCell<bool>,
+}
+
+impl DeclEntry {
+    pub(crate) fn is_self_ref(&self, name: &str) -> bool {
+        *self.self_ref.get_or_init(|| super::self_ref_decl(&self.val, name, 0))
+    }
 }
 
 /// 源码名表 + 撤销轨迹（L08 孪生 `bump_spine_iter.rs` 的 `name_map` +
@@ -210,7 +219,7 @@ impl Cxt {
         let mut cxt = Self::empty();
         cxt.decl_insert_mut(
             "String",
-            DeclEntry { prim: None, eta: None, prim_names: None,
+            DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                 ty: Val::U(0),
                 val: Val::LiteralType,
             },
@@ -325,7 +334,7 @@ impl Cxt {
         let val = Val::Decl(nm.clone(), List::new());
         self.decl_insert_mut(
             nm,
-            DeclEntry { ty, val, prim: Some(prim), eta: Some(eta), prim_names: Some(Rc::new(names)) },
+            DeclEntry { ty, val, prim: Some(prim), eta: Some(eta), prim_names: Some(Rc::new(names)), self_ref: std::cell::OnceCell::new() },
         );
         self
     }
@@ -446,6 +455,21 @@ impl Cxt {
     /// 但层级绝不能泄进后续 decl——prelude 每处理一个 impl 就 +1 层，累积到
     /// ~200 层后每个 `fresh_meta` 都带巨型 pruning spine，`unify`/`invert` 解不动
     /// （07-registers / 27-blackbox / 18-utils 的深 spine 症状同源）。
+    /// 只克隆局部作用域与名字表基线，`decl` 换为一张全新的空表（不持有源表 Rc）。
+    /// 用于 `infer_owned` 跨 `decl_insert_mut` 保存入口作用域而不抬升 `decl` 强计数
+    /// （强计数 > 1 会让 `Rc::make_mut` 每次都深拷整张声明表）。
+    pub(crate) fn scope_clone_detached_decl(&self) -> Cxt {
+        Cxt {
+            env: self.env.clone(),
+            lvl: self.lvl,
+            locals: self.locals.clone(),
+            pruning: self.pruning.clone(),
+            names: Rc::clone(&self.names),
+            name_mark: self.name_mark,
+            decl: Rc::new(Decls::new()),
+        }
+    }
+
     pub fn with_decl_from(&self, other: &Cxt) -> Cxt {
         let mut c = self.clone();
         c.decl = other.decl.clone();
@@ -592,8 +616,14 @@ impl Cxt {
         let name_mark = {
             let mut s = self.names.borrow_mut();
             s.unwind(self.name_mark);
+            // 宇宙 `Type n` 不含任何刚性变量，包裹 `VSub` 对它是纯恒等——跳过这些条目
+            // 可省去 Rc 分配、HashMap 重写与 trail 还原（普通 let 变量的类型也常是 Type n）。
             let entries: Vec<(SmolStr, Rc<(Lvl, VTy)>)> =
-                s.map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                s.map
+                    .iter()
+                    .filter(|(_, v)| !matches!(v.1, super::Val::U(_) | super::Val::LiteralType))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
             for (k, e) in entries {
                 let new_e = Rc::new((e.0, wrap(&e.1)));
                 let prev = s.map.insert(k.clone(), new_e);

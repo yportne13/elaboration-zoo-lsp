@@ -145,14 +145,18 @@ pub(crate) fn comb_cycle_reports(module: &str, blob: &str) -> Vec<(String, Strin
                 leaves_contradict(&edges[internal[i]].leaves, &edges[internal[j]].leaves)
             })
         });
-        // Simple cycles: enumerate ALL simple cycles through the SCC's
-        // first-inserted node (bounded: 100_000 DFS steps, 4096 recorded
-        // rings), then judge the exemption on each cycle's OWN edge set.
-        let start = *scc.iter().min().unwrap();
+        // Simple cycles: enumerate simple cycles across the SCC (bounded: 100_000 DFS
+        // steps, 4096 recorded rings), then judge the exemption on each cycle's OWN edge set.
+        // Enumerating only cycles through the minimum-index node misses a real non-exempt ring
+        // when a DIFFERENT (exempt) ring happens to touch that node. Enumerate from every start
+        // node in SCC order, restricted to nodes >= start in SCC-min-order so each simple cycle
+        // is enumerated ONCE (anchored at its minimum node) and still covers cycles that avoid
+        // the SCC's global min node.
+        let mut scc_sorted = scc.clone();
+        scc_sorted.sort_unstable();
         let mut cycles: Vec<(Vec<usize>, Vec<usize>)> = Vec::new(); // (node path, edge path)
         let mut on_path = vec![false; nodes.len()];
-        on_path[start] = true;
-        let mut path: Vec<usize> = vec![start];
+        let mut path: Vec<usize> = Vec::new();
         let mut path_edges: Vec<usize> = Vec::new();
         let mut steps = 0usize;
         {
@@ -174,16 +178,13 @@ pub(crate) fn comb_cycle_reports(module: &str, blob: &str) -> Vec<(String, Strin
                 for &ei in adj[cur].iter() {
                     if *steps > 100_000 || cycles.len() >= 4096 { return; }
                     let w = edges[ei].dst;
-                    if scc_of[w] != id { continue; }
+                    if scc_of[w] != id || w < start { continue; }
                     if w == start {
                         let mut np = path.clone();
                         np.push(start);
                         let mut ep = path_edges.clone();
                         ep.push(ei);
                         cycles.push((np, ep));
-                        // keep going: a sibling edge can close a DIFFERENT
-                        // ring through the same nodes (e.g. the mux hold
-                        // self-loop next to the feedback ring)
                         continue;
                     }
                     if !on_path[w] {
@@ -197,9 +198,17 @@ pub(crate) fn comb_cycle_reports(module: &str, blob: &str) -> Vec<(String, Strin
                     }
                 }
             }
-            dfs(start, start, &adj, &edges, &scc_of, id, &mut on_path, &mut path, &mut path_edges, &mut cycles, &mut steps);
+            for &start in scc_sorted.iter() {
+                if steps > 100_000 || cycles.len() >= 4096 { break; }
+                on_path[start] = true;
+                path.clear();
+                path.push(start);
+                path_edges.clear();
+                dfs(start, start, &adj, &edges, &scc_of, id, &mut on_path, &mut path, &mut path_edges, &mut cycles, &mut steps);
+                on_path[start] = false;
+            }
         }
-        let cut_short = steps > 100_000 || cycles.len() >= 4096;
+        let _cut_short = steps > 100_000 || cycles.len() >= 4096;
         // Per-cycle exemption + report; parallel-edge twins (same node
         // sequence) dedup to the first report.
         let mut reported: Vec<(String, String)> = Vec::new(); // (sig, path)
@@ -232,7 +241,7 @@ pub(crate) fn comb_cycle_reports(module: &str, blob: &str) -> Vec<(String, Strin
             }
             reported.push((sig, path_str));
         }
-        if reported.is_empty() && (cycles.is_empty() || cut_short) {
+        if reported.is_empty() {
             // The bounded search completed no ring (or was cut short with
             // every enumerated ring exempt): report "exists" via the first
             // internal edge, no full path — never stay silent on a candidate

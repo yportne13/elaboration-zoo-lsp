@@ -78,7 +78,35 @@ fn raw_nat_chain_len(t: &Raw) -> Option<u64> {
     }
 }
 
+thread_local! {
+    static RAW_PRETTY_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+struct RawDepthGuard;
+impl RawDepthGuard {
+    fn enter() -> Option<Self> {
+        RAW_PRETTY_DEPTH.with(|d| {
+            let n = d.get();
+            if n >= 2048 {
+                None
+            } else {
+                d.set(n + 1);
+                Some(RawDepthGuard)
+            }
+        })
+    }
+}
+impl Drop for RawDepthGuard {
+    fn drop(&mut self) {
+        RAW_PRETTY_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 fn go(prec: u8, t: &Raw, out: &mut String) {
+    let Some(_guard) = RawDepthGuard::enter() else {
+        out.push_str("…");
+        return;
+    };
     if matches!(
         t,
         Raw::Var(_) | Raw::Obj(..) | Raw::App(..) | Raw::SumCase { .. }

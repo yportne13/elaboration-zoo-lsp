@@ -148,6 +148,15 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 
 - **没有 package / import 命名空间**：跨文件 references/rename/goto 与 namespace 补全依赖 L13
   的 package/import，L13a 不支持（选 l13a 引擎时这类文件按解析诊断报错，不静默回退）。
+  同理，LSP 下用户文件的宏可见域为「prelude 宏 + 本文件宏」：用户文件的 `#[macro_export]`
+  **不会跨文件生效**（2026-12-25 修复：此前会泄进全进程 `l13a_macros` 且删除/关闭后不清理）。
+- **`get_global` 动态类型逃逸舱口**：`get_global "未初始化key"` 返回卡住的 `Val::Prim`，经
+  `loose_string` 宽松臂可与 `String` 判等（L06 沿袭）。若后续运行前未 `create_global` 写入该键，
+  结果仍是卡住的 `get_global ...` 而非真实字符串值。
+- **失败 `unify` 的部分 meta 解**：L13a 的 `solve_trait` best-effort pin-unify 与部分隐参插入路径
+  语义上依赖失败 unify 留下的部分解（如已钉住的宽度 meta）。因此全局 `unify` 失败**不**做整体
+  `meta_restore`（见 `docs/l13a-review-fixes-2026-12-25.md` §3）；只在作用域封闭的试探点
+  （`.apply` 兜底、enum 宇宙估值预扫描、失败 match 分支体、失败 TraitDecl/ImplDecl 的 trait 侧表）回滚。
 - **canonical iddfs/search 已补（2026-12-18）**：仅未解源码 `_` 洞才带 search 闭包；搜索是 L13 同口径
   的启发式（depth 5 / target_limit 6），可能找不到候选。无 `Cxt.namespace` inherent 方法分发
   （trait 方法分发不受影响）。
@@ -192,7 +201,8 @@ cargo test --features l13a --lib probe_all_examples_full_prelude -- --ignored --
 - `docs/l13a-def-replay-2026-12-18.md` — 0 参 def 的 def-replay 设计与实现；
 - `docs/l13a-termination-2026-12-18.md` — 终止性检查设计 / 信任指令 / 性能与边界；
 - `docs/l13a-canonical-quickfix-2026-12-18.md` — canonical iddfs/search + quickfix 的移植与性能 A/B；
-- `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录。
+- `docs/l07-l12-backport-2026-12-17.md` — 本轮回灌 L07–L12 的记录；
+- `docs/l13a-review-fixes-2026-12-25.md` — 2026-12-25 正确性审计修复（含复现与未采纳项机制说明）与 release 性能实测。
 
 ## 已知限制（2026-12-25）
 

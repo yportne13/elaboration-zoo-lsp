@@ -148,6 +148,29 @@ fn l13a_engine_error_diagnostics_continue_after_failure() {
 
 
 #[test]
+fn l13a_engine_macro_exports_do_not_leak_to_unrelated_or_closed_files() {
+    let b = new_l13a_backend();
+    let uri_a = Url::parse("file:///macro_a.typort").unwrap();
+    let uri_b = Url::parse("file:///macro_b.typort").unwrap();
+    let src_a = "#[macro_export]\nmacro_rules leakM {\n    () => { zero }\n}\n";
+    b.process_file(&uri_a, src_a, Some(1));
+    let src_b = "def y : Nat = leakM\n";
+    b.process_file(&uri_b, src_b, Some(1));
+    let diags_b = latest_diags(&b, &uri_b);
+    assert!(
+        diags_b.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR)),
+        "File B must NOT see File A's unimported macro, but got diags: {:?}",
+        diags_b
+    );
+    // Edit File A to remove the macro and close it; File B must still not resolve it.
+    b.process_file(&uri_a, "def unrelated : Nat = zero\n", Some(2));
+    b.remove_file(&uri_a);
+    b.process_file(&uri_b, src_b, Some(2));
+    let diags_b2 = latest_diags(&b, &uri_b);
+    assert!(diags_b2.iter().any(|d| d.severity == Some(DiagnosticSeverity::ERROR)));
+}
+
+#[test]
 fn l13a_engine_full_prelude_supports_hdl_types() {
     let b = Backend::new_with_engine(CapturingClient::default(), Engine::L13a);
     b.load_prelude();

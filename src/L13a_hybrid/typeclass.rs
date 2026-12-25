@@ -81,7 +81,7 @@ pub struct TableEntry {
 }
 
 /// The state of the algorithm.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Synth {
     /// A stack of [`GeneratorNode`]s.
     ///
@@ -103,6 +103,65 @@ pub struct Synth {
     goal_filter: Option<(Vec<Val>, Vec<bool>)>,
     /// The "final" answer for the algorithm.
     root_answer: Option<Span<SmolStr>>,
+}
+
+/// 实例匹配用的小型替换表：实例模式里的裸 Rigid 变量通常只有 1–6 个，内联 8 槽线性扫描
+/// 零堆分配；超出 8 个才落进溢出 Vec。替代原先的 FxHashMap<u32, Val>。
+pub(crate) struct SmallSubst {
+    slots: [Option<(u32, Val)>; 8],
+    overflow: Vec<(u32, Val)>,
+}
+
+impl Default for SmallSubst {
+    fn default() -> Self {
+        Self { slots: Default::default(), overflow: Vec::new() }
+    }
+}
+
+impl SmallSubst {
+    #[inline]
+    pub fn get(&self, k: &u32) -> Option<&Val> {
+        for s in self.slots.iter() {
+            if let Some((key, v)) = s {
+                if key == k {
+                    return Some(v);
+                }
+            }
+        }
+        self.overflow.iter().find(|(key, _)| key == k).map(|(_, v)| v)
+    }
+
+    #[inline]
+    pub fn insert(&mut self, k: u32, v: Val) {
+        for s in self.slots.iter_mut() {
+            if s.as_ref().map(|(key, _)| *key == k).unwrap_or(false) {
+                *s = Some((k, v));
+                return;
+            }
+        }
+        for slot in self.slots.iter_mut() {
+            if slot.is_none() {
+                *slot = Some((k, v));
+                return;
+            }
+        }
+        self.overflow.push((k, v));
+    }
+}
+
+impl Clone for Synth {
+    /// 只克隆持久实例表；瞬态求解栈属于上一次求解的现场，克隆出的新求解器从干净状态起跑。
+    fn clone(&self) -> Self {
+        Self {
+            generator_stack: Vec::new(),
+            resume_stack: Vec::new(),
+            class_instances: self.class_instances.clone(),
+            assertion_table: Vec::new(),
+            out_hint: None,
+            goal_filter: None,
+            root_answer: None,
+        }
+    }
 }
 
 fn uncons<T: Clone>(xs: &List<T>) -> Option<(T, List<T>)> {
@@ -171,7 +230,7 @@ impl Synth {
         instances
             .iter()
             .filter(|inst| {
-                let mut subst = FxHashMap::default();
+                let mut subst = SmallSubst::default();
                 inst.assertion
                     .arguments
                     .first()
@@ -192,7 +251,7 @@ impl Synth {
             let Some((first, rest)) = args.split_first() else {
                 continue;
             };
-            let mut subst = FxHashMap::default();
+            let mut subst = SmallSubst::default();
             if !Self::val_match(recv, first, &mut subst) {
                 continue;
             }
@@ -212,7 +271,7 @@ impl Synth {
     }
 
     /// 把实例模式里的裸 Rigid 依替换具体化；未绑定 / 无法走查的形态返回 None。
-    fn subst_instance_arg(v: &Val, subst: &FxHashMap<u32, Val>) -> Option<Val> {
+    fn subst_instance_arg(v: &Val, subst: &SmallSubst) -> Option<Val> {
         match v {
             Val::Rigid(x, sp) if sp.is_empty() => subst.get(&x.0).cloned(),
             Val::Rigid(..) => None,
@@ -253,7 +312,7 @@ impl Synth {
         if full.len() != out_mask.len() {
             return false;
         }
-        let mut subst = FxHashMap::default();
+        let mut subst = SmallSubst::default();
         if !Self::val_match(recv, &full[0], &mut subst) {
             return false;
         }
@@ -264,7 +323,7 @@ impl Synth {
             let Some(concrete) = Self::subst_instance_arg(&full[i], &subst) else {
                 return false;
             };
-            let mut s2 = FxHashMap::default();
+            let mut s2 = SmallSubst::default();
             if !Self::val_match(expected, &concrete, &mut s2) {
                 return false;
             }
@@ -328,7 +387,7 @@ impl Synth {
         if inst.full_arguments.len() != full_args.len() {
             return false;
         }
-        let mut subst = FxHashMap::default();
+        let mut subst = SmallSubst::default();
         for (i, (g, pat)) in full_args.iter().zip(inst.full_arguments.iter()).enumerate() {
             if out_mask.get(i).copied().unwrap_or(false) && matches!(g, Val::Flex(..)) {
                 continue;
@@ -348,7 +407,7 @@ impl Synth {
 
     /// First-order structural matching: goal (ground) against instance pattern (may have Rigid vars).
     /// Rigid vars in the pattern are bound to the corresponding goal values via substitution.
-    fn val_match(a: &Val, b: &Val, subst: &mut FxHashMap<u32, Val>) -> bool {
+    fn val_match(a: &Val, b: &Val, subst: &mut SmallSubst) -> bool {
         //println!("val_match: {:?} {:?}", a, b);
         //println!("------");
         //println!("{:?}", subst.get(&0));
@@ -517,7 +576,7 @@ impl Synth {
         }
 
         // Match goal arguments (ground) against instance assertion arguments (may have Rigid vars)
-        let mut subst = FxHashMap::default();
+        let mut subst = SmallSubst::default();
         if !goal.arguments.iter()
             .zip(&instance.assertion.arguments)
             .all(|(g_arg, i_arg)| Self::val_match(g_arg, i_arg, &mut subst))
@@ -642,6 +701,9 @@ impl Synth {
                         .filter(|i| self.out_param_candidate(i, &recv, &expected, &mask))
                         .cloned()
                         .collect();
+                    // 注意：out-hint 过滤为空时仍保留未过滤实例（L13b 既有行为）——解码器
+                    // `into` 等场景的 out-hint 来自期望值，类型尚未确定时会滤掉唯一合法实例；
+                    // 消除空回退已实测导致 hdl-misc-io decoderValueUInt 装载失败。
                     if !kept.is_empty() {
                         instances = kept;
                     }

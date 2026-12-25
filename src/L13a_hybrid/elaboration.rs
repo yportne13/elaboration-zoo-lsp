@@ -27,6 +27,76 @@ static NS_DBG_ON: std::sync::LazyLock<bool> =
 static TW_DBG_ON: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("L13A_TW_DBG").is_some());
 
+type TraitDefEntry = (
+    Vec<(Span<SmolStr>, Raw, Icit)>,
+    Vec<bool>,
+    Vec<(Span<SmolStr>, Vec<(Span<SmolStr>, Raw, Icit)>, Raw, Option<Raw>)>,
+);
+
+/// 声明期 TraitDecl / ImplDecl 失败时的 `Infer` 侧表快照。Cxt 由调用方丢弃天然回滚，
+/// 但 trait 字典/实例表挂在 `Infer` 上，多错继续模式下必须显式撤销本声明写入的副作用。
+pub(crate) struct TraitSideSnapshot {
+    keys_ci: Vec<String>,
+    lens_ci: Vec<usize>,
+    tname_class: Option<Vec<Instance>>,
+    keys_td: Vec<String>,
+    td: Option<TraitDefEntry>,
+    to: Option<Vec<bool>>,
+    ta: Option<Vec<(SmolStr, Option<Raw>)>>,
+    ts: Option<Vec<String>>,
+}
+
+impl TraitSideSnapshot {
+    pub(crate) fn capture(infer: &Infer, tname: &str) -> Self {
+        let (keys_ci, lens_ci): (Vec<_>, Vec<_>) = infer
+            .trait_solver
+            .class_instances
+            .iter()
+            .map(|(k, v)| (k.clone(), v.len()))
+            .unzip();
+        Self {
+            keys_ci,
+            lens_ci,
+            tname_class: infer.trait_solver.class_instances.get(tname).cloned(),
+            keys_td: infer.trait_definition.keys().cloned().collect(),
+            td: infer.trait_definition.get(tname).cloned(),
+            to: infer.trait_out_param.get(tname).cloned(),
+            ta: infer.trait_assoc.get(tname).cloned(),
+            ts: infer.trait_supertraits.get(tname).cloned(),
+        }
+    }
+
+    pub(crate) fn restore(self, infer: &mut Infer, tname: &str) {
+        infer.trait_solver.class_instances.retain(|k, _| self.keys_ci.iter().any(|ok| ok == k));
+        for (k, len) in self.keys_ci.iter().zip(self.lens_ci.iter()) {
+            if let Some(v) = infer.trait_solver.class_instances.get_mut(k) {
+                v.truncate(*len);
+            }
+        }
+        match self.tname_class {
+            Some(v) => { infer.trait_solver.class_instances.insert(tname.to_owned(), v); }
+            None => { infer.trait_solver.class_instances.remove(tname); }
+        }
+        Rc::make_mut(&mut infer.trait_definition).retain(|k, _| self.keys_td.iter().any(|ok| ok == k));
+        match self.td {
+            Some(x) => { Rc::make_mut(&mut infer.trait_definition).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_definition).remove(tname); }
+        }
+        match self.to {
+            Some(x) => { Rc::make_mut(&mut infer.trait_out_param).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_out_param).remove(tname); }
+        }
+        match self.ta {
+            Some(x) => { Rc::make_mut(&mut infer.trait_assoc).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_assoc).remove(tname); }
+        }
+        match self.ts {
+            Some(x) => { Rc::make_mut(&mut infer.trait_supertraits).insert(tname.to_owned(), x); }
+            None => { Rc::make_mut(&mut infer.trait_supertraits).remove(tname); }
+        }
+    }
+}
+
 /// `t` 是否在 `depth` 层局部 binder 之下仍引用环境槽 `target`（当前 Pi 的
 /// 参数在槽 0）。构造子 telescope 用它判断「这个 binder 的值是否可能进入
 /// 后续字段类型」：返回 `false` 时可以安全地传占位值而不求值真实接收者字段。
@@ -366,7 +436,14 @@ impl Infer {
                 // **绑定名上下文**（L13 `cxt.binding_name` 同款）：检查**值**时把
                 // `binding_name` 设成本 let 的名字，隐式 `BindingName` 参数据此合成
                 // `BindingName.mk "x"`（`let myInput = newUIntInput(8)` ⇒ 信号名 myInput）。
-                let saved_bn = self.binding_name.replace(x.data.clone());
+                struct BnRestore(*mut Option<SmolStr>, Option<SmolStr>);
+                impl Drop for BnRestore {
+                    fn drop(&mut self) {
+                        unsafe { *self.0 = self.1.take(); }
+                    }
+                }
+                let bn_ptr = &mut self.binding_name as *mut Option<SmolStr>;
+                let _bn_guard = BnRestore(bn_ptr, self.binding_name.replace(x.data.clone()));
                 let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole(_)) {
                     // 无注解 let **且值是 match**（2026-12-09，旧 L13a 修法回移植）：
                     // match 只能在 check 模式编译（分支体要有期望类型），而 let 没有注解
@@ -432,7 +509,6 @@ impl Infer {
                     *u,
                     a_prime,
                 )?;
-                self.binding_name = saved_bn;
                 Ok(Tm::Let(
                     x,
                     Box::new(a_checked),
@@ -652,8 +728,32 @@ impl Infer {
         // `fresh_meta` 都带 200 项 pruning spine，`unify`/`invert` 解不动：
         // 07-registers 的 `fuel exhausted`、27-blackbox 的 `lvl2ix` panic、
         // 18-utils 的「同形判不等」同源。
-        let entry = cxt.clone();
-        let (d, v, out) = self.infer_owned_inner(cxt, t)?;
+        // `entry` 只保留局部作用域而不持有源 `decl` Rc：否则 `entry` 全程活着会让
+        // 每次 `decl_insert_mut` 的 `Rc::make_mut` 看到强计数 >= 2 而深拷整张声明表。
+        let entry = cxt.scope_clone_detached_decl();
+        // 声明级失败回滚 `Infer` 侧的 trait 表副作用：Cxt 由调用方丢弃即天然回滚，
+        // 但 `trait_definition`/`trait_solver.class_instances` 等存在 `Infer` 上——
+        // LSP 多错继续模式会在失败后继续检查后续声明，残留幽灵实例或半注册 trait。
+        // 只快照/回滚相关键，常规非 trait 声明零成本。
+        // 只记录 trait 名键与当前 class_instances 长度（不 clone 任何实例 Vec）：
+        // impl_trait_for 只 push 到尾部，new_trait 只动本 trait 键，inherent impl 新建
+        // 的 `$inherent$...` 键由 retain 删除即可——每个声明只付 O(#traits) 指针/长度收集。
+        let tname_key = match &t {
+            Decl::TraitDecl { name, .. } => Some(name.data.to_string()),
+            Decl::ImplDecl { trait_name, .. } => Some(trait_name.data.to_string()),
+            _ => None,
+        };
+        let saved_trait_state = tname_key.as_deref().map(|k| TraitSideSnapshot::capture(self, k));
+        let res = self.infer_owned_inner(cxt, t);
+        let (d, v, out) = match res {
+            Ok(x) => x,
+            Err(e) => {
+                if let (Some(st), Some(tk)) = (saved_trait_state, tname_key.as_deref()) {
+                    st.restore(self, tk);
+                }
+                return Err(e);
+            }
+        };
         Ok((d, v, entry.with_decl_from(&out)))
     }
 
@@ -1040,6 +1140,7 @@ impl Infer {
                 // 本次 def 的检查阶段是否新建过 `_` 洞的 meta（没建就跳过收尾的
                 // 深度扫描：绝大多数 def 没有洞，不必为它们走整棵 t_tm）。
                 let hole_meta_before = self.hole_meta_count;
+                let meta_base_this_def = self.meta_len_now();
                 let typ = params.iter().rev().fold(ret_type.clone(), |a, b| {
                     Raw::Pi(b.0.clone(), b.2, Box::new(b.1.clone()), Box::new(a))
                 });
@@ -1061,7 +1162,7 @@ impl Infer {
                 // O(D²) 放大器）。
                 cxt.decl_insert_mut(
                     name.data.to_string(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp.clone(),
                         val: Val::Decl(SmolStr::new(&name.data), List::new()),
                     },
@@ -1177,6 +1278,11 @@ impl Infer {
                     }
                     return Err(Error(msg, span));
                 }
+                // 走到这里说明本 def 已通过未解源码 `_` 检查：本 def 新建的源码洞快照全已无用
+                // （quickfix 闭包已在上方失败分支为未解洞复制好 search_cxt）。清掉释放名字表副本。
+                if self.quickfix_collect && !self.meta_search.is_empty() {
+                    self.meta_search.retain(|i, _| (*i as usize) < meta_base_this_def);
+                }
                 // def-replay（L13 同语义）：0 参 def 的 body 若（传递）调用
                 // effectful builtin，声明期不求值（避免在无 module 上下文时提前
                 // 跑副作用 / get_global 缺键 panic），改为存 body 并在每次 lookup
@@ -1267,7 +1373,7 @@ impl Infer {
                 }
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     },
@@ -1307,6 +1413,8 @@ impl Infer {
                 // 高宇宙 enum（`HighLvl[Nat] : Type 2`）由此成立。扫描不改变
                 // 检查结果：`infer_expr`/`check_universe` 只用于取层级（洞会被
                 // check_universe 解为 U(0)，与随后正式检查同口径）。
+                let uni_meta_snap = self.meta_snapshot();
+                let uni_kind_before = self.unify_kind();
                 let mut universe_lvl = 0;
                 for p in params.iter() {
                     if let Ok((Tm::U(lvl), _)) = self.infer_expr(&cxt, p.1.clone()) {
@@ -1328,6 +1436,8 @@ impl Infer {
                         }
                     }
                 }
+                // 宇宙估值是纯只读探测：不回滚则 `if let Ok` 吞掉的 Err 会留下部分 meta 解。
+                self.meta_restore(uni_meta_snap); self.unify_kind.set(uni_kind_before);
                 // enum 类型本体：λ params → Sum(name, [(p, Var p, type-of-p, icit)], cases)
                 let new_params: Vec<_> = params
                     .iter()
@@ -1386,7 +1496,7 @@ impl Infer {
                 // 就地插入，避免每个 enum 深拷整表。
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp.clone(),
                         val: Val::Decl(SmolStr::new(&name.data), List::new()),
                     },
@@ -1395,7 +1505,7 @@ impl Infer {
                 let vt = self.eval(cxt.decl(), &cxt.env, &t_tm);
                 cxt.decl_insert_mut(
                     name.data.clone(),
-                    DeclEntry { prim: None, eta: None, prim_names: None,
+                    DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     },
@@ -1429,7 +1539,7 @@ impl Infer {
                     self.check_ctor_wf(&cxt, &name.data, &ctor_name.data, &vtyp)?;
                     let t_tm = self.check(&cxt, bod, vtyp.clone())?;
                     let vt = self.eval(cxt.decl(), &cxt.env, &t_tm);
-                    let entry = DeclEntry { prim: None, eta: None, prim_names: None,
+                    let entry = DeclEntry { prim: None, eta: None, prim_names: None, self_ref: std::cell::OnceCell::new(),
                         ty: vtyp,
                         val: vt,
                     };
@@ -1466,8 +1576,7 @@ impl Infer {
                 self.trait_solver.new_trait(name.data.to_string());
                 // 关联类型默认值（特性 #12）：impl 未给 `type X = …` 时用它
                 if !assoc_defaults.is_empty() {
-                    self.trait_assoc
-                        .insert(name.data.to_string(), assoc_defaults.clone());
+                    Rc::make_mut(&mut self.trait_assoc).insert(name.data.to_string(), assoc_defaults.clone());
                 }
                 // ── supertrait（缺口特性 #13）：环检测 + 传递合并方法表 ──────────
                 // 合并顺序 = own 方法在前、继承方法在后（记录按位置应用，顺序即
@@ -1517,7 +1626,7 @@ impl Infer {
                         }
                     }
                 }
-                self.trait_supertraits.insert(
+                Rc::make_mut(&mut self.trait_supertraits).insert(
                     name.data.to_string(),
                     supertraits.iter().map(|s| s.data.to_string()).collect(),
                 );
@@ -1534,11 +1643,11 @@ impl Infer {
                         _ => false,
                     })
                     .collect::<Vec<_>>();
-                self.trait_definition.insert(
+                Rc::make_mut(&mut self.trait_definition).insert(
                     name.data.to_string(),
                     (param.clone(), out_param.clone(), methods.clone()),
                 );
-                self.trait_out_param.insert(name.data.to_string(), out_param);
+                Rc::make_mut(&mut self.trait_out_param).insert(name.data.to_string(), out_param);
                 let (_, _, c) = self.infer_owned(
                     cxt,
                     Decl::Enum {
@@ -2489,7 +2598,11 @@ impl Infer {
         let mut has_method = false;
         // 直接借用方法表：旧实现每次 trait_wrap 都深克隆整张
         // trait_definition（含每个 trait 的全部方法 Raw）。
-        for (trait_name, (trait_params, out_param, methods)) in self.trait_definition.iter() {
+        // 确定性候选顺序：FxHashMap 迭代序在多次运行间不稳定，多 trait 同名方法同时可解时
+        // 取 `.next()` 会随哈希种子漂移。先收集引用并按 trait 名排序再遍历。
+        let mut trait_entries: Vec<_> = self.trait_definition.iter().collect();
+        trait_entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (trait_name, (trait_params, out_param, methods)) in trait_entries {
             let Some(method) = methods.iter().find(|m| m.0.data == t.data) else {
                 continue;
             };
@@ -3141,7 +3254,11 @@ impl Infer {
                         // `a[7]` 在语法层是 `App(a, 7, Impl)`，但 `a` 不是函数——
                         // 先试 `a.apply 7`（方法调用），成功即返回；失败回滚 meta 计数，
                         // 再走原来的「把非函数当 Pi（fresh meta）并合一」路径。
-                        let meta_before = self.meta.len();
+                        // 必须走 undo-log 快照回滚而不是裸 meta.truncate：否则试探期间对
+                        // 既有 meta 的覆写既不撤销，又会在 meta_undo 留下 idx >= meta.len()
+                        // 的悬空条目，后续 meta_restore 越界 panic（index out of bounds）。
+                        let snap = self.meta_snapshot();
+                        let kind_before = self.unify_kind();
                         let apply_obj = Raw::Obj(
                             Box::new(t_raw.clone()),
                             empty_span(SmolStr::new("apply")),
@@ -3151,11 +3268,8 @@ impl Infer {
                         if let Ok(result) = self.infer_expr(cxt, apply_call) {
                             return Ok(result);
                         }
-                        self.meta.truncate(meta_before);
-                        self.meta_spans.truncate(meta_before);
-                        self.meta_hole.truncate(meta_before);
-                        self.trait_meta.truncate(meta_before);
-                        self.meta_search.retain(|i, _| (*i as usize) < meta_before);
+                        self.meta_restore(snap);
+                        self.unify_kind.set(kind_before);
                         let new_meta = self.fresh_meta(decl, cxt, Val::U(0));
                         let a = self.eval(decl, &cxt.env, &new_meta);
                         let b_closure = Closure(
