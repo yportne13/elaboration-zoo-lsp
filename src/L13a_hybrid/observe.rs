@@ -515,6 +515,18 @@ impl Infer {
         self.ctor_pretty.clear();
     }
 
+    /// 本轮 owned 快照（move 出内部 Vec，零克隆；供一次性文件驱动收尾使用）。
+    pub fn take_lsp_surface(&mut self) -> LspSurface {
+        LspSurface {
+            hover: std::mem::take(&mut self.hover_table),
+            completion: std::mem::take(&mut self.completion_table),
+            inlay_hint: std::mem::take(&mut self.inlay_hint_table),
+            println_spans: std::mem::take(&mut self.println_spans),
+            check_issues: std::mem::take(&mut self.check_issue_lines),
+            failed_decls: std::mem::take(&mut self.failed_decls),
+        }
+    }
+
     /// 本轮 owned 快照。
     pub fn lsp_surface(&self) -> LspSurface {
         LspSurface {

@@ -510,6 +510,9 @@ pub struct Backend<C: ClientLike + Send + Sync + 'static> {
     pub l13a_tables: DashMap<String, L13aFileSnapshot>,
     /// L13a 常驻 prelude 状态（首次 load_prelude 时装载，之后每文件克隆）。
     l13a_prelude: Mutex<Option<L13a_hybrid::prelude::L13aPreludeState>>,
+    /// prelude 定义的 (path_id, start, end) -> 最短名 共享旁表（装载一次，所有用户文件共用，
+    /// 不再在每个文件每次按键的 defs 里重复拷贝几千条 prelude 条目）。
+    l13a_prelude_defs: Mutex<Option<std::sync::Arc<HashMap<(u32, u32, u32), String>>>>,
     /// L13a 引擎的全局宏表（prelude 导出 + 打开文件导出；LSP 解析用同一张）。
     l13a_macros: Mutex<rustc_hash::FxHashMap<String, Rc<Vec<L13aMacroRule>>>>,
     /// Which elaborator backs the analysis path (see [`Engine`]).
@@ -599,6 +602,7 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             twin_gate_distrusted: DashMap::new(),
             l13a_tables: DashMap::new(),
             l13a_prelude: Mutex::new(None),
+            l13a_prelude_defs: Mutex::new(None),
             l13a_macros: Mutex::new(Default::default()),
             engine,
             twin_prelude: Mutex::new(None),
@@ -663,7 +667,7 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
         };
         if self.engine == Engine::L13a {
             let (span, def_span, type_str) = self.hover_entry_owned(uri.as_str(), id, offset)?;
-            let def_block = self.l13a_def_name(&def_span).map(|name| {
+            let def_block = self.l13a_def_name(uri.as_str(), &def_span).map(|name| {
                 let mut out = Self::hover_code_block(&format!("{name} : {type_str}"));
                 if let Some(docs) = self.hover_doc_text(&def_span) {
                     out.push_str("\n\n");
@@ -692,12 +696,19 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             })
     }
 
-    /// L13a 引擎的定义名旁表查询（跨 snapshot 找；locals 不在 decl_spans 里）。
-    fn l13a_def_name(&self, def_span: &Span<()>) -> Option<String> {
+    /// L13a 引擎的定义名旁表查询（本文件 O(1) -> 共享 prelude 表 O(1)；locals 不在 decl_spans 里）。
+    /// 旧实现遍历所有打开文件的 DashMap l13a_tables 逐表扫，hover 热路径成本高且跨文件撞 span。
+    fn l13a_def_name(&self, uri_str: &str, def_span: &Span<()>) -> Option<String> {
         let key = (def_span.path_id, def_span.start_offset, def_span.end_offset);
-        self.l13a_tables
-            .iter()
-            .find_map(|e| e.value().defs.get(&key).cloned())
+        if let Some(s) = self.l13a_tables.get(uri_str) {
+            if let Some(n) = s.defs.get(&key) {
+                return Some(n.clone());
+            }
+        }
+        if let Some(pd) = self.l13a_prelude_defs.lock().unwrap().as_ref() {
+            return pd.get(&key).cloned();
+        }
+        None
     }
 
     /// Engine-appropriate per-file hover entry at `offset`: the twin
@@ -1628,6 +1639,16 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
                 macros.insert(k.clone(), v.clone());
             }
         }
+        let mut prelude_defs: HashMap<(u32, u32, u32), String> = HashMap::new();
+        for (key, sp) in state.infer.decl_spans.iter() {
+            let k = (sp.path_id, sp.start_offset, sp.end_offset);
+            let name = key.to_string();
+            let slot = prelude_defs.entry(k).or_insert_with(|| name.clone());
+            if name.len() < slot.len() {
+                *slot = name;
+            }
+        }
+        *self.l13a_prelude_defs.lock().unwrap() = Some(std::sync::Arc::new(prelude_defs));
         *self.l13a_prelude.lock().unwrap() = Some(state);
     }
 
@@ -1826,9 +1847,11 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
             infer.drain_check_issues(idx);
         }
-        let surf = infer.lsp_surface();
+        let surf = infer.take_lsp_surface();
+        // 只存本用户文件的 defs；prelude 定义名放在共享的 l13a_prelude_defs 里（每进程一份），
+        // 不再每个文件每次按键拷贝几千条 prelude def 字符串到各文件的 HashMap。
         let mut defs: HashMap<(u32, u32, u32), String> = HashMap::new();
-        for (key, sp) in infer.decl_spans.iter() {
+        for (key, sp) in infer.decl_spans.iter().filter(|(_, sp)| sp.path_id == path_id) {
             let k = (sp.path_id, sp.start_offset, sp.end_offset);
             let name = key.to_string();
             let slot = defs.entry(k).or_insert_with(|| name.clone());
@@ -1837,13 +1860,13 @@ impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
             }
         }
         let observe = ObserveSnapshot {
-            hover: surf.hover.clone(),
+            hover: surf.hover,
             completion: surf
                 .completion
-                .iter()
-                .map(|(sp, n)| (*sp, SmolStr::new(n)))
+                .into_iter()
+                .map(|(sp, n)| (sp, SmolStr::new(n)))
                 .collect(),
-            inlay: surf.inlay_hint.clone(),
+            inlay: surf.inlay_hint,
         };
         self.l13a_tables
             .insert(uri_str.to_string(), L13aFileSnapshot { observe, defs });
