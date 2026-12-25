@@ -1933,7 +1933,16 @@ def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
             case None => None
             case Some(x) => muxOf[hBits w] x (toCoreBits[w] tv) (toCoreBits[w] fv)
         }
-        case literal(v) => Some (eBitsLit w (natToBits[w] v))
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))        // Sized Verilog literal `lw'dv` (the parser's desugar of `8'd0`). The
+        // value is a closed Nat and `lw` is ground at every call site; it fits
+        // the expected `w` bits exactly when `lw <= w`, where zero extension
+        // reproduces the Verilog value. A literal WIDER than the expected carry
+        // stays None: truncating it here would be a resize the typed node does
+        // not model (never guessed).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eBitsLit w (natToBits[w] v))
+            case false => None
+        }
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarBits[w, w2] n h)
             case no(_) => None
@@ -1979,7 +1988,11 @@ def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
             case None => None
             case Some(x) => muxOf[hUInt w] x (toCoreUInt[w] tv) (toCoreUInt[w] fv)
         }
-        case literal(v) => Some (eUIntLit w (natToBits[w] v))
+        case literal(v) => Some (eUIntLit w (natToBits[w] v))        // Sized literal bridge (same zero-extension rule as toCoreBits).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eUIntLit w (natToBits[w] v))
+            case false => None
+        }
         case createWidth(n, w2) => match natDecEq w w2 {
             case yes(h) => Some (coreVarUInt[w, w2] n h)
             case no(_) => None
@@ -2054,7 +2067,11 @@ def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
             case None => None
             case Some(x) => muxOf[hBits w] x (toCoreBitsOp[w] tv) (toCoreBitsOp[w] fv)
         }
-        case literal(v) => Some (eBitsLit w (natToBits[w] v))
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))        // Sized literal bridge (same zero-extension rule as toCoreBits).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eBitsLit w (natToBits[w] v))
+            case false => None
+        }
         case createWidth(n, _) => Some (coreVar[hBits w] n)
         case createInWidth(n, _) => Some (coreVar[hBits w] n)
         case createOutWidth(n, _) => Some (coreVar[hBits w] n)

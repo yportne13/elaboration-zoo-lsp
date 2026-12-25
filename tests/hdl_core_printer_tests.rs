@@ -1667,3 +1667,58 @@ fn core_printer_falls_back_for_the_raw_legacy_counter_body() {
     assert!(seq.contains("assign wrap = (~cnt == 0);"), "legacy overflow shape lost: {seq}");
     assert!(seq.contains("cnt <= (cnt + 1);"), "legacy increment shape lost: {seq}");
 }
+
+/* ====================================================================
+ * sizedLiteral bridge: `lw'dv` fits the expected width exactly when
+ * `lw <= w` (zero extension). A literal WIDER than the expected carry stays
+ * None - truncation is a resize the typed node does not model. This is the
+ * RHS shape the compat desugar produces (`q <= 8'd0`).
+ * ==================================================================== */
+#[test]
+fn core_sized_literal_bridge_is_exact() {
+    let src = r#"def csB2s(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def csBits8(e: Expr): Boolean = match toCore[hBits 8] e {
+    case None => false
+    case Some(_) => true
+}
+def csBits8Op(e: Expr): Boolean = match toCoreBitsOp[8] e {
+    case None => false
+    case Some(_) => true
+}
+def csUInt8(e: Expr): Boolean = match toCore[hUInt 8] e {
+    case None => false
+    case Some(_) => true
+}
+def csRow(name: String, ok: Boolean): String = string_concat(name, string_concat("=", csB2s(ok)))
+println("CSLIT|")
+println(csRow("bits_exact", csBits8(sizedLiteral(0, 8))))
+println(csRow("bits_narrow", csBits8(sizedLiteral(3, 4))))
+println(csRow("bits_wider", csBits8(sizedLiteral(3, 16))))
+println(csRow("bitsop_narrow", csBits8Op(sizedLiteral(3, 4))))
+println(csRow("bitsop_wider", csBits8Op(sizedLiteral(3, 16))))
+println(csRow("uint_narrow", csUInt8(sizedLiteral(3, 4))))
+println(csRow("uint_wider", csUInt8(sizedLiteral(3, 16))))
+"#;
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(src, 0)
+        .expect("sized-literal micro-probe must elaborate");
+    let rows = out
+        .split("CSLIT|")
+        .nth(1)
+        .expect("CSLIT rows missing")
+        .trim()
+        .to_string();
+    let expected = [
+        "bits_exact=1",
+        "bits_narrow=1",
+        "bits_wider=0",
+        "bitsop_narrow=1",
+        "bitsop_wider=0",
+        "uint_narrow=1",
+        "uint_wider=0",
+    ]
+    .join("\n");
+    assert_eq!(rows, expected, "sized-literal bridge drifted: {out}");
+}
