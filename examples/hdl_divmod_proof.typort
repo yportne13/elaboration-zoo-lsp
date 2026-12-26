@@ -33,7 +33,7 @@ def divMod4Built: Option[CombCore] = lowerTopTree(divMod4.create.tree)
 def divMod4_lowers: Eq (divModIsSomeCore divMod4Built) true = rfl
 def divMod4Core: CombCore = match divMod4Built {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 
 // Whole-core contracts: for every environment the lowered combinational core

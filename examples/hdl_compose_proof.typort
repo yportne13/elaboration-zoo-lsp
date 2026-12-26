@@ -77,7 +77,7 @@ module composeLeaf {
 def composeLeafBuilt: Option[CombCore] = lowerTopTree(composeLeaf.create.tree)
 def composeLeafCore: CombCore = match composeLeafBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def composeLeaf_lowers: Eq (isSomeCore composeLeafBuilt) true = rfl
 
@@ -106,7 +106,7 @@ module composeMid {
 def composeMidBuilt: Option[CombCore] = lowerTopTree(composeMid.create.tree)
 def composeMidCore: CombCore = match composeMidBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def composeMid_lowers: Eq (isSomeCore composeMidBuilt) true = rfl
 
@@ -140,7 +140,7 @@ module composeTop {
 def composeTopBuilt: Option[CombCore] = lowerTopTree(composeTop.create.tree)
 def composeTopCore: CombCore = match composeTopBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def composeTop_lowers: Eq (isSomeCore composeTopBuilt) true = rfl
 
@@ -175,7 +175,7 @@ module composeWhen {
 def composeWhenBuilt: Option[CombCore] = lowerTopTree(composeWhen.create.tree)
 def composeWhenCore: CombCore = match composeWhenBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def composeWhen_lowers: Eq (isSomeCore composeWhenBuilt) true = rfl
 
@@ -215,7 +215,7 @@ module composeOp {
 def composeOpBuilt: Option[CombCore] = lowerTopTree(composeOp.create.tree)
 def composeOpCore: CombCore = match composeOpBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def composeOp_lowers: Eq (isSomeCore composeOpBuilt) true = rfl
 

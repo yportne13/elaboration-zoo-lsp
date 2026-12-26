@@ -31,7 +31,7 @@ module builderChildMux2 {
 def childBuilt: Option[CombCore] = lowerTopTree(builderChildMux2.create.tree)
 def childCore: CombCore = match childBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def child_lowers: Eq (isSomeCoreB childBuilt) true = rfl
 
@@ -54,7 +54,7 @@ def topBuilt: Option[CombCore] = lowerTopTree(builderTop.create.tree)
 def top_lowers: Eq (isSomeCoreB topBuilt) true = rfl
 def topCore: CombCore = match topBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def TopContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBoolB[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))
 def topSatisfies(env: CoreEnv): TopContract topCore env = childSatisfies (coreInstEnvByName topCore env "u")

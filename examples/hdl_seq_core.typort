@@ -39,9 +39,14 @@
 // 只当整寄存器次态（SeqNextBody.seqNextMemRead）。因此读打印在 always 块内（非阻塞
 // pre-edge 采样），不会被 ANF 提升成组合读，也不会被折叠成寄存器堆；声明按 legacy
 // 的 memDeclLine 逐字节打印；域里有复位端口时写口被 !reset 守卫（legacy 把所有
-// clocked line 放在 reset 的 else 分支里，I9）。case 37/38/39/39b 是正例；异步读
-// （case 23）、不可转写的写地址、表达式里的内存读、复位名使能（case 40/41/42）
-// 仍是逐字回退。
+// clocked line 放在 reset 的 else 分支里，I9）。case 37/38/39/39b 是正例。
+//
+// Stage B（设计 §5/§10，task-45）追加**异步（组合）读**：`readAsync` 是组合值，
+// 组合核心新增内存声明槽 + eMemRead 节点（读打成普通 `assign rd = ram[addr]`，
+// 绝不进 always 块），因此零寄存器模块也能由 clocked 写口撑起一个 SeqCore；
+// when 包裹的写口（12d）保留 wrapper 条件为独立 guard，打印成嵌套 `if`（legacy
+// 同样是两层）。case 23（flat 写 + 异步读）与 case 43（when 写 + 异步读）是正例；
+// SInt cell / Bool(w=1) cell / 多内存（case 44/45/46）仍是逐字回退。
 //
 // 运行：
 //   target/debug/l13a.exe check examples/hdl_seq_core.typort --full-prelude --json
@@ -401,9 +406,12 @@ def seqWidth1OutReg_lowers: Eq (seqIsSome seqWidth1OutRegCore) true = rfl
 println("=== seq-core: seqWidth1OutReg (1-bit width out-reg with init) ===")
 println(moduleTreeVLFromSeqCore(seqWidth1OutReg.create.tree))
 
-// --- 23. 回退：mem（createMem / memWrite / memRead）不在切片，整 module 逐字回退。 -------
+// --- 23. 正例（Stage B）：flat 写 + **异步读**（12b 的带时钟版本）。组合读由 CombCore
+//         拥有（`assign rd = ram[addr]`），clocked 写仍是 SeqMemWrite；模块没有寄存器，
+//         SeqCore 由写口支撑（seqHasClockedState）。读是组合的，永不进 always 块。
+//         文本与 legacy 只差 canonical 端口序 / def 逆序（语义逐字等价）。----------------
 
-module seqLegacyMem {
+module seqMemAsyncRead {
     input addr = UInt[2]
     input d = UInt[4]
     input en = Bool
@@ -413,11 +421,12 @@ module seqLegacyMem {
     let rd = ram.readAsync(addr)
     out := rd
 }
-def seqLegacyMemCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMem.create.tree.data))
-def seqLegacyMem_rejected: Eq (seqIsSome seqLegacyMemCore) false = rfl
-def seqLegacyMem_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMem.create.tree)) (moduleTreeVL(seqLegacyMem.create.tree))) true = rfl
-println("=== seq-core: seqLegacyMem (mem -> legacy fallback) ===")
-println(moduleTreeVLFromSeqCore(seqLegacyMem.create.tree))
+def seqMemAsyncReadCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemAsyncRead.create.tree.data))
+def seqMemAsyncRead_lowers: Eq (seqIsSome seqMemAsyncReadCore) true = rfl
+println("=== seq-core: seqMemAsyncRead (Stage B: async read + clocked write, zero registers) ===")
+println(moduleTreeVLFromSeqCore(seqMemAsyncRead.create.tree))
+println("=== seq-core: seqMemAsyncRead (legacy reference text for the same tree) ===")
+println(moduleTreeVL(seqMemAsyncRead.create.tree))
 
 // --- 24. 回退：部分写的 RHS 宽度与位段不匹配。自然的 `r.slice[2,1] := y` 在 surface
 //         上就过不了宽度转换，所以这里手工构造 regAssign(partsel(r, 2, 1), y)，y 是
@@ -844,3 +853,77 @@ def seqLegacyMemRstEnable_rejected: Eq (seqIsSome seqLegacyMemRstEnableCore) fal
 def seqLegacyMemRstEnable_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemRstEnable.create.tree)) (moduleTreeVL(seqLegacyMemRstEnable.create.tree))) true = rfl
 println("=== seq-core: seqLegacyMemRstEnable (reset-named write enable -> legacy fallback) ===")
 println(moduleTreeVLFromSeqCore(seqLegacyMemRstEnable.create.tree))
+// --- 43. 正例（Stage B, 12d）：when 包裹的写口 + 异步读。wrapper 条件是写口自己的
+//         `guard`，打印成嵌套 `if`（legacy 同样是两层 `if (en)`）；零寄存器 SeqCore。
+//         注意：这是**两个真实守卫**（when 条件 + memWrite 使能），绝不能折成一个 &&。----
+
+module seqMemWhenWriteAsync {
+    input addr = UInt[4]
+    input d = UInt[4]
+    input en = Bool
+    output out = UInt[4]
+    let ram = memUInt(4, 8)
+    when en {
+        ram.write(addr, d, en)
+    }
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+def seqMemWhenWriteAsyncCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqMemWhenWriteAsync.create.tree.data))
+def seqMemWhenWriteAsync_lowers: Eq (seqIsSome seqMemWhenWriteAsyncCore) true = rfl
+println("=== seq-core: seqMemWhenWriteAsync (Stage B 12d: when-gated write, nested guards) ===")
+println(moduleTreeVLFromSeqCore(seqMemWhenWriteAsync.create.tree))
+println("=== seq-core: seqMemWhenWriteAsync (legacy reference text for the same tree) ===")
+println(moduleTreeVL(seqMemWhenWriteAsync.create.tree))
+
+// --- 44. 回退负例：SInt cell 的异步读。`createMem` 只带宽度，cell kind 没有进模型；
+//         hSInt 目标被 coreMemCellFits 拒绝（Stage A/Stage B 都只收 hBits 目标）。--------
+
+module seqLegacyMemSIntAsync {
+    input addr = UInt[2]
+    output out = SInt[4]
+    let ram = memSInt(4, 4)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+def seqLegacyMemSIntAsyncCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemSIntAsync.create.tree.data))
+def seqLegacyMemSIntAsync_rejected: Eq (seqIsSome seqLegacyMemSIntAsyncCore) false = rfl
+def seqLegacyMemSIntAsync_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemSIntAsync.create.tree)) (moduleTreeVL(seqLegacyMemSIntAsync.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemSIntAsync (SInt cell async read -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemSIntAsync.create.tree))
+
+// --- 45. 回退负例：1-bit（Bool）cell。createMem 只带宽度 ⇒ Bool 与 Bits[1] 在声明节点
+//         不可区分（trap T10）；cell width >= 2 的规则拒绝它，绝不猜声明形状。-----------
+
+module seqLegacyMemBoolAsync {
+    input addr = UInt[2]
+    output out = Bool
+    let ram = memBool(4)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+def seqLegacyMemBoolAsyncCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemBoolAsync.create.tree.data))
+def seqLegacyMemBoolAsync_rejected: Eq (seqIsSome seqLegacyMemBoolAsyncCore) false = rfl
+def seqLegacyMemBoolAsync_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemBoolAsync.create.tree)) (moduleTreeVL(seqLegacyMemBoolAsync.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemBoolAsync (Bool (w=1) cell async read -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemBoolAsync.create.tree))
+
+// --- 46. 回退负例：一个模块里两个内存。Stage B 的组合核心只接受一个内存声明（第二个
+//         createMem 让 builder supported=false），绝不猜多内存声明段。---------------------
+
+module seqLegacyMemMultiAsync {
+    input addr = UInt[2]
+    output a = UInt[4]
+    output b = UInt[4]
+    let ramA = memUInt(4, 4)
+    let ra = ramA.readAsync(addr)
+    a := ra
+    let ramB = memUInt(4, 4)
+    let rb = ramB.readAsync(addr)
+    b := rb
+}
+def seqLegacyMemMultiAsyncCore: Option[SeqCore] = lowerSeqCore(headModuleDef(seqLegacyMemMultiAsync.create.tree.data))
+def seqLegacyMemMultiAsync_rejected: Eq (seqIsSome seqLegacyMemMultiAsyncCore) false = rfl
+def seqLegacyMemMultiAsync_fallsBack: Eq (str_eq (moduleTreeVLFromSeqCore(seqLegacyMemMultiAsync.create.tree)) (moduleTreeVL(seqLegacyMemMultiAsync.create.tree))) true = rfl
+println("=== seq-core: seqLegacyMemMultiAsync (two memories -> legacy fallback) ===")
+println(moduleTreeVLFromSeqCore(seqLegacyMemMultiAsync.create.tree))

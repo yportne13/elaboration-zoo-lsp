@@ -69,7 +69,7 @@ def adderCore[w: Nat]: CombCore =
         lcons(CoreSig.mk("b", hBits w, dIn),
         lcons(CoreSig.mk("s", hBits w, dOut), lnil))),
         lcons(CoreDef.mk("s", hBits w, adderRhs[w]), lnil),
-        lnil)
+        lnil, lnil)
 
 def bitsOfVal[w: Nat](v: HVal (hBits w)): Vec[Boolean] w = match v {
     case vBits(_, bits) => bits
@@ -125,7 +125,7 @@ def adderLitCore[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): CombCore =
     CombCore.mk("adderLit",
         lcons(CoreSig.mk("s", hBits w, dOut), lnil),
         lcons(CoreDef.mk("s", hBits w, adderLitRhs[w] a b), lnil),
-        lnil)
+        lnil, lnil)
 
 def envEmpty: CoreEnv = t => name => zeroVal t
 
@@ -170,7 +170,7 @@ def mux2Core[w: Nat]: CombCore =
         lcons(CoreSig.mk("b", hBits w, dIn),
         lcons(CoreSig.mk("y", hBits w, dOut), lnil)))),
         lcons(CoreDef.mk("y", hBits w, mux2Rhs[w]), lnil),
-        lnil)
+        lnil, lnil)
 
 // Mirror the evaluator's stuck match on the env sel value (then bitsOfVal).
 def mux2Pick[w: Nat](env: CoreEnv): HVal (hBits w) =

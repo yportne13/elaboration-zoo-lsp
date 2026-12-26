@@ -186,6 +186,13 @@ struct SeqMemWrite {
     addr: CoreBox
     data: CoreBox
     enable: Option[TExpr hBool]
+    /// Stage B: the enclosing `when` wrapper's complete flat condition when the
+    /// write statement arrived as `when(cond, memWrite(...), None)` (12d). The
+    /// printer nests it as its OWN `if`, so a when-gated write keeps legacy's
+    /// nested guard structure (`if (cond) begin <enable-guarded line> end`)
+    /// instead of folding two real guards into one `&&`. `None` for a flat
+    /// write (12a). This is a real condition, never re-derived or merged.
+    guard: Option[TExpr hBool]
 }
 
 /// The next value of one state variable. A memory read can ONLY be a whole
@@ -787,6 +794,22 @@ def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
     }
 }
 
+/// True for the generated when-wrapped memory write shape
+/// `when(flatCond, memWrite(mem, addr, data, enable), None)` (12d): the when
+/// context wraps exactly ONE statement, so this is the only when node those
+/// memory passes accept. Any other `when` (comb when, else-branch) keeps the
+/// old classification and rejects the module.
+def seqMemWriteWhen(e: Expr): Boolean = match e {
+    case when(_, body, elseBody) => match elseBody {
+        case Some(_) => false
+        case None => match body {
+            case memWrite(_, _, _, _) => true
+            case _ => false
+        }
+    }
+    case _ => false
+}
+
 /// Statements that are outside Seq-0/Seq-1 even though they are not register
 /// declarations. Rejecting one rejects the whole module (None), never a
 /// partial lowering. `switch`/`block` are statement-sequence forms whose
@@ -800,7 +823,9 @@ def seqScanRegDecl(md: ModuleDef, e: Expr): SeqRegScan = match e {
 /// (Stage A), consumed by the memory passes; only a memory statement those
 /// passes cannot model rejects the module.
 def seqStmtRejected(e: Expr): Boolean = match e {
-    case when(_, _, _) => true
+    // Stage B: a when wrapping EXACTLY one memWrite with no else branch is a
+    // state statement (the memory passes own it), not a slice-outsider.
+    case when(_, _, _) => seqNot(seqMemWriteWhen(e))
     case regAssignCd(_, _, _) => true
     case bbMarkerExpr(_, _) => true
     case instance(_, _) => true
@@ -926,7 +951,10 @@ def seqCombStep(c: CoreCtl, e: Expr): CoreCtl = match seqRegDeclName(e) {
                 case regAssign(_, _) => c
                 case when(_, _, _) => match seqClockWhen e {
                     case true => c
-                    case false => coreRecordStmt(c, e)
+                    case false => match seqMemWriteWhen e {
+                        case true => c
+                        case false => coreRecordStmt(c, e)
+                    }
                 }
                 case _ => coreRecordStmt(c, e)
             }
@@ -939,16 +967,29 @@ def seqCombFold(es: List[Expr], c: CoreCtl): CoreCtl = match es {
     case lcons(e, t) => seqCombFold(t, seqCombStep(c, e))
 }
 
+/// Stage-B bridge from the SeqCore memory table to the comb core's: the seq
+/// path owns its memory declarations in `SeqCore.mems` (Stage A); the comb
+/// part only needs them to VALIDATE and to accept its async-read defs, so the
+/// same declarations are seeded into the comb replay and exposed on the
+/// CombCore. Both lists are built from the same `seqScanMems` result, so they
+/// cannot diverge (seqCombMemsAgree re-checks that at print time).
+def seqCoreMemOf(m: SeqMem): CoreMem = CoreMem.mk(m.name, m.words, m.width)
+def seqCoreMems(mems: List[SeqMem], acc: List[CoreMem]): List[CoreMem] = match mems {
+    case lnil => acc
+    case lcons(m, t) => seqCoreMems t (lcons (seqCoreMemOf m) acc)
+}
+
 /// Candidate comb core of the module: replay the comb-only statements and
 /// expose the builder's sigs/defs. A supported=false state, any leftover when
 /// frame (defensive: non-clocked whens are rejected earlier) or any instance
 /// rejects the module. The result is NOT validated yet; seqCoreValid runs the
 /// full check.
-def seqCombOf(md: ModuleDef, es: List[Expr]): Option[CombCore] =
-    let c = seqCombFold(es, emptyCoreCtl);
+def seqCombOf(md: ModuleDef, es: List[Expr], mems: List[SeqMem]): Option[CombCore] =
+    let seed = CoreCtl.mk(true, lnil, lnil, lnil, lnil, (seqCoreMems mems lnil));
+    let c = seqCombFold(es, seed);
     let ok = c.supported && seqListEmpty(c.frames) && seqListEmpty(c.insts) && seqNamesUnique(seqAssignLhsNames(es, lnil));
     match ok {
-        case true => Some (CombCore.mk(md.name, c.sigs, (coreDefsOfMap c.cur), lnil))
+        case true => Some (CombCore.mk(md.name, c.sigs, (coreDefsOfMap c.cur), lnil, c.mems))
         case false => None
     }
 
@@ -1073,9 +1114,12 @@ def seqUpdScanWhen(mems: List[SeqMem], regs: List[SeqReg], cond: Expr, body: Exp
 /// assertion falls through to the `seqNotUpd` default for the same reason.
 def seqUpdScan(mems: List[SeqMem], regs: List[SeqReg], e: Expr): SeqUpdScan = match e {
     case regAssign(lhs, rhs) => seqUpdScanPlain mems regs lhs rhs
-    case when(cond, body, elseBody) => match seqSimAssertion e {
+    case when(cond, body, elseBody) => match seqMemWriteWhen e {
         case true => seqNotUpd
-        case false => seqUpdScanWhen mems regs cond body elseBody
+        case false => match seqSimAssertion e {
+            case true => seqNotUpd
+            case false => seqUpdScanWhen mems regs cond body elseBody
+        }
     }
     case _ => seqNotUpd
 }
@@ -1356,37 +1400,64 @@ def seqMemEnableOf(cd: ClockDomain, mem: SeqMem, data: CoreBox, en: Expr): Optio
 
 /// Finish one write after its address converted: convert the data at its
 /// natural type, check the cell width and the enable.
-def seqMemWriteFinish(md: ModuleDef, mem: SeqMem, n: String, ab: CoreBox, d: Expr, en: Expr): Option[SeqMemWrite] =
+def seqMemWriteFinish(md: ModuleDef, mem: SeqMem, n: String, ab: CoreBox, d: Expr, en: Expr, guard: Option[TExpr hBool]): Option[SeqMemWrite] =
     match toCoreAny d {
         case None => None
         case Some(db) => match seqMemEnableOf md.cd mem db en {
             case None => None
-            case Some(eb) => Some (SeqMemWrite.mk(n, ab, db, eb))
+            case Some(eb) => Some (SeqMemWrite.mk(n, ab, db, eb, guard))
         }
     }
 
 /// Build one SeqMemWrite from a FLAT `memWrite(mem, addr, data, enable)`
-/// statement (12a). A when-wrapped write (12d) is rejected one layer earlier
-/// by the statement scan (design §4.7.3, Stage C).
-def seqMemWriteOf(md: ModuleDef, mems: List[SeqMem], memExpr: Expr, a: Expr, d: Expr, en: Expr): Option[SeqMemWrite] =
+/// statement (12a), or from the when-wrapped shape (12d) when `guard` carries
+/// the wrapper condition. The enable, data, address and cell-width rules are
+/// identical in both forms; only the extra `if` differs.
+def seqMemWriteOf(md: ModuleDef, mems: List[SeqMem], memExpr: Expr, a: Expr, d: Expr, en: Expr, guard: Option[TExpr hBool]): Option[SeqMemWrite] =
     match seqMemNodeName memExpr {
         case None => None
         case Some(n) => match seqMemFind mems n {
             case None => None
             case Some(mem) => match toCoreAny a {
                 case None => None
-                case Some(ab) => seqMemWriteFinish md mem n ab d en
+                case Some(ab) => seqMemWriteFinish md mem n ab d en guard
             }
         }
     }
+
+/// One when-wrapped write (12d): `when(cond, memWrite(mem, addr, data, en), None)`.
+/// The wrapper condition converts through the same `seqCondOf` the register
+/// whens use and is kept as the write's `guard`; an else-branch or any other
+/// body is outside this shape (None -> reject/fallback, never guessed).
+def seqMemWriteWhenOf(md: ModuleDef, mems: List[SeqMem], e: Expr): Option[SeqMemWrite] = match e {
+    case when(cond, body, elseBody) => match elseBody {
+        case Some(_) => None
+        case None => match body {
+            case memWrite(m, a, d, en) => match seqCondOf cond {
+                case None => None
+                case Some(g) => seqMemWriteOf md mems m a d en (Some g)
+            }
+            case _ => None
+        }
+    }
+    case _ => None
+}
 
 /// Pass 1: collect the FLAT memory write ports in SOURCE order (I3/T5).
 def seqScanMemWrites(es: List[Expr], md: ModuleDef, mems: List[SeqMem], acc: List[SeqMemWrite]): Option[List[SeqMemWrite]] = match es {
     case lnil => Some (list_reverse acc)
     case lcons(e, t) => match e {
-        case memWrite(m, a, d, en) => match seqMemWriteOf(md, mems, m, a, d, en) {
+        case memWrite(m, a, d, en) => match seqMemWriteOf(md, mems, m, a, d, en, None) {
             case None => None
             case Some(w) => seqScanMemWrites(t, md, mems, lcons w acc)
+        }
+        // Stage B: the generated when-wrapped write shape (12d).
+        case when(_, _, _) => match seqMemWriteWhen e {
+            case false => seqScanMemWrites(t, md, mems, acc)
+            case true => match seqMemWriteWhenOf(md, mems, e) {
+                case None => None
+                case Some(w) => seqScanMemWrites(t, md, mems, lcons w acc)
+            }
         }
         case _ => seqScanMemWrites(t, md, mems, acc)
     }
@@ -1686,6 +1757,26 @@ def seqNextRefsDeclared(regs: List[SeqReg], sigs: List[CoreSig], nexts: List[Seq
 /// V3 comb checks: well-formed sigs/defs, typed defs, references bounded by
 /// sigs ∪ register names, acyclic, no instances. The acyclicity fuel is
 /// succ(#defs), exactly as lowerValidatedCore uses it.
+/// Both memory tables are built from ONE `seqScanMems` result (the seq path owns
+/// the declarations in `SeqCore.mems`, the comb part carries a converted copy for
+/// validation/self-consistency). Cross-check them anyway so a hand-built SeqCore
+/// can never print a comb read whose memory the printer does not declare.
+def seqMemsAgreeOne(m: CoreMem, mems: List[SeqMem]): Boolean = match seqMemFind mems m.name {
+    case None => false
+    case Some(sm) => (seqNatEq m.words sm.words) && (seqNatEq m.width sm.width)
+}
+def seqCombMemsAgree(ms: List[CoreMem], mems: List[SeqMem]): Boolean = match ms {
+    case lnil => true
+    case lcons(m, t) => (seqMemsAgreeOne m mems) && (seqCombMemsAgree t mems)
+}
+def seqMemsHaveCore(mems: List[SeqMem], cs: List[CoreMem]): Boolean = match mems {
+    case lnil => true
+    case lcons(m, t) => match coreMemFind cs m.name {
+        case None => false
+        case Some(cm) => (seqNatEq m.words cm.words) && ((seqNatEq m.width cm.width) && (seqMemsHaveCore t cs))
+    }
+}
+
 def seqCombOK(S: SeqCore): Boolean =
     let sigs = S.comb.sigs;
     let defs = S.comb.defs;
@@ -1727,7 +1818,7 @@ def seqWriteEnableOK(cd: ClockDomain, sigs: List[CoreSig], regs: List[SeqReg], e
 /// and address/data/enable only read declared names.
 def seqMemWriteSourcesOK(cd: ClockDomain, mems: List[SeqMem], sigs: List[CoreSig], regs: List[SeqReg], w: SeqMemWrite): Boolean = match seqMemFind mems w.mem {
     case None => false
-    case Some(mem) => (seqMemDataOK mem w.data) && (seqRefNamesOK sigs regs (coreBoxReads w.addr)) && (seqRefNamesOK sigs regs (coreBoxReads w.data)) && (seqWriteEnableOK cd sigs regs w.enable)
+    case Some(mem) => (seqMemDataOK mem w.data) && (seqRefNamesOK sigs regs (coreBoxReads w.addr)) && (seqRefNamesOK sigs regs (coreBoxReads w.data)) && (seqWriteEnableOK cd sigs regs w.enable) && (seqWriteEnableOK cd sigs regs w.guard)
 }
 
 def seqMemWritesOK(cd: ClockDomain, mems: List[SeqMem], sigs: List[CoreSig], regs: List[SeqReg], ws: List[SeqMemWrite]): Boolean = match ws {
@@ -1760,9 +1851,20 @@ def seqNextsBodyOK(mems: List[SeqMem], regs: List[SeqReg], nexts: List[SeqNext])
 /// The printer entry's own validation (design §2.7 V1-V4/V6): never trust a
 /// caller-built SeqCore, never print a half-validated one.
 def seqCoreValid(S: SeqCore): Boolean =
-    seqRegsDisjoint(S.regs, S.comb.sigs) && seqRegsSingleDomain(S.regs, S.cd) && seqNextsTargetOK(S.next, S.regs) && seqRegsCovered(S.regs, S.next) && seqNot(seqSigNamesReserved(S.comb.sigs, S.cd)) && seqNot(seqRegNamesReserved(S.regs, S.cd)) && seqDefReadsClean(S.comb.defs, S.comb.sigs, S.cd) && seqNextReadsClean(S.next, S.comb.sigs, S.cd) && (seqNextRefsDeclared S.regs S.comb.sigs S.next) && (seqCombOK S) && (seqMemsDeclOK S.mems) && (seqMemsDisjoint S.mems S.comb.sigs S.regs) && (seqNot (seqMemNamesReserved S.mems S.cd)) && (seqMemWritesOK S.cd S.mems S.comb.sigs S.regs S.mwrite) && (seqNextsBodyOK S.mems S.regs S.next)
+    seqRegsDisjoint(S.regs, S.comb.sigs) && seqRegsSingleDomain(S.regs, S.cd) && seqNextsTargetOK(S.next, S.regs) && seqRegsCovered(S.regs, S.next) && seqNot(seqSigNamesReserved(S.comb.sigs, S.cd)) && seqNot(seqRegNamesReserved(S.regs, S.cd)) && seqDefReadsClean(S.comb.defs, S.comb.sigs, S.cd) && seqNextReadsClean(S.next, S.comb.sigs, S.cd) && (seqNextRefsDeclared S.regs S.comb.sigs S.next) && (seqCombOK S) && (seqMemsDeclOK S.mems) && (seqMemsDisjoint S.mems S.comb.sigs S.regs) && (seqNot (seqMemNamesReserved S.mems S.cd)) && (seqMemWritesOK S.cd S.mems S.comb.sigs S.regs S.mwrite) && (seqNextsBodyOK S.mems S.regs S.next) && (coreBaseValid S.comb) && (seqCombMemsAgree S.comb.mems S.mems) && (seqMemsHaveCore S.mems S.comb.mems)
 
 // ---------- lowering ----------
+/// A SeqCore may own ZERO registers when it owns at least one clocked memory
+/// write (Stage B, 12d: `when en { ram.write(...) }` plus an async read and no
+/// register). It never owns nothing: a module with no clocked content stays on
+/// the comb printer / legacy path (seqHasClockedState).
+def seqHasClockedState(regs: List[SeqReg], ws: List[SeqMemWrite]): Boolean = match regs {
+    case lcons(_, _) => true
+    case lnil => match ws {
+        case lnil => false
+        case lcons(_, _) => true
+    }
+}
 
 /// Assemble the core, checking the update bookkeeping first: every gathered
 /// update names a register (enforced by seqUpdOf) and every register has at
@@ -1770,14 +1872,18 @@ def seqCoreValid(S: SeqCore): Boolean =
 /// several, which the fold merges into one equation). The final struct is run
 /// through seqCoreValid so a partially-valid lowering is never returned.
 def seqAssembleCore(md: ModuleDef, comb: CombCore, regs: List[SeqReg], mems: List[SeqMem], body: List[SeqUpd], rsts: List[SeqRstVal], ws: List[SeqMemWrite]): Option[SeqCore] =
-    let hasRst = (seqAnyInit regs) || (seqNot (seqRstValsEmpty rsts));
-    match seqBuildNexts(regs, body, hasRst, rsts, lnil) {
-        case None => None
-        case Some(nexts) =>
-            let S: SeqCore = SeqCore.mk(md.name, md.cd, comb, regs, nexts, mems, ws);
-            match seqCoreValid S {
-                case true => Some S
-                case false => None
+    match seqHasClockedState regs ws {
+        case false => None
+        case true =>
+            let hasRst = (seqAnyInit regs) || (seqNot (seqRstValsEmpty rsts));
+            match seqBuildNexts(regs, body, hasRst, rsts, lnil) {
+                case None => None
+                case Some(nexts) =>
+                    let S: SeqCore = SeqCore.mk(md.name, md.cd, comb, regs, nexts, mems, ws);
+                    match seqCoreValid S {
+                        case true => Some S
+                        case false => None
+                    }
             }
     }
 
@@ -1790,7 +1896,7 @@ def seqAssemble(md: ModuleDef, comb: CombCore, regs: List[SeqReg], mems: List[Se
         }
     }
 
-def seqLowerParts(md: ModuleDef, es: List[Expr], regs: List[SeqReg], mems: List[SeqMem]): Option[SeqCore] = match seqCombOf(md, es) {
+def seqLowerParts(md: ModuleDef, es: List[Expr], regs: List[SeqReg], mems: List[SeqMem]): Option[SeqCore] = match seqCombOf(md, es, mems) {
     case None => None
     case Some(comb) => match seqScanMemWrites(es, md, mems, lnil) {
         case None => None
@@ -1801,14 +1907,12 @@ def seqLowerParts(md: ModuleDef, es: List[Expr], regs: List[SeqReg], mems: List[
     }
 }
 
+
 def seqLowerWith(md: ModuleDef, es: List[Expr]): Option[SeqCore] = match seqScanRegs(md, es, lnil) {
     case None => None
-    case Some(regs) => match regs {
-        case lnil => None
-        case lcons(_, _) => match seqScanMems(es, lnil) {
-            case None => None
-            case Some(mems) => seqLowerParts(md, es, regs, mems)
-        }
+    case Some(regs) => match seqScanMems(es, lnil) {
+        case None => None
+        case Some(mems) => seqLowerParts(md, es, regs, mems)
     }
 }
 
@@ -2010,15 +2114,27 @@ def seqVMemGuard(cd: ClockDomain, hasRst: Boolean, en: Option[TExpr hBool]): Opt
 def seqVMemAssignText(indent: String, mem: String, addr: String, data: String): String =
     cvCat7(indent, mem, "[", addr, "] <= ", data, ";\n")
 
-/// One memory write in the always body, in SOURCE order (I3/T5/T6):
-///     if (<guard>) begin
-///       mem[addr] <= data;
-///     end
-/// or the bare `    mem[addr] <= data;\n` when no guard is needed.
-def seqVMemWriteLine(cd: ClockDomain, hasRst: Boolean, w: SeqMemWrite): Option[String] = match seqVMemGuard cd hasRst w.enable {
+/// The enable/reset part of one write line (Stage A text unchanged): guardless
+/// bare line, or `if (<reset+enable guard>) begin <assign> end`.
+def seqVMemWriteBody(cd: ClockDomain, hasRst: Boolean, w: SeqMemWrite): Option[String] = match seqVMemGuard cd hasRst w.enable {
     case None => Some (seqVMemAssignText "    " w.mem (coreBoxVL w.addr) (coreBoxVL w.data))
     case Some(g) => Some (cvCat4("    if (", g, ") begin\n", (cvCat2((seqVMemAssignText "      " w.mem (coreBoxVL w.addr) (coreBoxVL w.data)), "    end\n"))))
 }
+
+/// One write line. A when-gated write (12d, `guard = Some`) is printed with the
+/// wrapper as its OWN nested `if` around the enable line - legacy nests the two
+/// guards the same way (`if (cond) begin` then `if (en) begin`), so the two real
+/// guards stay apart and are never folded into one `&&` expression. The nesting
+/// is semantic: both guards must hold, and the enable still drops its own guard
+/// only when it is the literal 1 (seqVMemGuardless).
+def seqVMemWriteLine(cd: ClockDomain, hasRst: Boolean, w: SeqMemWrite): Option[String] = match w.guard {
+    case None => seqVMemWriteBody cd hasRst w
+    case Some(g) => match seqVMemWriteBody cd hasRst w {
+        case None => None
+        case Some(inner) => Some (cvCat4("    if (", (cirCondVL g), ") begin\n", (cvCat2(inner, "    end\n"))))
+    }
+}
+
 
 /// Every write line, in source order.
 def seqVMemWriteLines(cd: ClockDomain, hasRst: Boolean, ws: List[SeqMemWrite], acc: String): Option[String] = match ws {

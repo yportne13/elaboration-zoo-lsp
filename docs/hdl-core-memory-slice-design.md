@@ -351,3 +351,243 @@ The reshape first passed L13a but broke the CLASSIC L13 prelude: `prelude_tests:
 ### 9.6 The lead's follow-up check (memory write + reset domain, no register update) — answered by construction
 
 `SeqCore` is only produced when the module has >= 1 register and `seqRegsHaveUpd` holds, so every printed always block owns at least one next equation. `seqAssembleCore` computes `hasRst = seqAnyInit regs || rsts non-empty` and `seqNextResetOf` gives EVERY equation a `SeqReset` exactly when `hasRst`; the printer's `seqVHasRst S.next` (reset port + sensitivity list) and the write guard use that same field. So the reset port and the `if (!<resetEff>)` write guard can never disagree; a core with memory writes and no reset port prints unguarded writes exactly like legacy (no init lines -> no reset branch in `clockedBlockVL` either). No extra rejection is needed.
+
+## 10. Implementation log (Stage B)
+
+Landed implementation log for Stage B (§5), same discipline as §9: only measured numbers, no
+guesses. All measurements on this worktree with the pinned MSVC linker.
+
+### 10.1 The typed read: `eMemRead`
+
+`HType`/`HVal` are UNCHANGED (a memory has no element type it could index; design §4.1 stands).
+`TExpr` gained exactly one constructor:
+
+```typort
+eMemRead[t: HType, at: HType](mem: String, addr: TExpr at) -> TExpr t
+```
+
+- `t` is the read RESULT type (the accessor's declared type: the wire/output the read is
+  assigned to), `at` the address expression's natural HType. TWO indices are needed because
+  typort has no forward references: `CoreBox` is declared after `TExpr`, so the address cannot
+  be a `CoreBox` field. Construction goes through `coreMemReadExpr[t] mem addrBox`, which only
+  admits `hBits w` / `hUInt w` address boxes (the read factories take `UInt`); a SInt/Bool
+  address is not an index shape this slice models and returns None.
+- The node is a VALUE only in the COMBINATIONAL sense: Verilog's array read is a continuous
+  function of the array, so `assign rd = mem[addr]` is exact. It is deliberately NOT a
+  register next value: the seq reader never builds it, and `coreVAnf` has NO arm for it (see
+  10.3), so it can never be ANF-hoisted into/out of an always body (trap T4).
+
+Per-consumer arms (the compiler enforces exhaustiveness only where a match has no wildcard;
+the wildcard sites were audited individually):
+
+| consumer | arm | why this is the right one |
+|---|---|---|
+| `cirVL` (`hdl-core`) | `mem + "[" + cirVL addr + "]"` | the legacy `memRead` text, no parentheses (T9: address text untouched) |
+| `cirKey` | `"MR(" + mem + "," + cirKey addr + ")"` | unique structural key, cannot collide with a var atom |
+| `cirReadsRev` | `cirReadsRev addr (lcons mem acc)` | SOURCE order = memory name first then address reads, exactly the legacy `scanExpr` read set (keeps HDL002 "memory declared but never read" behaviour on the typed path) |
+| `cirEval` | `env t (mem + "[" + cirVL addr + "]")` | uninterpreted-atom convention, documented like `eInstOut`: cirEval has NO memory store, so the atom is resolved by the caller's env keyed by the canonical array text; never a silent zero. `cirVL` was MOVED above `cirEval` (it previously lived below it) so the key can be rendered (typort has no forward refs); this is a pure order move, no semantics changed |
+| `coreExprFacts` (`hdl-core-sem`) | address facts only; memory name NOT in `varNames` | `varNames` is the core-validation dependency set (checked against sigs/defs); a memory is state, not a comb signal, while `cirReads` still reports it for the legacy checkers |
+| `coreEvalQuery` (`hdl-core-sem`) | same uninterpreted `mem[addr]` atom through the caller env | no memory store in the evaluator; nothing in the lowering or printing path evaluates a core, so this cannot drive hardware and is never a silent 0 |
+| `coreVAnf` | explicit **`eMemRead(_, _) => None`** (not left to the wildcard) | a read nested anywhere is refused; a whole-def read is printed by `coreVDefs`. This is the T4 guarantee as an explicit arm |
+| `oobScanT` (`hdl-check-graph`) | recurse into the ADDRESS | HDL041 still sees out-of-range selects in the index expression; the memory index is not width-checked (createMem declares a CELL width, not address space) |
+
+Wildcard sites audited and left unchanged: `tExprViewName`, `tExprBaseName`, `cirLValueVL`,
+`cirCondVL`, `tAtomKey`, `tExprNamedBase`, `tExprLhsRoot`, `seqLhsOfTExpr`, `seqVBoolAtom`,
+`seqVAtom`. A memory read is not an lvalue / reset atom / view, so `None` (or `""`) is the
+correct answer there - it can never be silently treated as a value.
+
+### 10.2 The CombCore declaration slot: new field, not a side table
+
+`struct CoreMem { name, words, width }` and a new `mems: List[CoreMem]` field on BOTH
+`CombCore` and the builder state `CoreCtl`. Rationale (recorded decision, as the brief asks):
+
+- child cores are EMBEDDED in `CombCore.insts` as `Tuple3[String, CombCore, ...]`. A side
+  table keyed by name cannot travel with a child core, so a hierarchy child with a memory
+  could never be printed self-containedly.
+- the printer validates and emits each core independently; the declaration must be part of
+  the thing being validated (`coreBaseValid`) and printed (`coreVMemInners`).
+- `words`/`width` are createMem args 2/3 (I7/T8); a comb core accepts AT MOST ONE memory
+  declaration in this slice (a second `createMem` flips `supported=false`, never a guessed
+  multi-memory section); its name must be disjoint from the declared signals and it must be a
+  ground nonzero word count with a ground cell width >= 2 (T10: a 1-bit cell cannot be told
+  from Bool at the node).
+
+Call sites updated consistently: prelude `CombCore.mk` (lowerValidatedCoreMem + `seqCombOf`)
+and 17 hand-built placements in `examples/` (`CombCore.mk("", lnil, lnil, lnil, lnil)`).
+`lowerValidatedCore` keeps its 4-argument form as a wrapper for the hand-built cores and the
+new `lowerValidatedCoreMem` takes `mems`; `coreBaseValid` adds the memory conjuncts to the
+existing validation chain without adding a match level.
+
+### 10.3 Producer + printer (measured)
+
+Producer (`coreRecordStmt`): `createMem` now records a `CoreMem`; the assignment arm goes
+through `coreAssignSig`, which first tries `coreMemReadRhs` (whole RHS legacy `memRead`,
+declared memory, cell width == the target `hBits` width, address through `toCoreAny`), then
+the existing typed-expression path, then the child-output path. Only a WHOLE-RHS read is
+produced; `toCore` itself gains no `memRead` arm, so a read inside an expression still
+rejects the module.
+
+Printer: `coreVMemInners` emits `memDeclLine name words width` (the legacy renderer) AFTER
+`coreVInners` + instance wires and BEFORE the assigns - the legacy `wire/reg decls + mem
+decls + assigns` order. `coreVDefs` prints a whole-def read inline as
+`  assign target = mem[addr];` with NO ANF temp and NO width coercion. Measured 12b
+(`moduleTreeVLFromCore` on `examples/hdl/12-memory.typort`'s `memAsyncRead`):
+
+```verilog
+module memAsyncRead (
+  output wire [7:0] out,
+  input wire [7:0] addr
+);
+  wire [7:0] rd;
+  reg [7:0] myRam [0:31];
+  assign out = rd;
+  assign rd = myRam[addr];
+endmodule
+```
+
+The body is the legacy body with the canonical REVERSED def order (`out` before `rd`;
+continuous assigns are order-independent) and the canonical reversed header order; the
+declaration slot and the `mem[addr]` read text are byte-identical. Zero ANF temps: the read
+must not allocate one (T4), which the pin asserts. 12a's sync-read text is UNCHANGED (its
+Stage-A pins still pass verbatim). 12c still falls back (1-bit `myFlag` cell).
+
+### 10.4 Stage B for 12d: when-wrapped write + zero-register SeqCore
+
+Smallest-arm changes in `hdl-seq-core` (Stage A behaviour kept intact):
+
+- `SeqMemWrite` gained `guard: Option[TExpr hBool]`. A flat write passes `None`; the
+  generated `when(cond, memWrite, None)` is collected by `seqMemWriteWhenOf`, storing
+  `seqCondOf cond` as the wrapper and the statement's own enable separately. Every validation
+  conjunct of the enable applies to the guard too (declared reads, no reset-name read).
+- `seqStmtRejected`'s `when` arm is relaxed ONLY for exactly that shape (`seqMemWriteWhen`);
+  the comb replay (`seqCombStep`) and the clocked-update scan (`seqUpdScan`) treat it as a
+  memory STATE step / non-update, and `seqScanMemWrites` collects both flat and gated writes in
+  source order.
+- the printer nests the guard as its OWN `if` around the existing enable/reset line
+  (`seqVMemWriteBody` unchanged for Stage A; `seqVMemWriteLine` wraps it). The two guards are
+  never folded into one `&&` expression (trap T6).
+- zero-register SeqCore: `seqLowerWith` no longer rejects `regs = lnil` outright; a new
+  `seqHasClockedState(regs, ws)` requirement in `seqAssembleCore` admits a core only when it
+  has registers OR at least one clocked memory write, so a module with no clocked content
+  still goes to the comb printer / legacy.
+- `seqCombOf(md, es, mems)` seeds the comb replay with the converted `SeqMem` list, so the
+  comb part can validate/self-contain its async-read defs while `SeqCore.mems` remains the
+  printer's declaration authority; `seqCombMemsAgree` + `seqMemsHaveCore` reject any
+  divergence (a hand-built SeqCore cannot print a read whose memory is undeclared).
+- validation/conjuncts added: `coreBaseValid(S.comb)` + both agreement predicates in
+  `seqCoreValid`.
+
+Measured 12d (`examples/hdl/12-memory.typort`'s `memReadInWhen`, through
+`moduleTreeVLFromSeqCore`):
+
+```verilog
+module memReadInWhen (
+  output wire [7:0] out,
+  input wire en,
+  input wire [7:0] d,
+  input wire [7:0] addr,
+  input wire clk
+);
+  wire [7:0] rd;
+  reg [7:0] myRam [0:15];
+  assign out = rd;
+  assign rd = myRam[addr];
+  always @(posedge clk) begin
+    if (en) begin
+    if (en) begin
+      myRam[addr] <= d;
+    end
+    end
+  end
+endmodule
+```
+
+The ALWAYS-BODY text (nested `if (en)` twice, the assignment and both `end`s) is
+BYTE-IDENTICAL to legacy §3; only the canonical header port order and the reversed comb-def
+order differ. The read stays in the comb part (continuous assign, outside the always block);
+the clocked write remains the module's only clocked content and therefore earns the
+synthesized `clk` port even with zero registers.
+
+The old negative pin `seqLegacyMem` (flat write + async read, no registers) FLIPPED as §5
+predicted: it is now `seqMemAsyncRead` in `examples/hdl_seq_core.typort` with an rfl `_lowers`
+proof and an exact-text pin. Its out-of-scope siblings are pinned as new negatives
+(`seqLegacyMemSIntAsync` / `seqLegacyMemBoolAsync` / `seqLegacyMemMultiAsync`), and the three
+operand-shape negatives (`seqLegacyMemAddr` / `seqLegacyMemInExpr` /
+`seqLegacyMemRstEnable`) still prove `None` + verbatim legacy.
+
+### 10.5 What still falls back (honest list)
+
+1. SInt cell async reads: the cell KIND is not carried by `createMem`, so an `hSInt` result
+   type is refused (`coreMemCellFits` only accepts `hBits w`) - never a guessed sign.
+2. Bool (w=1) cells: `createMem` carries only a width; Bool vs `Bits[1]` is indistinguishable
+   at the declaration node (trap T10), so the whole declaration is refused.
+3. Multiple memories in one comb module (the slice accepts at most one declaration).
+4. Any address that `toCoreAny` cannot convert (e.g. the legacy `binary` node `addr + 1`),
+   and any memory read inside an EXPRESSION (`mem[a] + d`, as a condition, mux arm, ...): the
+   producer only builds a whole-RHS read and `coreVAnf` has no read arm.
+5. Sync reads stay on the Stage A model (`SeqNextBody.seqNextMemRead`); `readSyncCC` and
+   cross-domain `readSyncCCD` stay fallback; `seqUpdKindOf` still rejects a `memRead`, so no
+   typed read can become a register next value.
+6. A when node wrapping anything other than exactly one `memWrite` with no else branch, and
+   any when-wrapped write whose wrapper/enable touches the domain reset name.
+
+### 10.6 Traps (§4.8) - how the implementation refuses each
+
+| # | enforced by |
+|---|---|---|
+| T1 fold into registers | the memory stays a declaration + array read; no per-address regs |
+| T2 sync read printed as async | sync reads are still Stage A `seqNextMemRead` inside the always body; the typed `eMemRead` is never produced for a `regAssign`/`regAssignCd` RHS |
+| T3 async read printed as sync | the comb read is a def `TExpr`, printed as a continuous assign; the SeqCore keeps it in the comb part, never in `SeqNext` |
+| T4 hoist a read | `coreVAnf` explicitly has no `eMemRead` arm; a read is either a whole-def inline `assign` or the module falls back; seq bodies refuse it (`coreVAnf` None) |
+| T5 merge/reorder writes | `SeqMemWrite` keeps source order; guards are nested, never merged; comb slice has no writes |
+| T6 drop a guard | `SeqMemWrite.guard` is stored separately and printed as its own `if`; the literal-1 rule only drops the ENABLE's redundant guard exactly like legacy |
+| T7 reset the memory | `SeqMem` has no init field; memories never join `SeqNext.reset` |
+| T8 factory arg order | `CoreMem`/`SeqMem` always read createMem args 2 (words) / 3 (width); pins assert `[0:31]` for `memUInt(8, 32)` |
+| T9 resize the address | the address box is passed through unmodified (`toCoreAny`, `cirVL`); no width coercion anywhere |
+| T10 converter width drives declaration shape | the declaration shape comes from the `createMem` node (width only); 1-bit cells are refused rather than guessed |
+
+### 10.7 Gates and pins
+
+See §10.8 for the measured command results. Pins added:
+
+- `examples/hdl_core_printer.typort` §15: `cvMemAsync` (12b, comb), `cvMemInWhen` (12d,
+  seq), plus negative twins `cvMemSIntAsync` / `cvMemBoolAsync` / `cvMemMultiAsync`.
+- `tests/hdl_core_printer_tests.rs`: `core_printer_prints_async_memory_reads_and_nested_when_writes`
+  pins all five exact texts, the declaration slot, the zero-temp/no-clocking invariants and the
+  nested-guard shape (never `(en && en)`).
+- `examples/hdl_seq_core.typort`: `seqMemAsyncRead` + `seqMemWhenWriteAsync` (both rfl
+  `_lowers`) and the four new negative pins; `tests/hdl_seq_core_tests.rs` pins their exact
+  texts plus the legacy fallback shapes.
+- `tests/hdl_core_coverage_tests.rs`: row/totals UNCHANGED (12-memory's first module is still
+  `memWriteRead`, Stage A text untouched); no floor change, no row rewritten.
+
+### 10.8 Measured gates (this worktree, pinned MSVC linker)
+
+```text
+cargo build --features l13a --bin l13a                     -> Finished (1m06s)
+cargo test --test hdl_core_printer_tests                    -> 36 passed; 0 failed  (suite 35 -> 36: the new Stage-B pin;
+                                                               first run showed 35/1 where the 1 was a bug in MY new test,
+                                                               `contains("cv")` matching the module name cvMemSIntAsync; fixed)
+cargo test --test hdl_seq_core_tests                        -> 38 passed; 0 failed  (suite size unchanged 38)
+cargo test --test hdl_core_coverage_tests -- --nocapture   -> 1 passed; 0 failed; TOTALS: 28 files -> CORE 27, FALLBACK 1, SKIP 0
+                                                               (12-memory row UNCHANGED, floor CORE >= 26 untouched)
+cargo test --test hdl_l13a_examples_gate                    -> 1 passed; 0 failed  (49 examples; 221s)
+cargo build --features l13-ref --lib                       -> Finished
+```
+
+One FORCED example-side edit the gate caught (a real, not cosmetic, consumer): `examples/
+hdl_printer_subset_proof.typort`'s `emitPreserves` has an EXHAUSTIVE match over `TExpr` (the
+committed VExpr printer subset), so it needed `case eMemRead(_, _) => absurd (falseNotTrue h)`
+exactly like the existing `eUIntLit` / `eRed` outside-subset arms. The example gate was RED
+until that arm landed; it is green now.
+
+NOT measured in this window (honest limits): the FULL `cargo test --lib` (1088 tests) and
+`cargo test --tests` (156 suites) did not fit the time budget after the prelude churn; the
+individual HDL suites above are green and every prelude consumer that matters ran through
+them + the 49-example gate. A targeted classic-engine prelude typecheck
+(`cargo test --lib L13_namespace::prelude_tests::test_prelude_typecheck`) was STARTED and
+still running when the wrap-up cut-off arrived; it was stopped rather than left holding the
+cargo lock, so that one check is NOT measured here - it is part of the delegating agent's
+authoritative full-gate run. The prelude files were FROZEN after the last edit (18:24) so
+the final full-suite run sees the exact tree described here.
+

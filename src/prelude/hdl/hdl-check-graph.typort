@@ -1911,6 +1911,10 @@ def oobScanT[t: HType](mname: String, decls: List[GDecl], e: TExpr t): Unit = ma
         let _ = oobScanT mname decls a;
         oobScanT mname decls b
     case eInstOut(_, _) => unit
+    // Stage B: a combinational memory read is an expression; HDL041 must still
+    // see any out-of-range select in its ADDRESS (the memory index itself is
+    // not width-checked: createMem declares a CELL width, not address space).
+    case eMemRead(_, addr) => oobScanT mname decls addr
     case eMux(c, a, b) =>
         let _ = oobScanT mname decls c;
         let _ = oobScanT mname decls a;

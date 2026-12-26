@@ -627,10 +627,18 @@ fn body_of(s: &str) -> &str {
 /// guarded by the reset complement (if ((!reset) && (en)) begin), because
 /// legacy emits all clocked lines in the reset branch's else.
 ///
-/// NEGATIVE (verbatim legacy fallback, proven by rfl in the example): async
-/// read (seqLegacyMem), unconvertible write address (seqLegacyMemAddr), memory
-/// read inside an expression (seqLegacyMemInExpr), and a reset-named write
-/// enable (seqLegacyMemRstEnable).
+/// STAGE B (docs/hdl-core-memory-slice-design.md §5): a combinational (async)
+/// read is a WHOLE-DEF expression in the module's comb part, and a when-wrapped
+/// write keeps the wrapper as its own nested guard. Positive pins:
+/// seqMemAsyncRead (flat write + async read, zero-register SeqCore) and
+/// seqMemWhenWriteAsync (12d: `when en { ram.write(...) }`, nested `if` guards
+/// byte-identical to legacy's always body).
+///
+/// NEGATIVE (verbatim legacy fallback, proven by rfl in the example): SInt cell
+/// async read (seqLegacyMemSIntAsync), Bool w=1 cell (seqLegacyMemBoolAsync),
+/// two memories (seqLegacyMemMultiAsync), unconvertible write address
+/// (seqLegacyMemAddr), memory read inside an expression (seqLegacyMemInExpr),
+/// and a reset-named write enable (seqLegacyMemRstEnable).
 #[test]
 fn seq_core_pins_the_memory_slice_and_its_legacy_fallbacks() {
     let out = output();
@@ -773,14 +781,73 @@ endmodule"#;
     assert!(!g.contains("if (1'b1)"), "redundant literal guard must be dropped: {g}");
     assert!(g.contains("    if (!reset) begin\n      ram[addr] <= d;\n    end\n"), "reset complement guard missing: {g}");
 
-    // ---- negative 1: async read (the existing negative pin) stays verbatim ----
-    let s = section(&out, "=== seq-core: seqLegacyMem (mem -> legacy fallback) ===");
-    assert!(s.contains("module seqLegacyMem ("), "header missing: {s}");
-    assert!(s.contains("  reg [3:0] ram [0:3];\n"), "legacy mem declaration missing: {s}");
-    assert!(s.contains("    ram[addr] <= d;\n"), "legacy mem write missing: {s}");
-    assert!(s.contains("  assign rd = ram[addr];\n"), "legacy mem read missing: {s}");
-    assert!(!s.contains("assign cv"), "core temp leaked into fallback: {s}");
-    assert!(!s.contains("reset ?"), "canonical reset ternary leaked into fallback: {s}");
+    // ---- positive (Stage B): flat write + ASYNC read, zero-register SeqCore ----
+    let s = section(&out, "=== seq-core: seqMemAsyncRead (Stage B: async read + clocked write, zero registers) ===");
+    let expected_async = r#"module seqMemAsyncRead (
+  output wire [3:0] out,
+  input wire en,
+  input wire [3:0] d,
+  input wire [1:0] addr,
+  input wire clk
+);
+  wire [3:0] rd;
+  reg [3:0] ram [0:3];
+  assign out = rd;
+  assign rd = ram[addr];
+  always @(posedge clk) begin
+    if (en) begin
+      ram[addr] <= d;
+    end
+  end
+endmodule"#;
+    assert_eq!(s.trim(), expected_async, "Stage-B async-read seq text changed: {s}");
+    // The async read is a COMBINATIONAL def: declaration + plain array assign,
+    // and it must NOT be turned into a clocked read register or an always body
+    // line (traps T2/T3). The clocked write still owns the only always block.
+    assert!(s.contains("  wire [3:0] rd;\n"), "read wire missing: {s}");
+    assert!(s.contains("  reg [3:0] ram [0:3];\n"), "memory declaration missing: {s}");
+    assert!(s.contains("  assign rd = ram[addr];\n"), "plain async read missing: {s}");
+    assert_eq!(s.matches("always @").count(), 1, "exactly one always block: {s}");
+    let always = s.find("always @(posedge clk)").expect("always block missing");
+    let read = s.find("assign rd = ram[addr];").expect("async read missing");
+    assert!(read < always, "async read must stay OUTSIDE the always block: {s}");
+    assert!(s.contains("    if (en) begin\n      ram[addr] <= d;\n    end\n"), "clocked write missing: {s}");
+
+    // ---- positive (Stage B, 12d): when-wrapped write, nested guards ----
+    let ww = section(&out, "=== seq-core: seqMemWhenWriteAsync (Stage B 12d: when-gated write, nested guards) ===");
+    let expected_when = r#"module seqMemWhenWriteAsync (
+  output wire [3:0] out,
+  input wire en,
+  input wire [3:0] d,
+  input wire [3:0] addr,
+  input wire clk
+);
+  wire [3:0] rd;
+  reg [3:0] ram [0:7];
+  assign out = rd;
+  assign rd = ram[addr];
+  always @(posedge clk) begin
+    if (en) begin
+    if (en) begin
+      ram[addr] <= d;
+    end
+    end
+  end
+endmodule"#;
+    assert_eq!(ww.trim(), expected_when, "12d when-wrapped write text changed: {ww}");
+    // The wrapper guard and the write enable are TWO real guards and are printed
+    // NESTED, exactly like the legacy text (trap T6: never one folded `&&`).
+    let wl = section(&out, "=== seq-core: seqMemWhenWriteAsync (legacy reference text for the same tree) ===");
+    assert!(ww.contains("    if (en) begin\n    if (en) begin\n      ram[addr] <= d;\n    end\n    end\n"), "nested guards missing: {ww}");
+    assert!(!ww.contains("(en && en)"), "guards must not be folded into one expression: {ww}");
+    // The ALWAYS-BODY text is byte-identical to legacy (only the header port order
+    // and the comb-def order are canonical): evaluate the clocked block as text.
+    let always_of = |x: &str| {
+        let i = x.find("  always @").expect("always block missing");
+        x[i..].trim_end().to_string()
+    };
+    assert_eq!(always_of(ww.trim()), always_of(wl.trim()), "12d always-body text differs from legacy:\nseq:\n{ww}\nlegacy:\n{wl}");
+    assert!(wl.contains("module seqMemWhenWriteAsync (") && wl.contains("  input wire [3:0] addr,\n  input wire [3:0] d,\n  input wire en,\n  output wire [3:0] out,\n  input wire clk\n);\n"), "legacy reference is not the legacy printer: {wl}");
 
     // ---- negative 2: unconvertible write address -> verbatim legacy ----
     let a = section(&out, "=== seq-core: seqLegacyMemAddr (unconvertible write address -> legacy fallback) ===");
@@ -803,6 +870,23 @@ endmodule"#;
     assert!(z.contains("module seqLegacyMemRstEnable ("), "header missing: {z}");
     assert!(z.contains("      if (reset) begin\n        ram[addr] <= d;\n      end"), "legacy nested reset/enable guard missing: {z}");
     assert!(!z.contains("cv"), "core temp leaked into fallback: {z}");
+
+    // ---- negative Stage-B cells: SInt / Bool(w=1) / multi-memory stay verbatim ----
+    let si = section(&out, "=== seq-core: seqLegacyMemSIntAsync (SInt cell async read -> legacy fallback) ===");
+    assert!(si.contains("module seqLegacyMemSIntAsync ("), "header missing: {si}");
+    assert!(si.contains("  wire signed [3:0] rd;\n"), "legacy SInt read wire missing: {si}");
+    assert!(si.contains("  assign rd = ram[addr];\n"), "legacy async read missing: {si}");
+    assert!(!si.contains("cv"), "core temp leaked into fallback: {si}");
+    let bl = section(&out, "=== seq-core: seqLegacyMemBoolAsync (Bool (w=1) cell async read -> legacy fallback) ===");
+    assert!(bl.contains("module seqLegacyMemBoolAsync ("), "header missing: {bl}");
+    assert!(bl.contains("  reg ram [0:3];\n"), "legacy 1-bit memory declaration (no range) missing: {bl}");
+    assert!(bl.contains("  wire rd;\n"), "legacy Bool read wire missing: {bl}");
+    assert!(!bl.contains("cv"), "core temp leaked into fallback: {bl}");
+    let mu = section(&out, "=== seq-core: seqLegacyMemMultiAsync (two memories -> legacy fallback) ===");
+    assert!(mu.contains("module seqLegacyMemMultiAsync ("), "header missing: {mu}");
+    assert!(mu.contains("  reg [3:0] ramA [0:3];\n  reg [3:0] ramB [0:3];\n"), "legacy two-memory declarations missing: {mu}");
+    assert!(mu.contains("  assign ra = ramA[addr];\n") && mu.contains("  assign rb = ramB[addr];\n"), "legacy async reads missing: {mu}");
+    assert!(!mu.contains("cv"), "core temp leaked into fallback: {mu}");
 }
 
 /// A partial-write value whose width does not match the addressed range is

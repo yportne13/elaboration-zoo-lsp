@@ -987,6 +987,10 @@ def emitPreserves[t: HType](e: TExpr t, env: CoreEnv, h: Eq (optIsSome (emitE e)
         // eRed is outside the modelled subset (emitE returns None for it), so the
         // printability premise is 0 = 1 exactly like the eUIntLit arm.
         case eRed(_, _) => absurd (falseNotTrue h)
+        // Stage B: a memory read is outside the modelled VExpr subset as well
+        // (emitE returns None for it), so the premise is 0 = 1 and closes by
+        // absurdity exactly like the two arms above.
+        case eMemRead(_, _) => absurd (falseNotTrue h)
         case eSIntLit(w, bits) => rfl
         case eEq(a, b) => emitStepEq a b env (emitPreserves a env (optSomePairL mkVEq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVEq (emitE a) (emitE b) h))
         case eNeq(a, b) => emitStepNeq a b env (emitPreserves a env (optSomePairL mkVNeq (emitE a) (emitE b) h)) (emitPreserves b env (optSomePairR mkVNeq (emitE a) (emitE b) h))

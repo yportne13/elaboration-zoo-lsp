@@ -907,10 +907,18 @@ def designWidthGuard(t: ModuleTree): String =
             let reg: ModuleRegistry = get_global_default("ModuleRegistry", bareRegistry);
             let selfMsg = widthGuardMsg(top.name, (widthScanAll(top.expr, WidthScan.mk(0, lnil))).bad);
             let children = widthGuardDefs(reg.defs, "");
+            // 同名不同（ground）宽度的实例化（docs/param-width-root-fix-analysis.md §11）：
+            // ModuleRegistry 按名字 FIRST-WINS 去重、ModuleDef 不带参数签名，所以第二个
+            // 实例化会把 16 位网连到 8 位端口上——静默截断。记录在 hdl-core 的
+            // registerModuleTree 漏斗（ModuleWidthSigs 全局），这里把它变成拒绝原因。
+            let widthConflict = moduleWidthConflictMsg();
             match str_eq(selfMsg, "") {
                 case false => selfMsg
                 case true => match str_eq(children, "") {
-                    case true => "OK"
+                    case true => match str_eq(widthConflict, "") {
+                        case true => "OK"
+                        case false => widthConflict
+                    }
                     case false => children
                 }
             }

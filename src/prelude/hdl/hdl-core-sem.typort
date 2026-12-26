@@ -160,6 +160,11 @@ def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e
             }
         }
     }
+    // Stage-B: a memory read is a dependency on the ADDRESS only. The memory
+    // name is registered state, not a comb signal, so it must not enter
+    // varNames (that set is checked against sigs/defs by coreDefsRefsDeclared);
+    // cirReads still reports the name for the legacy checkers (HDL002 read sets).
+    case eMemRead(_, addr) => coreExprFacts core addr
     case eMux(c, a, b) => coreFactsMerge (coreFactsMerge (coreExprFacts core c) (coreExprFacts core a)) (coreExprFacts core b)
 }
 
@@ -301,6 +306,64 @@ def coreDefsInstOK(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
         }
 }
 
+// ---------- Stage-B memory validation (docs/hdl-core-memory-slice-design.md §5) ----------
+
+/// True when this memory name is already declared in the tail of the list
+/// (a SECOND `createMem` of one name is never a second memory).
+def coreMemNameDup(mems: List[CoreMem], name: String): Boolean = match mems {
+    case lnil => false
+    case lcons(m, t) => match str_eq(m.name, name) {
+        case true => true
+        case false => coreMemNameDup(t, name)
+    }
+}
+
+/// Every declared memory has a ground/nonzero word count (I7), a ground cell
+/// width >= 2 (T10: a 1-bit cell cannot be told from Bool at the node) and a
+/// name that appears exactly once (I2/I8).
+def coreMemsDeclOK(mems: List[CoreMem]): Boolean = match mems {
+    case lnil => true
+    case lcons(m, t) =>
+        let wOK = coreMemWordsOK m.words;
+        let bOK = coreMemWidthOK m.width;
+        let uOK = match coreMemNameDup(t, m.name) {
+            case true => false
+            case false => true
+        };
+        (wOK && (bOK && uOK)) && coreMemsDeclOK(t)
+}
+
+/// I8: memory names are disjoint from the comb signals (the Verilog module
+/// namespace would otherwise carry two declarations of one name).
+def coreMemsDisjoint(mems: List[CoreMem], sigs: List[CoreSig]): Boolean = match mems {
+    case lnil => true
+    case lcons(m, t) => match coreFindSig(sigs, m.name) {
+        case Some(_) => false
+        case None => coreMemsDisjoint(t, sigs)
+    }
+}
+
+/// One def with a whole-RHS memory read: the memory is declared and its cell
+/// width equals the def type width (SInt/Bool cells rejected by
+/// coreMemCellFits). Every other RHS shape is fine here.
+def coreDefMemOK(core: CombCore, d: CoreDef): Boolean = match d.rhs {
+    case eMemRead(mem, _) => match coreMemFind(core.mems, mem) {
+        case None => false
+        case Some(m) => coreMemCellFits d.ty m
+    }
+    case _ => true
+}
+def coreDefsMemOK(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => (coreDefMemOK(core, d)) && (coreDefsMemOK(core, t))
+}
+
+/// The memory conjuncts of the core validation: declarations, name disjointness
+/// and the per-def read rule. Called by lowerValidatedCoreMem and by the
+/// SeqCore validation (the seq comb part carries the same declarations).
+def coreBaseValid(core: CombCore): Boolean =
+    (coreMemsDeclOK(core.mems)) && ((coreMemsDisjoint(core.mems, core.sigs)) && (coreDefsMemOK(core, core.defs)))
+
 def coreNameIn(xs: List[String], n: String): Boolean = match xs {
     case lnil => false
     case lcons(x, t) => match str_eq(x, n) {
@@ -390,7 +453,7 @@ def coreConnsTargetOK(sigs: List[CoreSig], conns: List[CoreConn]): Boolean = mat
     }
 }
 
-def coreChildBasicOK(child: CombCore): Boolean = match coreSigsWellFormed(child.sigs, child.defs) {
+def coreChildBasicOK(child: CombCore): Boolean = match (coreSigsWellFormed(child.sigs, child.defs)) && (coreBaseValid(child)) {
     case true => match coreDefsWellFormed(child.sigs, child.defs) {
         case true => coreDefsTyped(child.sigs, child.defs)
         case false => false
@@ -417,10 +480,10 @@ def coreInstEntriesOK(core: CombCore, insts: List[Tuple3[String, CombCore, List[
 
 def coreInstsWellFormed(core: CombCore): Boolean = coreInstEntriesOK(core, core.insts)
 
-/// Validate a prospective core (sigs/defs/insts) and return CombCore or None.
-def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Option[CombCore] =
-    let candidate: CombCore = CombCore.mk(name, sigs, defs, insts);
-    match coreSigsWellFormed sigs defs {
+/// Validate a prospective core (sigs/defs/insts/mems) and return CombCore or None.
+def lowerValidatedCoreMem(name: String, sigs: List[CoreSig], defs: List[CoreDef], insts: List[Tuple3[String, CombCore, List[CoreConn]]], mems: List[CoreMem]): Option[CombCore] =
+    let candidate: CombCore = CombCore.mk(name, sigs, defs, insts, mems);
+    match (coreSigsWellFormed(sigs, defs)) && (coreBaseValid(candidate)) {
         case true => match coreDefsWellFormed sigs defs {
             case true => match coreDefsTyped sigs defs {
                 case true => match coreDefsRefsDeclared candidate defs {
@@ -443,6 +506,10 @@ def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], i
         case false => None
     }
 
+/// Validate a prospective core WITHOUT memory declarations (the hand-built
+/// examples use this form); delegates to lowerValidatedCoreMem with no mems.
+def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Option[CombCore] =
+    lowerValidatedCoreMem name sigs defs insts lnil
 def coreVecInstanceCount[n: Nat](es: Vec[Expr] n): Nat = match es {
     case nil => zero
     case cons(e, rest) => match e {
@@ -470,7 +537,7 @@ def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
     case true => match md.core.frames {
         case lcons(_, _) => None
         case lnil => match coreInstCountMatches md {
-            case true => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts
+            case true => lowerValidatedCoreMem md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts md.core.mems
             case false => None
         }
     }
@@ -488,7 +555,7 @@ def mkInstanceIfParentCore(instName: String, moduleName: String, t: ModuleTree):
         case None => updateCoreCtl(c => coreUnsupported c)
         case Some(child) => updateCoreCtl(c => match coreInstFind(c.insts, instName) {
             case Some(_) => coreUnsupported c
-            case None => CoreCtl.mk(c.supported, c.sigs, c.cur, c.frames, list_append(c.insts, lcons(Tuple3.mk(instName, child, lnil), lnil)))
+            case None => CoreCtl.mk(c.supported, c.sigs, c.cur, c.frames, list_append(c.insts, lcons(Tuple3.mk(instName, child, lnil), lnil)), c.mems)
         })
     }
 
@@ -632,6 +699,11 @@ def coreEvalQuery[t: HType](core: CombCore, env: CoreEnv, q: CoreQuery t): HVal 
             case None => zeroVal t
             case Some(ci) => coreEvalQuery ci._2 (coreInstEnvWith core env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))) (qOut port)
         }
+        // Stage B: like cirEval, coreEvalQuery has no memory store. The read is
+        // an uninterpreted atom keyed by its canonical `mem[addr]` text and
+        // resolved through the caller env; nothing in the lowering/printer path
+        // evaluates a core, so this never drives hardware and is never a silent 0.
+        case eMemRead(mem, addr) => env t (mem + "[" + (cirVL addr) + "]")
         case eMux(c, a, b) => match coreEvalQuery core env (qExpr c) {
             case vBool(cc) => match cc {
                 case true => coreEvalQuery core env (qExpr a)
@@ -1090,15 +1162,29 @@ def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, S
                 case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "%" true))
             }
         }
+        // Stage B: a memory read is NEVER rendered by the ANF pass. A whole-def
+        // read is printed inline by coreVDefs; one nested anywhere else stays
+        // None so the module falls back to legacy. This makes trap T4
+        // (ANF-hoisting a read out of an always body) impossible by construction.
+        case eMemRead(_, _) => None
         case _ => None
     }
 
 /// Emit every signal equation of a core, threading the temp counter.
+/// A whole-def memory read is rendered INLINE as a plain array read:
+/// `  assign rd = mem[addr];` - no ANF temp, no hoisting (trap T4), and no
+/// address width coercion (trap T9). The memory declaration is emitted
+/// separately by coreVMemInners (legacy declaration order).
 def coreVDefs(defs: List[CoreDef], acc: String, k: Nat): Option[Tuple2[String, Nat]] = match defs {
     case lnil => Some (Tuple2.mk(acc, k))
-    case lcons(d, rest) => match coreVAnf d.rhs acc k {
-        case None => None
-        case Some(r) => coreVDefs rest (cvCat6(r._1, "  assign ", d.target, " = ", r._2, ";\n")) (r._3)
+    case lcons(d, rest) => match d.rhs {
+        case eMemRead(mem, addr) =>
+            let line = cvCatL(lcons("  assign ", lcons(d.target, lcons(" = ", lcons(mem, lcons("[", lcons((cirVL addr), lcons("];\n", lnil))))))));
+            coreVDefs rest (cvCat2(acc, line)) k
+        case _ => match coreVAnf d.rhs acc k {
+            case None => None
+            case Some(r) => coreVDefs rest (cvCat6(r._1, "  assign ", d.target, " = ", r._2, ";\n")) (r._3)
+        }
     }
 }
 
@@ -1124,6 +1210,16 @@ def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
         case dInOut => coreVInners t acc
         case _ => coreVInners t acc
     }
+}
+
+/// Memory declaration section (Stage B): one legacy `memDeclLine` line per
+/// declared memory (`reg [w-1:0] name [0:words-1];`, or the range-less 1-bit
+/// form - which this slice rejects upstream anyway), emitted AFTER the wire/
+/// instance declarations and BEFORE the assigns, i.e. exactly the legacy
+/// `wire_decls + mem_decls + assigns` order.
+def coreVMemInners(mems: List[CoreMem], acc: String): String = match mems {
+    case lnil => acc
+    case lcons(m, t) => coreVMemInners t (cvCat2(acc, (cvCat2(memDeclLine(m.name, m.words, m.width), "\n"))))
 }
 
 /// Verilog text for one validated combinational core (hierarchy not yet in the slice).
@@ -1243,7 +1339,7 @@ def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
         case None => None
         case Some(il) =>
             let ports = cvCat2(coreVPorts core.sigs true "", "\n);\n");
-            let body = cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons(r._1, lcons(il._1, lcons(il._2, lcons("endmodule\n", lnil)))))));
+            let body = cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons((coreVMemInners core.mems ""), lcons(r._1, lcons(il._1, lcons(il._2, lcons("endmodule\n", lnil))))))));
             Some (cvCat4("module ", core.name, " (\n", cvCat2(ports, body)))
     }
 }

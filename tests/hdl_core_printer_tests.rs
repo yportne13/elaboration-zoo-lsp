@@ -1761,3 +1761,109 @@ println(csRow("uint_wider", csUInt8(sizedLiteral(3, 16))))
     .join("\n");
     assert_eq!(rows, expected, "sized-literal bridge drifted: {out}");
 }
+
+/* ====================================================================
+ * Stage B (docs/hdl-core-memory-slice-design.md §5): ASYNC memory reads.
+ *
+ * `readAsync` is a VALUE (`mem[addr]`), so the comb core gained a memory
+ * declaration slot plus a typed `eMemRead` node. The printed text keeps the legacy
+ * declaration slot (wire decls, then `reg [w-1:0] mem [0:words-1]`, then assigns)
+ * and renders the read as one plain continuous assign - never an ANF temp, never a
+ * clocked line (traps T2/T3/T4). 12d (`when en { ram.write(...) }` + async read)
+ * prints through a zero-register SeqCore; its two real guards stay NESTED exactly
+ * like legacy. Shapes the slice refuses stay on the legacy printer: SInt cells,
+ * Bool (w=1) cells (createMem carries only a width, trap T10), and modules with
+ * more than one memory.
+ */
+#[test]
+fn core_printer_prints_async_memory_reads_and_nested_when_writes() {
+    let out = elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(SRC, 0)
+        .expect("examples/hdl_core_printer.typort must elaborate under the full prelude");
+
+    // ---- 12b shape: exact text, one memory declaration, zero temps ----
+    let a = section(&out, "=== core printer: cvMemAsync (12b async read -> comb core, 0 temps) ===");
+    let expected_a = r#"module cvMemAsync (
+  output wire [7:0] out,
+  input wire [7:0] addr
+);
+  wire [7:0] rd;
+  reg [7:0] myRam [0:31];
+  assign out = rd;
+  assign rd = myRam[addr];
+endmodule"#;
+    assert_eq!(a.trim(), expected_a, "12b async-read core text changed: {a}");
+    // Declaration slot: memory AFTER the wire declaration and BEFORE the assigns
+    // (legacy wire_decls + mem_decls + assigns order, invariant I2).
+    let wire_decl = a.find("  wire [7:0] rd;\n").expect("read wire declaration missing");
+    let mem_decl = a.find("  reg [7:0] myRam [0:31];\n").expect("memory declaration missing");
+    let assign = a.find("  assign out = rd;\n").expect("comb assign missing");
+    assert!(wire_decl < mem_decl && mem_decl < assign, "memory declaration slot changed: {a}");
+    // I7/T8: createMem args 2/3 (words/width) -> [0:31] cells of 8 bits.
+    assert!(a.contains("[0:31]"), "createMem word-count arg order changed: {a}");
+    assert!(a.contains("assign rd = myRam[addr];"), "plain async array read missing: {a}");
+    // The read is COMBINATIONAL: no ANF temp, no clocked port, no always block.
+    assert!(!a.contains("wire cv"), "async read must not allocate an ANF temp (trap T4): {a}");
+    assert!(!a.contains("always @"), "async-read module has no clocked block: {a}");
+    assert!(!a.contains("input wire clk"), "async-read module has no clock port: {a}");
+
+    // ---- 12d shape: when-wrapped write + async read -> zero-register SeqCore ----
+    let w = section(&out, "=== core printer: cvMemInWhen (12d when-wrapped write + async read -> seq core) ===");
+    let expected_w = r#"module cvMemInWhen (
+  output wire [7:0] out,
+  input wire en,
+  input wire [7:0] d,
+  input wire [7:0] addr,
+  input wire clk
+);
+  wire [7:0] rd;
+  reg [7:0] myRam [0:15];
+  assign out = rd;
+  assign rd = myRam[addr];
+  always @(posedge clk) begin
+    if (en) begin
+    if (en) begin
+      myRam[addr] <= d;
+    end
+    end
+  end
+endmodule"#;
+    assert_eq!(w.trim(), expected_w, "12d when-wrapped write text changed: {w}");
+    // The wrapper condition and the write enable are TWO real guards printed
+    // NESTED, exactly like legacy (trap T6: never folded into one `&&`).
+    assert!(w.contains("    if (en) begin\n    if (en) begin\n      myRam[addr] <= d;\n    end\n    end\n"), "nested when/enable guards missing: {w}");
+    assert!(!w.contains("(en && en)"), "two real guards folded into one expression: {w}");
+    // The async read stays in the comb part (continuous assign), the clocked write
+    // stays in the only always block; no ANF temp is created for either.
+    let always = w.find("always @(posedge clk)").expect("clocked block missing");
+    let read = w.find("assign rd = myRam[addr];").expect("async read missing");
+    assert!(read < always, "async read hoisted into the clocked block: {w}");
+    assert_eq!(w.matches("always @").count(), 1, "exactly one always block: {w}");
+    assert!(!w.contains("wire cv"), "12d canonical text must stay temp-free: {w}");
+    // Zero-register SeqCore still owns the synthesized clock port: the write port is
+    // the module's clocked content (the circuited counter is not invented).
+    assert!(w.contains("  input wire clk\n);\n"), "synthesized clock port missing: {w}");
+    assert!(!w.contains("or posedge reset"), "no init register: no reset port may appear: {w}");
+
+    // ---- negative pins: shapes outside Stage B keep the LEGACY text verbatim ----
+    // SInt cell: cell kind is not carried by createMem, an hSInt target is refused.
+    let si = section(&out, "=== core printer: cvMemSIntAsync (SInt cell async read -> legacy fallback) ===");
+    assert!(si.contains("module cvMemSIntAsync ("), "header missing: {si}");
+    assert!(si.contains("  wire signed [7:0] rd;\n"), "legacy SInt read wire missing: {si}");
+    assert!(si.contains("  assign rd = ram[addr];\n"), "legacy async read missing: {si}");
+    assert!(!si.contains("wire cv") && !si.contains("assign cv"), "core ANF temp leaked into fallback: {si}");
+    // Bool (w=1) cell: createMem carries only a width, Bool and Bits[1] are
+    // indistinguishable at the node (trap T10), so the declaration shape is not
+    // guessed: the legacy `reg ram [0:7]` (no range) line stays.
+    let bl = section(&out, "=== core printer: cvMemBoolAsync (Bool w=1 cell async read -> legacy fallback) ===");
+    assert!(bl.contains("module cvMemBoolAsync ("), "header missing: {bl}");
+    assert!(bl.contains("  reg ram [0:7];\n"), "legacy 1-bit memory declaration (no range) missing: {bl}");
+    assert!(bl.contains("  wire rd;\n"), "legacy Bool read wire missing: {bl}");
+    assert!(!bl.contains("wire cv") && !bl.contains("assign cv"), "core ANF temp leaked into fallback: {bl}");
+    // Two memories: the comb slice accepts at most one declaration, never a
+    // guessed multi-memory declaration section.
+    let mu = section(&out, "=== core printer: cvMemMultiAsync (two memories -> legacy fallback) ===");
+    assert!(mu.contains("module cvMemMultiAsync ("), "header missing: {mu}");
+    assert!(mu.contains("  reg [7:0] ramA [0:7];\n  reg [7:0] ramB [0:7];\n"), "legacy two-memory declarations missing: {mu}");
+    assert!(mu.contains("  assign ra = ramA[addr];\n") && mu.contains("  assign rb = ramB[addr];\n"), "legacy async reads missing: {mu}");
+    assert!(!mu.contains("wire cv") && !mu.contains("assign cv"), "core ANF temp leaked into fallback: {mu}");
+}

@@ -115,7 +115,7 @@ def fullAdder1Core: CombCore =
         lcons(CoreSig.mk("cout", hBool, dOut),
         lnil))))),
         lcons(CoreDef.mk("sum", hBool, sumExpr),
-        lcons(CoreDef.mk("cout", hBool, coutExpr), lnil)), lnil)
+        lcons(CoreDef.mk("cout", hBool, coutExpr), lnil)), lnil, lnil)
 println(muxBool(true, false, true))
 println(fullAdderSum(true, true, false))
 println(fullAdderCout(true, true, false))

@@ -27,21 +27,58 @@
 //!               (some examples may use constructs the prelude rejects). Skips are
 //!               recorded, never fatal.
 //!
+//! Parameterised first modules are measured when the file has an entry in
+//! `FIRST_MODULE_CREATE_ARGS`: the probe instantiates the module with the SAME
+//! concrete arguments the example itself uses, so the row gets a real verdict
+//! instead of a guess. A parameterised module without an entry stays SKIP.
+//!
 //! The report is generated from the same run; the maintained copy lives in
 //! `docs/hdl-core-printer-coverage.md`.
 
 use std::path::PathBuf;
 
-/// Conservative floor on the number of CORE files (25 measured after the
-/// 12-memory Stage A slice (docs/hdl-core-memory-slice-design.md §5): memory is
-/// now registered state in the seq core, so 12-memory's first module
-/// memWriteRead - the last FALLBACK - prints through moduleTreeVLFromSeqCore
-/// with an inline sync read; every unmodelled memory shape still falls back).
-/// The gate keeps one file of slack so a single example's shape change does not
-/// fail the build silently. A drop means a silent regression in the core-first
-/// printers; raise it when coverage improves, never lower it to make the test
-/// pass.
-const CORE_FLOOR: usize = 24;
+/// Conservative floor on the number of CORE files (27 measured after the
+/// parameterised-first-module slice, task-43: `01-basics` / `09-hierarchy` /
+/// `21-crossclock` are now instantiated with the example's own `.create[...]`
+/// arguments instead of being skipped; `basicDecls[8]` and `myAdder[8]` print
+/// through a core printer, while `ccPulse[inCd]` - a two-clock-domain CDC
+/// module outside the single-async-domain SeqCore slice - honestly stays
+/// FALLBACK, so 27 of 28 files are CORE). The gate keeps one file of slack so a
+/// single example's shape change does not fail the build silently. A drop means
+/// a silent regression in the core-first printers; raise it when coverage
+/// improves, never lower it to make the test pass.
+const CORE_FLOOR: usize = 26;
+
+/// Explicit `.create[...]` arguments for files whose FIRST module is
+/// parameterised. A `module name[w: Nat]` / `module name[inCd]` has no default
+/// arguments, so the probe must instantiate it with a concrete value; inventing
+/// one would measure a module the file does not demonstrate. Every entry mirrors
+/// the instantiation the EXAMPLE itself uses for that module:
+///
+/// - `01-basics.typort`    -> `basicDecls.create[8]`   (the file's 01a print; the
+///   module's `[w: Nat]` width, and every other module in the file uses 8),
+/// - `09-hierarchy.typort` -> `myAdder.create[8]`     (the file instantiates
+///   `myAdder` at width 8 in `topWithAdder` / `topWithPorts` / `buildMultiTree`),
+/// - `21-crossclock.typort` -> `ccPulse.create[inCd]` (the file's `inCd` domain,
+///   `ClockDomain.mk "clkA" "rstA" Async RisingEdge ActiveHigh`; the 21a print
+///   instantiates with exactly this),
+///
+/// A parameterised first module WITHOUT an entry stays SKIP: its arguments must
+/// not be guessed. Non-parameterised files never consult this table, so their
+/// probe source is byte-identical to the historical runs.
+const FIRST_MODULE_CREATE_ARGS: &[(&str, &str)] = &[
+    ("01-basics.typort", "8"),
+    ("09-hierarchy.typort", "8"),
+    ("21-crossclock.typort", "inCd"),
+];
+
+/// The `.create[...]` argument list recorded for a file, if any.
+fn create_args_for(file: &str) -> Option<&'static str> {
+    FIRST_MODULE_CREATE_ARGS
+        .iter()
+        .find(|(name, _)| *name == file)
+        .map(|(_, args)| *args)
+}
 
 /// `moduleTreeVLFromSeqCore` lives in the hdl-seq-core prelude; guard the seq
 /// probe on the symbol actually being defined so the test degrades gracefully if
@@ -182,30 +219,40 @@ fn first_module(stripped: &str) -> Option<(String, bool)> {
 
 /// Original file text plus a legacy reference print and the
 /// `println(moduleTreeVLFromCore(...))` / `println(moduleTreeVLFromSeqCore(...))` tail.
-fn probe_source(file_src: &str, module: &str, with_seq: bool) -> String {
+///
+/// `create_args` is the recorded `.create[...]` argument list of a parameterised
+/// first module, or `None` (non-parameterised: the probe keeps the exact
+/// historical `<Name>.create` spelling).
+fn probe_source(file_src: &str, module: &str, with_seq: bool, create_args: Option<&str>) -> String {
     let mut src = String::with_capacity(file_src.len() + 256);
     src.push_str(file_src);
+    // `<Name>.create` or `<Name>.create[args]`; `None` renders exactly the
+    // historical `.create` text, so non-parameterised probes do not change.
+    let create = match create_args {
+        Some(args) => format!("{module}.create[{args}]"),
+        None => format!("{module}.create"),
+    };
     // Reference: the legacy printer for the exact same tree. `moduleTreeVLFromCore`
     // falls back by returning this text verbatim, so equality is fallback evidence.
     src.push_str("\nprintln(\"");
     src.push_str(LEGACY_MARKER);
     src.push_str("\")\n");
     src.push_str("println(moduleTreeVL(");
-    src.push_str(module);
-    src.push_str(".create.tree))\n");
+    src.push_str(&create);
+    src.push_str(".tree))\n");
     src.push_str("println(\"");
     src.push_str(CORE_MARKER);
     src.push_str("\")\n");
     src.push_str("println(moduleTreeVLFromCore(");
-    src.push_str(module);
-    src.push_str(".create.tree))\n");
+    src.push_str(&create);
+    src.push_str(".tree))\n");
     if with_seq {
         src.push_str("println(\"");
         src.push_str(SEQ_MARKER);
         src.push_str("\")\n");
         src.push_str("println(moduleTreeVLFromSeqCore(");
-        src.push_str(module);
-        src.push_str(".create.tree))\n");
+        src.push_str(&create);
+        src.push_str(".tree))\n");
     }
     // Honest CORE signal: did the lowering actually produce a core? A core-printed
     // module may emit ZERO ANF temps (a bare register equation), so the temp count
@@ -224,10 +271,10 @@ fn probe_source(file_src: &str, module: &str, with_seq: bool) -> String {
     src.push_str("}\n");
     src.push_str("println(\"COVDIRECT|\")\n");
     src.push_str("println((boolToStr2 (lowerOkComb(");
-    src.push_str(module);
-    src.push_str(".create.tree))) + (boolToStr2 (lowerOkSeq(");
-    src.push_str(module);
-    src.push_str(".create.tree))))\n");
+    src.push_str(&create);
+    src.push_str(".tree))) + (boolToStr2 (lowerOkSeq(");
+    src.push_str(&create);
+    src.push_str(".tree))))\n");
     src
 }
 
@@ -348,7 +395,10 @@ fn run_report() -> Vec<Row> {
             });
             continue;
         };
-        if parameterized {
+        // Parameterised modules are only measured with RECORDED arguments; a
+        // parameterised module with no table entry keeps the historical SKIP.
+        let create_args = if parameterized { create_args_for(&file) } else { None };
+        if parameterized && create_args.is_none() {
             rows.push(Row {
                 file,
                 module: format!("{module}[...]"),
@@ -359,7 +409,11 @@ fn run_report() -> Vec<Row> {
             });
             continue;
         }
-        let probe = probe_source(&text, &module, with_seq);
+        let module_label = match create_args {
+            Some(args) => format!("{module}[{args}]"),
+            None => module.clone(),
+        };
+        let probe = probe_source(&text, &module, with_seq, create_args);
         match elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude(&probe, 0) {
             Ok(out) => {
                 let legacy_section = between(&out, LEGACY_MARKER, CORE_MARKER).unwrap_or("");
@@ -430,11 +484,11 @@ fn run_report() -> Vec<Row> {
                     ),
                     _ => format!("no ANF temp: {fallback_evidence}; seq symbol unavailable"),
                 };
-                rows.push(Row { file, module, core, seq, verdict, reason });
+                rows.push(Row { file, module: module_label, core, seq, verdict, reason });
             }
             Err(e) => rows.push(Row {
                 file,
-                module,
+                module: module_label,
                 core: Verdict::Skip,
                 seq: Verdict::Skip,
                 verdict: Verdict::Skip,

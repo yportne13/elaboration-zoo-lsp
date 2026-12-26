@@ -367,26 +367,87 @@ if self.lsp_collect {
   专门钉住 lsp_collect 路径；3 条全绿；
 - `cargo test --lib` / `cargo test --tests` 全绿。
 
-## 11. 剩余已知限制（与本次修复无关，两引擎同款）：同名模块被不同宽度实例化
+## 11. 同名模块被不同宽度实例化：从「已知限制」变成**显式拒绝**（2026-12-26）
 
-实测（同一设计里 `myAdder.create[8]` 与 `myAdder.create[16]` 并存）：
+### 修前（实测，HEAD `4104d532`）
 
-```verilog
-myAdder u (.a(x), .b(y), .o(s));   // 8 位
-myAdder v (.a(p), .b(q), .o(t));   // 16 位 → 连到 8 位端口，**静默截断**
-…
-module myAdder ( input wire [7:0] a, … );   // 只有一份 8 位的定义
+同一设计里 `m.create[8]` 与 `m.create[16]` 并存：
+
+```typort
+module m[w: Nat] { input a = UInt[w]   output y = UInt[w]   y := a }
+module topTwo { … let u8 = m.create[8] … let u16 = m.create[16] … }
 ```
 
-- `exit=0`，没有诊断；**L13a 与 Reference 输出完全一致** ⇒ 这是设计记录模型（`ModuleRegistry` 按
-  模块名去重、不带参数签名）的既有极限，不是本次修复引入的。
-- 正确做法是 Verilog 参数化模块（`module myAdder #(parameter W = 8) …` + `myAdder #(.W(16)) v`），
-  即路线 B。落地 B 时这也顺带修好。
-- 与本 bug 的区别：本次修的是「**宽度冻结成 rigid**」（已修，emit 守卫也会拒绝）；
-  这里是「**两个 ground 宽度共用一个名字**」，守卫看不见（两轮都是 ground）。
+`typort build`（`TYPORT_LSP_ENGINE=l13a`）实测：
 
-### 出码守卫的边界（现状）
+- `exit=0`，`stderr` 空（**没有诊断**；`typort check` 只有 HDL042 **告警**，不阻止出码）；
+- 照常写出 `topTwo.v`：
 
-- `designWidthGuard` 拒绝：端口/寄存器/内存宽度**不是 ground Nat**（冻结类）。
-- 不拒绝：同一模块名被不同（ground）参数实例化（本节的去重类）。
-- 可选后续：给 `ModuleDef` 记「参数签名」，重名不同签名时**拒绝出码**（廉价），或实现路线 B（根治）。
+```verilog
+m u8 (.a(a8), .y(y8));
+m u16 (.a(a16), .y(y16));      // 16 位网接到 8 位端口 → 静默截断
+…
+module m ( input wire [7:0] a, output wire [7:0] y );   // 只有一份 8 位定义
+```
+
+**根因**：设计记录按模块名 FIRST-WINS 去重（`ModuleRegistry`），`ModuleDef` 不带参数签名；
+两个实例化都是 ground 宽度，冻结类守卫（§9/§10）看不见。这是设计记录模型的既有极限，
+不是宽度冻结修复引入的。
+
+### 修后：出码前显式拒绝（本任务）
+
+- 记录点在 `registerModuleTree`（`prelude/hdl/hdl-core.typort`）——**每个完成的模块树在
+  registry 去重之前**都会经过的漏斗，所以两个实例化都看得见；
+- 新全局 `ModuleWidthSigs` 与 HDL042 的 `ModuleSigs` **分开**：后者是检查器通道（只在 ground
+  轮记**端口**、只报**告警**、为了跨轮历史而刻意保留），本机制要的是出码守卫的**拒绝**，
+  并且覆盖端口/寄存器/内存的声明宽度；
+- 签名纪律（三条缺一不可）：
+  - **只记 ground 轮**：任一宽度非 ground 的轮（声明期 Phase-A 用 Rigid 类参复现模块体，
+    以及被 `check_globals_snapshot/restore` 回滚的整条检查期写入）不记录，
+    避免「半签名」把合法的单宽度设计误判成冲突；
+  - **顺序/重复不敏感比较**（`widthKeysEqual` 互含）：同一参数化的重复求值
+    （守卫与 `designVL` 各触发一次 create）保持静默（幂等）；
+  - **不随设计打印重置**：`designVL`/`moduleTreeVL` 会清 `ModuleRegistry`，
+    但本记录必须在守卫（先于打印器运行）读取时仍然完整，故不参与那次重置。
+- `designWidthGuard` 把该冲突折进同一行返回值：非 `"OK"` 即 `emit` 拒绝写文件
+  （`src/emit.rs` 未改动）。
+
+### 修后实测（同一个 two-width 工程）
+
+```text
+$ typort build
+Error: Elaboration(["refusing to emit Verilog: module m is instantiated at different widths:
+[7:0 a, 7:0 y] vs [15:0 a, 15:0 y]"])
+exit=1
+```
+
+`target_typort/` 目录为空：`.v` / `.manifest.json` / `.f` **一个都没写**。
+回归测试：`tests/l13a_build_engine_tests.rs`
+（`l13a_emit_refuses_two_width_instantiations_of_one_module_name`、
+`l13a_build_refuses_two_width_instantiations_and_writes_nothing`）。
+
+### 单宽度设计不受影响（回归口径）
+
+- 参数化 adder（`myAdder[8]` 单一实例化）`typort build` 输出**逐字节不变**（285 字节，
+  SHA256 与修前一致）；`tests/l13a_build_engine_tests.rs` 把这段文本钉死；
+- `examples/hdl/*.typort` 共 28 个文件的 `typort emit` 输出全部与修前基线 **SHA256 相同**
+  （唯一非零退出的是修前就已失败的 `21-crossclock`：宽度冻结类，与本机制无关）；
+- 混合宽度模块（`mixed[w]` 同时含 `UInt[w]` 与 `UInt[8]`）单次实例化正常工作——钉住
+  `check_globals_snapshot/restore` 确实丢弃了声明期半签名写入（否则会被误判冲突）；
+- 同名同宽度两次实例化（`m.create[8]` × 2）静默通过（幂等性）。
+
+### 仍然存在（明确不在本机制内的边界）
+
+- 同名不同**参数**但**宽度签名完全相同**（例如参数只影响常量值/非宽度结构）仍会静默复用
+  第一份定义 —— 本签名只覆盖**宽度**。要根治需 Verilog 参数化模块（本文的路线 B），
+  届时实例侧参数也要记录（§4 的 B-i）。
+- 同名不同**时钟域**（端口宽度相同）目前仍只由 HDL042 告警、不由出码守卫拒绝；本机制
+  只覆盖宽度签名（按 task 的范围）。若需要，可在 ModuleWidthSigs 的 key 里加 cd 维度。
+- HDL042 仍是告警通道（`typort check` 可见「第二次注册签名不同」）；出码路径由本守卫拒绝。
+
+### 出码守卫的边界（现状，2026-12-26 更新）
+
+- `designWidthGuard` 拒绝：端口/寄存器/内存宽度**不是 ground Nat**（冻结类，与 HDL004 同类）。
+- `designWidthGuard` 拒绝：同一模块名被**不同 ground 宽度**实例化（本节的去重类）。
+- 不拒绝：同名不同参数但宽度签名相同（见上）。
+- 后续根治路线仍是路线 B（`module m #(parameter W = 8)`），本拒绝是它落地前的诚实边界。

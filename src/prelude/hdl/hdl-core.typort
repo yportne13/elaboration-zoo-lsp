@@ -138,6 +138,16 @@ enum TExpr(t: HType) {
     eSIntRem[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
     eInstOut[t: HType](inst: String, port: String) -> TExpr t
     eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
+    /// Combinational MEMORY read `mem[addr]` (Stage B, docs/hdl-core-memory-
+    /// slice-design.md §5): the memory NAME plus a typed address. This node is
+    /// only a VALUE in the COMBINATIONAL sense — Verilog's array read is a
+    /// continuous function of the array contents, so rendering it inline in a
+    /// whole `assign` equation is exact. It is deliberately NOT a register
+    /// next value: the seq reader (`seqUpdKindOf`) never builds it (its legacy
+    /// `memRead` RHS stays out of `toCore`), and `coreVAnf` has NO arm for it
+    /// (a whole-def read is printed by `coreVDefs` instead), so a memory read
+    /// can never be ANF-hoisted out of an always block (trap T4).
+    eMemRead[t: HType, at: HType](mem: String, addr: TExpr at) -> TExpr t
     /// Unary bit reduction `&a` / `|a` / `^a`: fold every bit of the operand's
     /// DECLARED width into one Bool. This is a primitive node, not a desugared
     /// eAnd/eOr/eXor chain: the fold length is the operand's width INDEX, so
@@ -721,6 +731,73 @@ def redOpStr(op: RedOp): String = match op {
     case rXor => "^"
 }
 /// Semantic equality on values of the same HType.
+
+/// Verilog rendering of a core expression (self-determined). Context-sensitive
+/// unsigned-semantics operators pin `$unsigned(...)` on their operands, and
+/// signed literals carry their width (`W'sdN`), so a signed wire reached
+/// through `eSIntToBits` cannot flip Verilog's context-determined signedness.
+///
+/// ORDER NOTE: defined BEFORE `cirEval` so `cirEval`'s Stage-B `eMemRead` arm
+/// can key its uninterpreted memory atom by the address's canonical text.
+def cirVL[t: HType](e: TExpr t): String =
+    match e {
+        case eBool(b) => match b {
+            case true => "1"
+            case false => "0"
+        }
+        case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eSIntLit(w, bits) => string_concat (nat_to_dec w) (string_concat "'sd" (nat_to_dec (bitsToNat bits)))
+        case eVar(name) => name
+        case eNot(a) => "!" + (cirVL a)
+        case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
+        case eOr(a, b) => "(" + (cirVL a) + " || " + (cirVL b) + ")"
+        case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
+        case eEq(a, b) => "(" + (cirVL a) + " == " + (cirVL b) + ")"
+        case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
+        case eUNot(a) => "~" + (cirVL a)
+        case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
+        case eUCmp(op, a, b) => "($unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + "))"
+        // No parentheses: this is the same text the legacy `unary("&", a)` arm
+        // emitted, and Verilog's unary reduction binds tighter than any binary
+        // operator, so the legacy byte-for-byte output is preserved.
+        case eRed(op, a) => (redOpStr op) + (cirVL a)
+        case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
+        case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
+        case eWord1(a) => match a {
+            case eBool(bb) => match bb {
+                case true => "1'b1"
+                case false => "1'b0"
+            }
+            case _ => cirVL a
+        }
+        case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
+        case eResize(a, _) => cirVL a
+        case eShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eShr(a, n) => "($unsigned(" + (cirVL a) + ") >> " + (nat_to_dec n) + ")"
+        case eShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eShrVar(a, amount) => "($unsigned(" + (cirVL a) + ") >> " + (cirVL amount) + ")"
+        case eSIntShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
+        case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
+        case eSIntNot(a) => "~" + (cirVL a)
+        case eSIntNeg(a) => "(-" + (cirVL a) + ")"
+        case eSIntBin(op, a, b) => "(" + (cirVL a) + " " + (sbinOpStr op) + " " + (cirVL b) + ")"
+        case eSIntCmp(op, a, b) => "($signed(" + (cirVL a) + ") " + (scmpOpStr op) + " $signed(" + (cirVL b) + "))"
+        case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
+        case eBitsToSInt(a) => "$signed(" + (cirVL a) + ")"
+        case eSIntToBits(a) => cirVL a
+        case eUDiv(a, b) => "($unsigned(" + (cirVL a) + ") / $unsigned(" + (cirVL b) + "))"
+        case eURem(a, b) => "($unsigned(" + (cirVL a) + ") % $unsigned(" + (cirVL b) + "))"
+        case eSIntDiv(a, b) => "($signed(" + (cirVL a) + ") / $signed(" + (cirVL b) + "))"
+        case eSIntRem(a, b) => "($signed(" + (cirVL a) + ") % $signed(" + (cirVL b) + "))"
+        case eInstOut(inst, port) => inst + "_" + port
+        // Stage B: a combinational array read renders as the plain Verilog
+        // array index `mem[addr]` (the legacy `memRead` text, no parentheses).
+        case eMemRead(mem, addr) => mem + "[" + (cirVL addr) + "]"
+        case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
+    }
 def hvalEq[t: HType](x: HVal t, y: HVal t): Boolean = match t {
     case hBool => match x {
         case vBool(a) => match y {
@@ -832,6 +909,14 @@ def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
         case eSIntDiv(a, b) => sdivVal (cirEval a env) (cirEval b env)
         case eSIntRem(a, b) => sremVal (cirEval a env) (cirEval b env)
         case eInstOut(inst, port) => env t (inst + "_" + port)
+        // Stage B: a combinational memory read is an UNINTERPRETED atom here.
+        // cirEval has no memory store (env maps NAMES to values of one HType),
+        // so the read is looked up under the canonical array-index text
+        // `mem[addr]` - the caller env decides its value. This path never
+        // drives hardware (nothing in the lowering/printer code calls cirEval),
+        // and it is never a silent zero: a proof that wants concrete array
+        // contents must interpret that atom in its env.
+        case eMemRead(mem, addr) => env t (mem + "[" + (cirVL addr) + "]")
         case eMux(c, a, b) => match cirEval c env {
             case vBool(cc) => match cc {
                 case true => cirEval a env
@@ -850,66 +935,6 @@ def natNonZero(v: Nat): Boolean = match v {
     case zero => false
     case succ(_) => true
 }
-/// Verilog rendering of a core expression (self-determined). Context-sensitive
-/// unsigned-semantics operators pin `$unsigned(...)` on their operands, and
-/// signed literals carry their width (`W'sdN`), so a signed wire reached
-/// through `eSIntToBits` cannot flip Verilog's context-determined signedness.
-def cirVL[t: HType](e: TExpr t): String =
-    match e {
-        case eBool(b) => match b {
-            case true => "1"
-            case false => "0"
-        }
-        case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
-        case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
-        case eSIntLit(w, bits) => string_concat (nat_to_dec w) (string_concat "'sd" (nat_to_dec (bitsToNat bits)))
-        case eVar(name) => name
-        case eNot(a) => "!" + (cirVL a)
-        case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
-        case eOr(a, b) => "(" + (cirVL a) + " || " + (cirVL b) + ")"
-        case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
-        case eEq(a, b) => "(" + (cirVL a) + " == " + (cirVL b) + ")"
-        case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
-        case eUNot(a) => "~" + (cirVL a)
-        case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
-        case eUCmp(op, a, b) => "($unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + "))"
-        // No parentheses: this is the same text the legacy `unary("&", a)` arm
-        // emitted, and Verilog's unary reduction binds tighter than any binary
-        // operator, so the legacy byte-for-byte output is preserved.
-        case eRed(op, a) => (redOpStr op) + (cirVL a)
-        case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
-        case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
-        case eWord1(a) => match a {
-            case eBool(bb) => match bb {
-                case true => "1'b1"
-                case false => "1'b0"
-            }
-            case _ => cirVL a
-        }
-        case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
-        case eResize(a, _) => cirVL a
-        case eShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
-        case eShr(a, n) => "($unsigned(" + (cirVL a) + ") >> " + (nat_to_dec n) + ")"
-        case eShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
-        case eShrVar(a, amount) => "($unsigned(" + (cirVL a) + ") >> " + (cirVL amount) + ")"
-        case eSIntShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
-        case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
-        case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
-        case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
-        case eSIntNot(a) => "~" + (cirVL a)
-        case eSIntNeg(a) => "(-" + (cirVL a) + ")"
-        case eSIntBin(op, a, b) => "(" + (cirVL a) + " " + (sbinOpStr op) + " " + (cirVL b) + ")"
-        case eSIntCmp(op, a, b) => "($signed(" + (cirVL a) + ") " + (scmpOpStr op) + " $signed(" + (cirVL b) + "))"
-        case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
-        case eBitsToSInt(a) => "$signed(" + (cirVL a) + ")"
-        case eSIntToBits(a) => cirVL a
-        case eUDiv(a, b) => "($unsigned(" + (cirVL a) + ") / $unsigned(" + (cirVL b) + "))"
-        case eURem(a, b) => "($unsigned(" + (cirVL a) + ") % $unsigned(" + (cirVL b) + "))"
-        case eSIntDiv(a, b) => "($signed(" + (cirVL a) + ") / $signed(" + (cirVL b) + "))"
-        case eSIntRem(a, b) => "($signed(" + (cirVL a) + ") % $signed(" + (cirVL b) + "))"
-        case eInstOut(inst, port) => inst + "_" + port
-        case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
-    }
 
 /// Top-level condition rendering: drop the redundant outer parens of binary
 /// Bool operators, mirroring emitCondStr's legacy binary arm.
@@ -978,6 +1003,7 @@ def cirKey[t: HType](e: TExpr t): String =
         case eSIntDiv(a, b) => "SIntDiv(" + (cirKey a) + "," + (cirKey b) + ")"
         case eSIntRem(a, b) => "SIntRem(" + (cirKey a) + "," + (cirKey b) + ")"
         case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
+        case eMemRead(mem, addr) => "MR(" + mem + "," + (cirKey addr) + ")"
         case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
     }
 
@@ -1035,6 +1061,9 @@ def cirReadsRev[t: HType](e: TExpr t, acc: List[String]): List[String] =
         case eSIntDiv(a, b) => cirReadsRev b (cirReadsRev a acc)
         case eSIntRem(a, b) => cirReadsRev b (cirReadsRev a acc)
         case eInstOut(inst, port) => lcons (inst + "_" + port) acc
+        // Stage B: SOURCE order is the memory name first, then its address reads
+        // (the same read set the legacy scanExpr produced for memRead).
+        case eMemRead(mem, addr) => cirReadsRev addr (lcons mem acc)
         case eMux(c, a, b) => cirReadsRev b (cirReadsRev a (cirReadsRev c acc))
     }
 
@@ -1316,6 +1345,22 @@ struct CoreSig {
     dir: SigDir
 }
 
+/// One memory DECLARATION of a combinational core (Stage B, docs/hdl-core-
+/// memory-slice-design.md §5): the `createMem(name, words, width)` node raised
+/// into the core. `words` is createMem arg 2 and `width` arg 3, both CLOSED
+/// ground Nats (invariant I7/T8). Like SeqMem, a memory is registered STATE,
+/// never a value: it has no HType; the comb core carries the declaration plus
+/// the read equations, and the comb printer emits the declaration with the
+/// legacy `memDeclLine` renderer (invariant I2).
+struct CoreMem {
+    /// Declared memory name (the `reg ... name [0:words-1]` identifier).
+    name: String
+    /// Word count = createMem argument 2 (NOT the factory argument order).
+    words: Nat
+    /// Cell bit width = createMem argument 3.
+    width: Nat
+}
+
 /// One parent expression bound to a child input port (hierarchical core S3-B).
 struct CoreConn {
     port: String
@@ -1337,6 +1382,12 @@ struct CombCore {
     sigs: List[CoreSig]
     defs: List[CoreDef]
     insts: List[Tuple3[String, CombCore, List[CoreConn]]]
+    /// Stage-B memory declarations (docs/hdl-core-memory-slice-design.md §5).
+    /// SYNTHESISED STATE, not a value: it only feeds the declaration section of
+    /// the printer. A comb-only module may declare at most ONE memory in this
+    /// slice (the builder refuses a second; a SeqCore owns its memories in its
+    /// own table instead, see the SeqCore construction in hdl-seq-core).
+    mems: List[CoreMem]
 }
 
 /// One wire/output binding in the current symbolic map (type-indexed value).
@@ -1367,9 +1418,14 @@ struct CoreCtl {
     cur: List[CoreBind]
     frames: List[CoreFrame]
     insts: List[Tuple3[String, CombCore, List[CoreConn]]]
+    /// Stage-B memory declarations recorded so far, NEWEST FIRST (the builder
+    /// prepends, exactly like `sigs`/`cur`). Carried into `CombCore.mems` by
+    /// `lowerCombCore`; the comb builder accepts at most one (a second
+    /// `createMem` flips supported=false, never a guessed multi-memory core).
+    mems: List[CoreMem]
 }
 
-def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil, lnil)
+def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil, lnil, lnil)
 
 def coreBindFind(map: List[CoreBind], name: String): Option[CoreBind] = match map {
     case lnil => None
@@ -2801,7 +2857,7 @@ def updateCoreCtl(f: CoreCtl -> CoreCtl): Unit =
         case true => updateCoreCtlWith (f c)
     }
 
-def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames, c.insts)
+def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames, c.insts, c.mems)
 
 def coreSigOfBoolDecl(e: Expr): Option[CoreSig] = match e {
     case create(n) => Some (CoreSig.mk(n, hBool, dInternal))
@@ -2871,6 +2927,14 @@ def coreSigReplaceInPlace(xs: List[CoreSig], nm: String, ty: HType, dir: SigDir)
     }
 }
 
+/// The declared comb memory with this name, if any.
+def coreMemFind(mems: List[CoreMem], name: String): Option[CoreMem] = match mems {
+    case lnil => None
+    case lcons(m, t) => match str_eq(m.name, name) {
+        case true => Some m
+        case false => coreMemFind(t, name)
+    }
+}
 /// The ONE declaration funnel of the typed core, with the legacy emitter's
 /// port-precedence rule. Bundle factories create plain wires first and then
 /// rebuild the same-named fields as directed ports, and the Verilog generator
@@ -2894,13 +2958,16 @@ def coreSigReplaceInPlace(xs: List[CoreSig], nm: String, ty: HType, dir: SigDir)
 def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = match c.supported {
     case false => c
     case true => match coreSigFind c.sigs name {
-        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
+        case None => match coreMemFind c.mems name {
+            case Some(_) => coreUnsupported c
+            case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts, c.mems)
+        }
         case Some(old) => match old.dir {
             case dInternal => match dir {
                 case dInternal => c
                 case _ =>
                     let sigs2 = coreSigReplaceInPlace c.sigs name ty dir;
-                    CoreCtl.mk(true, sigs2, c.cur, c.frames, c.insts)
+                    CoreCtl.mk(true, sigs2, c.cur, c.frames, c.insts, c.mems)
             }
             case _ => match dir {
                 case dInternal => c
@@ -2912,6 +2979,94 @@ def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = matc
         }
     }
 }
+
+/// Stage-B memory helpers (docs/hdl-core-memory-slice-design.md §5).
+/// Decidable Nat equality as a Boolean (the record/validation paths need a
+/// total Boolean, unlike the width TRANSPORT proofs in the converters).
+def natEqBool(a: Nat, b: Nat): Boolean = match natDecEq a b {
+    case yes(_) => true
+    case no(_) => false
+}
+
+
+/// Word-count rule of a comb memory declaration: GROUND and nonzero (I7).
+def coreMemWordsOK(words: Nat): Boolean = match nat_is_ground words {
+    case false => false
+    case true => nat_lt zero words
+}
+
+/// Cell-width rule: GROUND and at least TWO bits. A 1-bit cell is rejected on
+/// purpose: `createMem` carries only a width, so a Bool cell and a `Bits[1]`
+/// cell are indistinguishable at the declaration node (trap T10); the shape
+/// stays out until it is pinned (design §4.7.5), exactly as Stage A does.
+def coreMemWidthOK(width: Nat): Boolean = match nat_is_ground width {
+    case false => false
+    case true => nat_lt 1 width
+}
+
+/// Record one memory declaration: at most ONE per comb core in this slice
+/// (a second `createMem` flips supported=false - never a guessed multi-memory
+/// decl section), and the name must be disjoint from the declared signals.
+def coreMemAdd(c: CoreCtl, name: String, words: Nat, width: Nat): CoreCtl = match c.mems {
+    case lcons(_, _) => coreUnsupported c
+    case lnil => match coreSigFind c.sigs name {
+        case Some(_) => coreUnsupported c
+        case None => match coreMemWordsOK words {
+            case false => coreUnsupported c
+            case true => match coreMemWidthOK width {
+                case false => coreUnsupported c
+                case true => CoreCtl.mk(true, c.sigs, c.cur, c.frames, c.insts, lcons (CoreMem.mk(name, words, width)) lnil)
+            }
+        }
+    }
+}
+
+/// Stage-B read rule: the read RESULT type must be hBits w with w == the
+/// declared CELL width. SInt / Bool cells stay out of this slice (their
+/// declaration and accessor shapes are not pinned, design §4.7.5).
+def coreMemCellFits(ty: HType, mem: CoreMem): Boolean = match ty {
+    case hBits(w) => natEqBool w mem.width
+    case _ => false
+}
+
+/// Build the typed read. The ADDRESS is a natural-type box: Verilog indexes by
+/// VALUE, not by declared width, so no width is coerced (trap T9). Only a
+/// bit-vector natural type is admitted (the read factories take UInt); a
+/// SInt/Bool address is not a memory index shape this slice models.
+def coreMemReadExpr[t: HType](mem: String, addrBox: CoreBox): Option[TExpr t] = match addrBox.ty {
+    case hBits(w) => match coreBoxAt[hBits w] addrBox {
+        case Some(a) => Some (eMemRead[t, hBits w] mem a)
+        case None => None
+    }
+    case hUInt(w) => match coreBoxAt[hUInt w] addrBox {
+        case Some(a) => Some (eMemRead[t, hUInt w] mem a)
+        case None => None
+    }
+    case _ => None
+}
+
+/// One whole-RHS combinational memory read: `assign target = mem[addr]`
+/// (the 12b/`readAsync` shape). The memory must be a DECLARED CoreMem, its
+/// cell width must equal the target type width, and the address must convert
+/// through `toCoreAny` (natural leaf / tcore / same-type mux only). Every other
+/// shape returns None and keeps the module on the legacy printer.
+def coreMemReadRhs[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match rhs {
+    case memRead(me, ae) => match me {
+        case createMem(mn, _, _) => match coreMemFind c.mems mn {
+            case None => None
+            case Some(mem) => match coreMemCellFits t mem {
+                case false => None
+                case true => match toCoreAny ae {
+                    case None => None
+                    case Some(ab) => coreMemReadExpr[t] mn ab
+                }
+            }
+        }
+        case _ => None
+    }
+    case _ => None
+}
+
 def coreInstOutAt[t: HType](inst: String, port: String): TExpr t = eInstOut inst port
 
 def coreCtlInstFind(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Option[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
@@ -2950,7 +3105,7 @@ def coreRecordConn(c: CoreCtl, inst: String, port: String, rhs: Expr): CoreCtl =
                     case true => coreUnsupported c
                     case false => match toCore[csig.ty] rhs {
                         case None => coreUnsupported c
-                        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, c.frames, coreCtlInstSetConns(c.insts, inst, lcons(CoreConn.mk(port, corePack[csig.ty] x)) ci._3))
+                        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, c.frames, coreCtlInstSetConns(c.insts, inst, lcons(CoreConn.mk(port, corePack[csig.ty] x)) ci._3), c.mems)
                     }
                 }
                 case dOut => coreUnsupported c
@@ -2980,6 +3135,21 @@ def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match r
     }
     case _ => None
 }
+/// Assign `n := rhs` at the declared signal type: the ONE arm that admits the
+/// Stage-B whole-RHS memory read, then the typed-expression path, then a direct
+/// child-output subSignal. Kept as its own def so `coreRecordStmt` stays one
+/// match level shallower than the parser limit.
+def coreAssignSig(c: CoreCtl, n: String, sig: CoreSig, rhs: Expr): CoreCtl =
+    match coreMemReadRhs[sig.ty] c rhs {
+        case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts, c.mems)
+        case None => match toCore[sig.ty] rhs {
+            case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts, c.mems)
+            case None => match coreSubSignalOut[sig.ty] c rhs {
+                case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts, c.mems)
+                case None => coreUnsupported c
+            }
+        }
+    }
 /// Record one statement/declaration into the typed core state. Bool declarations
 /// and width-carrying declarations are both registered through the single
 /// declaration funnel coreAddSig (port-after-wire shadowing included) —
@@ -2998,13 +3168,7 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
                     case None => coreUnsupported c
                     case Some(n) => match coreSigAssignable c.sigs n {
                         case None => coreUnsupported c
-                        case Some(sig) => match toCore[sig.ty] rhs {
-                            case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
-                            case None => match coreSubSignalOut[sig.ty] c rhs {
-                                case None => coreUnsupported c
-                                case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
-                            }
-                        }
+                        case Some(sig) => coreAssignSig c n sig rhs
                     }
                 }
             }
@@ -3034,6 +3198,9 @@ def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
             case partsel(_, _, _) => c
             case memRead(_, _) => c
             case subSignal(_, _) => c
+            // Stage-B memory DECLARATION: `let myRam = memUInt(8, 32)` records
+            // the (name, words, width) node; STATE, never a def/sig.
+            case createMem(n, words, width) => coreMemAdd c n words width
             case _ => coreUnsupported c
         }
     }
@@ -3054,7 +3221,7 @@ def coreWhenBegin(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
     case false => c
     case true => match tboolOf cond {
         case None => coreUnsupported c
-        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames, c.insts)
+        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames, c.insts, c.mems)
     }
 }
 
@@ -3065,7 +3232,7 @@ def coreWhenElse(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
         case lcons(f, rest) => match tboolOf cond {
             case None => coreUnsupported c
             case Some(x) => CoreCtl.mk(true, c.sigs, f.base,
-                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest, c.insts)
+                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest, c.insts, c.mems)
         }
     }
 }
@@ -3075,7 +3242,7 @@ def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
     case true => match c.frames {
         case lnil => coreUnsupported c
         case lcons(f, rest) => CoreCtl.mk(true, c.sigs, f.base,
-            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest, c.insts)
+            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest, c.insts, c.mems)
     }
 }
 
@@ -3083,9 +3250,9 @@ def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
 /// conditions; nesting supplies negation). Without otherwise the base map is
 /// the implicit else branch (an unset target stays absent -> lowering rejects).
 def coreCloseWhenBranch(c: CoreCtl, f: CoreFrame, rest: List[CoreFrame]): CoreCtl = match f.isDefault {
-    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest, c.insts)
+    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest, c.insts, c.mems)
     case false => CoreCtl.mk(true, c.sigs,
-        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest, c.insts)
+        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest, c.insts, c.mems)
 }
 
 def coreWhenEnd(c: CoreCtl): CoreCtl = match c.supported {
@@ -3576,9 +3743,13 @@ def isRegExpr(e: Expr): Boolean = match e {
 // multi-module workaround is buildMultiTree in examples/hdl/09-hierarchy.typort),
 // so tools walk this registry to emit a self-contained design: designVL in
 // hdl-verilog.typort starts from a top tree and pulls transitively
-// instantiated defs from here. Known limitation: two instantiations of one
-// parametric module with different arguments (myAdder[8] / myAdder[16])
-// collide on the module name; the first registration is kept.
+// instantiated defs from here. Two instantiations of one parametric module
+// with different GROUND widths (myAdder[8] / myAdder[16]) still collide on
+// the module name and the first registration is kept, but the emit path no
+// longer emits the silently-truncating design: registerModuleTree records a
+// per-name ground declaration signature in "ModuleWidthSigs" and
+// designWidthGuard refuses the whole design before any file is written
+// (docs/param-width-root-fix-analysis.md §11).
 
 /// The design-wide module table: completed module defs deduped by name with FIRST-WINS
 /// (`registerModuleTree`). A single ModuleTree does not carry submodule defs, so consumers
@@ -3601,6 +3772,324 @@ def registryContains[n: Nat](defs: Vec[ModuleDef] n, name: String): Boolean = ma
     }
 }
 
+// ---------- Same-name instantiation width signatures (emit refusal) ----------
+// The design-wide `ModuleRegistry` dedups by module NAME, FIRST-WINS, and a
+// ModuleDef carries no parameter signature. Two instantiations of one
+// parametric module at different ground widths therefore collapse to ONE def:
+// every later instance silently ties its nets to the first def's port widths
+// (docs/param-width-root-fix-analysis.md §11: measured, exit 0, L13a and the
+// Reference engine identical). designWidthGuard already refuses a FROZEN
+// (non-ground) width; this section makes the other silent mode visible - a
+// second registration of the same name whose ground declaration signature
+// differs from the first is recorded as a conflict and the emit guard refuses
+// the whole design before any file is written.
+//
+// Recording happens inside `registerModuleTree` - the single funnel every
+// completed module tree reaches BEFORE the registry dedup, so both
+// instantiations are seen. Two disciplines keep the record honest and
+// idempotent:
+//   - GROUND-ONLY ROUNDS: a signature is recorded only when EVERY
+//     width-carrying declaration of that tree has a ground width
+//     (`nat_is_ground`). The declaration-time self-check reproduces a module
+//     body with class parameters bound as Rigid (Phase-A); those global writes
+//     are rolled back by `check_globals_snapshot/restore` anyway, and the
+//     ground gate additionally keeps a partially-known round from becoming a
+//     false "first signature" (a mixed literal/parameter module is exactly
+//     what that pass produces).
+//   - ORDER-INSENSITIVE COMPARISON: `widthKeysEqual` compares the declaration
+//     (name, width) sets by mutual containment, so a replay of one
+//     parameterization (same widths, possibly different statement residue)
+//     never reports a conflict.
+// The record lives in the mutable global "ModuleWidthSigs", whose struct name
+// must equal the global name (ModuleRegistry / ModuleSigs convention). It is
+// deliberately NOT reset by designVL / moduleTreeVL (those reset
+// ModuleRegistry, whose deduped defs the guard no longer needs) - the guard
+// runs BEFORE the printer and must still see the record.
+
+/// One ground width-carrying declaration of a module body: the signal name and
+/// its ground bit width. Ports, internal wires, registers and memory words all
+/// contribute, so a parameter that only changes an internal width is also
+/// caught.
+struct WidthSigKey {
+    /// Signal name (port, wire, register or memory) as declared.
+    name: String
+    /// Declared bit width, ground Nat only (non-ground declarations never enter a signature).
+    width: Nat
+}
+
+/// Running signature scan over a module's statements: the ground width keys
+/// collected so far, plus whether EVERY width-carrying statement had a ground
+/// width.
+struct WidthSigScan {
+    /// Width-carrying declarations with a ground width; the fold prepends, so
+    /// the final list is source order (same discipline as hdl-check's WidthScan).
+    keys: List[WidthSigKey]
+    /// False as soon as one width-carrying declaration has a non-ground width:
+    /// the round's signature is incomplete and must not be recorded.
+    complete: Boolean
+}
+
+/// Empty signature scan seed (ground values only: a polymorphic `lnil` in a
+/// global/seed stalls List matches, so the empty list is typed explicitly).
+def widthSigScanFresh: WidthSigScan =
+    let k: List[WidthSigKey] = lnil;
+    WidthSigScan.mk(k, true)
+
+/// One width-carrying declaration extracted from an Expr: the declared name and
+/// its width (ground or not - widthSigStep asks nat_is_ground).
+struct WidthSigDecl {
+    /// Declared signal name.
+    name: String
+    /// Declared width, before the ground test.
+    width: Nat
+}
+
+/// Recognises a width-carrying declaration leaf (port / wire / register /
+/// memory word width) and returns its name and width; any other Expr yields
+/// None. Bool declarations and non-width statements are ignored.
+def widthSigProbe(e: Expr): Option[WidthSigDecl] = match e {
+    case createWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createInWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createOutWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createInOutWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createRegWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createRegWidthInit(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createRegWidthCd(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createRegWidthInitCd(n, w, _, _) => Some (WidthSigDecl.mk(n, w))
+    case createOutRegWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createOutRegWidthInit(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createSIntWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntInWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntOutWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntInOutWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntRegWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntRegWidthInit(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createSIntRegWidthCd(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createSIntRegWidthInitCd(n, w, _, _) => Some (WidthSigDecl.mk(n, w))
+    case createSIntOutRegWidth(n, w) => Some (WidthSigDecl.mk(n, w))
+    case createSIntOutRegWidthInit(n, w, _) => Some (WidthSigDecl.mk(n, w))
+    case createMem(n, _, w) => Some (WidthSigDecl.mk(n, w))
+    case _ => None
+}
+
+/// Folds one statement into the signature scan: a ground width prepends its
+/// key, a non-ground width marks the round incomplete (the keys stay, but the
+/// caller refuses to record an incomplete signature), and a non-width node is
+/// ignored.
+def widthSigStep(e: Expr, acc: WidthSigScan): WidthSigScan = match widthSigProbe(e) {
+    case None => acc
+    case Some(d) => match nat_is_ground(d.width) {
+        case true =>
+            let ks: List[WidthSigKey] = lcons (WidthSigKey.mk(d.name, d.width)) acc.keys;
+            WidthSigScan.mk(ks, acc.complete)
+        case false => WidthSigScan.mk(acc.keys, false)
+    }
+}
+
+/// Applies widthSigStep to every element of a whole Vec[Expr] and returns the
+/// accumulated WidthSigScan (same shape as hdl-check's widthScanAll).
+def widthSigScanAll[ne: Nat](es: Vec[Expr] ne, acc: WidthSigScan): WidthSigScan = match es {
+    case nil => acc
+    case cons(h, t) => widthSigScanAll(t, widthSigStep(h, acc))
+}
+
+/// Decimal width - 1 for the rendered Verilog range: saturating nat_sub matches
+/// the printer's width_range, which emits at most 1 bit for widths <= 1.
+def widthSigHi(width: Nat): String = nat_to_dec(nat_sub(width, 1))
+
+/// One declaration rendered as `hi:0 name` (no enclosing brackets; widthSigStr
+/// supplies the signature's single bracket pair).
+def widthSigKeyStr(k: WidthSigKey): String =
+    let p = string_concat(widthSigHi(k.width), ":0 ");
+    string_concat(p, k.name)
+
+/// Renders the keys in source order as `hi:0 name, hi:0 name...`; a name
+/// repeated later in the vector (replay residue) is skipped so the text stays
+/// canonical (first occurrence wins).
+def widthSigRender(keys: List[WidthSigKey], seen: List[String], acc: String): String = match keys {
+    case lnil => acc
+    case lcons(k, rest) =>
+        match strInList(k.name, seen) {
+            case true => widthSigRender(rest, seen, acc)
+            case false =>
+                let piece = widthSigKeyStr(k);
+                let next = match str_eq(acc, "") {
+                    case true => piece
+                    case false => string_concat(acc, string_concat(", ", piece))
+                };
+                widthSigRender(rest, lcons k.name seen, next)
+        }
+}
+
+/// Typed empty seen-names seed for widthSigRender.
+def widthSigNamesFresh: List[String] =
+    let e: List[String] = lnil;
+    e
+
+/// The whole signature rendered as `[hi:0 name, ...]` - a single declaration
+/// renders e.g. `[7:0 a]`, which is the text the refusal message quotes.
+def widthSigStr(keys: List[WidthSigKey]): String =
+    let inner = widthSigRender(keys, widthSigNamesFresh, "");
+    let s = string_concat("[", inner);
+    string_concat(s, "]")
+
+/// True iff key `k` occurs in `keys` under the same name and the same width
+/// (natDecEq proves the width equality on ground Nats).
+def widthKeyIn(keys: List[WidthSigKey], k: WidthSigKey): Boolean = match keys {
+    case lnil => false
+    case lcons(x, t) => match str_eq(x.name, k.name) {
+        case true => match natDecEq x.width k.width {
+            case yes(_) => true
+            case no(_) => false
+        }
+        case false => widthKeyIn(t, k)
+    }
+}
+
+/// True iff every key of `keys` appears in `against` with the same width;
+/// `against` may hold extra (duplicate/residue) keys.
+def widthKeysMatch(keys: List[WidthSigKey], against: List[WidthSigKey]): Boolean = match keys {
+    case lnil => true
+    case lcons(k, t) => match widthKeyIn(against, k) {
+        case true => widthKeysMatch(t, against)
+        case false => false
+    }
+}
+
+/// Mutual containment of two signatures - order- and duplicate-insensitive
+/// equality, the idempotence condition for repeated registrations.
+def widthKeysEqual(a: List[WidthSigKey], b: List[WidthSigKey]): Boolean = match widthKeysMatch(a, b) {
+    case true => widthKeysMatch(b, a)
+    case false => false
+}
+
+/// One module name's first recorded ground signature.
+struct ModuleWidthSigRec {
+    /// Module name this signature belongs to.
+    name: String
+    /// The first ground signature recorded for that name.
+    keys: List[WidthSigKey]
+}
+
+/// One detected same-name/different-width collision: the module name and the
+/// two rendered signatures (first registration vs the later one that differs).
+struct ModuleWidthConflict {
+    /// Module name the two instantiations share.
+    name: String
+    /// Rendered signature of the first ground registration.
+    first: String
+    /// Rendered signature of the later, differing registration.
+    second: String
+}
+
+/// The whole record under the mutable global "ModuleWidthSigs" (the global name
+/// equals the type name, like ModuleRegistry / ModuleSigs).
+struct ModuleWidthSigs {
+    /// Per-name first ground signatures.
+    sigs: List[ModuleWidthSigRec]
+    /// Detected collisions, in discovery order.
+    conflicts: List[ModuleWidthConflict]
+}
+
+/// Typed empty sig-record list seed.
+def widthSigRecsFresh: List[ModuleWidthSigRec] =
+    let e: List[ModuleWidthSigRec] = lnil;
+    e
+
+/// Typed empty conflict list seed.
+def widthSigConflictsFresh: List[ModuleWidthConflict] =
+    let e: List[ModuleWidthConflict] = lnil;
+    e
+
+/// Empty `ModuleWidthSigs` seed (ground values only: the global default must
+/// be a ground value or the List matches stall).
+def moduleWidthSigsFresh: ModuleWidthSigs =
+    ModuleWidthSigs.mk(widthSigRecsFresh, widthSigConflictsFresh)
+
+/// Looks up a module name's first recorded signature.
+def widthSigRecFind(recs: List[ModuleWidthSigRec], name: String): Option[ModuleWidthSigRec] = match recs {
+    case lnil => None
+    case lcons(r, t) => match str_eq(r.name, name) {
+        case true => Some(r)
+        case false => widthSigRecFind(t, name)
+    }
+}
+
+/// True iff a conflict is already recorded for this module name.
+def widthConflictFind(cs: List[ModuleWidthConflict], name: String): Boolean = match cs {
+    case lnil => false
+    case lcons(c, t) => match str_eq(c.name, name) {
+        case true => true
+        case false => widthConflictFind(t, name)
+    }
+}
+
+/// Adds one conflict record for `name` unless one is already recorded (dedup
+/// keeps the FIRST collision - the one the guard reports).
+def recordWidthConflict(name: String, first: String, second: String): Unit =
+    let g: ModuleWidthSigs = get_global_default("ModuleWidthSigs", moduleWidthSigsFresh);
+    match widthConflictFind(g.conflicts, name) {
+        case true => unit
+        case false =>
+            let rec = ModuleWidthConflict.mk(name, first, second);
+            // change_mutable_default installs the SEED verbatim when the global is
+            // missing and does NOT apply the lambda (L13a builtin semantics), so the
+            // seed must already contain the new record. A conflict always implies an
+            // earlier signature record, i.e. the global exists; the seeded form only
+            // covers the unreachable fresh case without losing the conflict.
+            let seed = ModuleWidthSigs.mk(widthSigRecsFresh, lcons rec widthSigConflictsFresh);
+            let _ = change_mutable_default("ModuleWidthSigs", x => ModuleWidthSigs.mk(x.sigs, lcons rec x.conflicts), seed);
+            unit
+    }
+
+/// The recording funnel hook: on the FIRST ground round of a module name it
+/// records the ground declaration signature; on a later ground round whose
+/// signature differs it records a conflict (ModuleRegistry keeps the first def,
+/// so the later instantiation would be emitted against the wrong widths).
+/// Rounds whose signature is incomplete (any non-ground width) are skipped:
+/// they are declaration-time Phase-A artifacts or otherwise unknowable, and
+/// comparing them would be guessing.
+def recordModuleWidthSig(md: ModuleDef): Unit =
+    let scan = widthSigScanAll(md.expr, widthSigScanFresh);
+    match scan.complete {
+        case false => unit
+        case true =>
+            let g: ModuleWidthSigs = get_global_default("ModuleWidthSigs", moduleWidthSigsFresh);
+            match widthSigRecFind(g.sigs, md.name) {
+                case None =>
+                    let rec = ModuleWidthSigRec.mk(md.name, scan.keys);
+                    // Seed == the state after upserting: change_mutable_default drops the
+                    // lambda on a missing global, and building the seed with the same
+                    // prepend makes both branches (fresh / existing) identical.
+                    let seed = ModuleWidthSigs.mk(lcons rec widthSigRecsFresh, widthSigConflictsFresh);
+                    let _ = change_mutable_default("ModuleWidthSigs", x => ModuleWidthSigs.mk(lcons rec x.sigs, x.conflicts), seed);
+                    unit
+                case Some(prev) => match widthKeysEqual(scan.keys, prev.keys) {
+                    case true => unit
+                    case false => recordWidthConflict(md.name, widthSigStr(prev.keys), widthSigStr(scan.keys))
+                }
+            }
+    }
+
+/// The refusal line for the first recorded same-name/different-width collision:
+/// `module m is instantiated at different widths: [7:0 a] vs [15:0 a]`.
+def widthConflictText(c: ModuleWidthConflict): String =
+    let p = string_concat("module ", c.name);
+    let q = string_concat(p, " is instantiated at different widths: ");
+    let r = string_concat(q, c.first);
+    let s = string_concat(r, " vs ");
+    string_concat(s, c.second)
+
+/// The first recorded collision rendered as the emit refusal line, or "" when
+/// there is none. Called by hdl-check's designWidthGuard (loaded after this
+/// file); this file must not call the guard itself (no forward references).
+def moduleWidthConflictMsg(): String =
+    let g: ModuleWidthSigs = get_global_default("ModuleWidthSigs", moduleWidthSigsFresh);
+    match g.conflicts {
+        case lnil => ""
+        case lcons(c, _) => widthConflictText(c)
+    }
+
 // Register a completed module tree's head def (no-op for empty trees).
 /// Registers a completed tree's head def in the `ModuleRegistry` global: a no-op when the
 /// head name is `""` (empty tree) or when the name is already present (first registration
@@ -3611,6 +4100,7 @@ def registerModuleTree(t: ModuleTree): Unit =
     match str_eq(md.name, "") {
         case true => unit
         case false =>
+            let _ = recordModuleWidthSig(md);
             let _ = change_mutable_default("ModuleRegistry",
                 x => match registryContains(x.defs, md.name) {
                     case true => x

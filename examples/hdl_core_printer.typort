@@ -4,6 +4,10 @@
 // `moduleTreeVLFromCore` 先 `lowerCombCore`：能降级且在 slice-1 子集内
 // 的模块走新的 ANF 打印（每个复合节点一条同宽临时 wire），否则回退到
 // legacy `moduleTreeVL`。两种打印并存，旧的 API 不变。
+//
+// Stage B（docs/hdl-core-memory-slice-design.md §5/§10）在 §15 追加内存**异步读**：
+// 组合核心为它加了内存声明槽 + eMemRead；12b 走 comb core，12d（when 写口）走
+// 零寄存器 SeqCore。SInt / Bool(w=1) cell 与多内存仍是 legacy 回退（§15c）。
 // ============================================================
 
 // 1. 组合：比较 + 加法 + mux（→ 核心路径）
@@ -485,3 +489,73 @@ module cvMem {
 
 println("=== core printer: cvMem (12-memory memWriteRead -> seq core; inline sync read, 0 temps) ===")
 println(moduleTreeVLFromSeqCore(cvMem.create.tree))
+
+// 15. 内存异步读（Stage B，docs/hdl-core-memory-slice-design.md §5）：`readAsync`
+//     返回的是**组合值** `mem[addr]`。组合核心因此有一个内存声明槽 + 一个
+//     `eMemRead` 节点：声明用 legacy 的 memDeclLine 同位置打印（wire 之后、assign
+//     之前），读打成普通 `assign rd = myRam[addr];`（0 个 ANF 临时 wire，读绝不
+//     被提升成 always 块外/内的另一形态）。12b 形状：
+module cvMemAsync {
+    input addr = UInt[8]
+    output out = UInt[8]
+    let myRam = memUInt(8, 32)
+    let rd = myRam.readAsync(addr)
+    out := rd
+}
+
+// 15b. 12d 形状：when 包裹的写口 + 异步读 → 零寄存器 SeqCore（写口撑起 always 块）。
+//      写口的 wrapper 条件是写口自己的 `guard`，打印成嵌套 `if`（legacy 同样是
+//      两层 `if (en)`）；组合读留在代号 defs 里，不参与 always 块。
+module cvMemInWhen {
+    input addr = UInt[8]
+    input d = UInt[8]
+    input en = Bool
+    output out = UInt[8]
+    let myRam = memUInt(8, 16)
+    when en {
+        myRam.write(addr, d, en)
+    }
+    let rd = myRam.readAsync(addr)
+    out := rd
+}
+
+// 15c. 负向钉子（Stage B 明确留在 legacy）：
+//      * SInt cell 异步读：cell kind 不在 createMem 里，hSInt 目标被拒绝；
+//      * Bool(w=1) cell：createMem 只带宽度 ⇒ Bool 与 Bits[1] 声明不可区分（T10）；
+//      * 一个模块两个内存：组合核心只接受一个内存声明（第二个 flip supported=false）。
+module cvMemSIntAsync {
+    input addr = UInt[8]
+    output out = SInt[8]
+    let ram = memSInt(8, 8)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+module cvMemBoolAsync {
+    input addr = UInt[4]
+    output out = Bool
+    let ram = memBool(8)
+    let rd = ram.readAsync(addr)
+    out := rd
+}
+module cvMemMultiAsync {
+    input addr = UInt[4]
+    output a = UInt[8]
+    output b = UInt[8]
+    let ramA = memUInt(8, 8)
+    let ra = ramA.readAsync(addr)
+    a := ra
+    let ramB = memUInt(8, 8)
+    let rb = ramB.readAsync(addr)
+    b := rb
+}
+
+println("=== core printer: cvMemAsync (12b async read -> comb core, 0 temps) ===")
+println(moduleTreeVLFromCore(cvMemAsync.create.tree))
+println("=== core printer: cvMemInWhen (12d when-wrapped write + async read -> seq core) ===")
+println(moduleTreeVLFromSeqCore(cvMemInWhen.create.tree))
+println("=== core printer: cvMemSIntAsync (SInt cell async read -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvMemSIntAsync.create.tree))
+println("=== core printer: cvMemBoolAsync (Bool w=1 cell async read -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvMemBoolAsync.create.tree))
+println("=== core printer: cvMemMultiAsync (two memories -> legacy fallback) ===")
+println(moduleTreeVLFromCore(cvMemMultiAsync.create.tree))

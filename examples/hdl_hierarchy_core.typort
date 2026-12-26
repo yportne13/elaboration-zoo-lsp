@@ -39,7 +39,7 @@ module hierLeafMux2 {
 def leafBuilt: Option[CombCore] = lowerTopTree(hierLeafMux2.create.tree)
 def leafCore: CombCore = match leafBuilt {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 def leaf_lowers: Eq (isSomeCore leafBuilt) true = rfl
 
@@ -63,7 +63,7 @@ def hierOption: Option[CombCore] = lowerValidatedCore "hierTop" hierSigs hierDef
 def hier_lowers: Eq (isSomeCore hierOption) true = rfl
 def hierCore: CombCore = match hierOption {
     case Some(c) => c
-    case None => CombCore.mk("", lnil, lnil, lnil)
+    case None => CombCore.mk("", lnil, lnil, lnil, lnil)
 }
 
 def HierContract(core: CombCore, env: CoreEnv): Type 0 = Eq (coreOut[hBits 8] core env "y") (Some (hvalMuxBool2[hBits 8] (env hBool "sel") (env (hBits 8) "a") (env (hBits 8) "b")))

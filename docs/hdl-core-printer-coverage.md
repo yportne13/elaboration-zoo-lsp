@@ -29,14 +29,18 @@ For every `examples/hdl/*.typort` (28 files at this revision):
    FIRST `module <Name>` declaration. Three header shapes are accepted:
    `module n {`, `module n[w: Nat] {` (parameterized), `module n(` (Verilog-style,
    ports in the parens), and bare `module n` with the port list on following lines.
-2. Parameterized first modules (`module n[w: Nat]` / `module n[inCd]`) are SKIPPED
-   with an explicit reason: their `.create` needs a value argument, which must not
-   be guessed.
+2. Parameterized first modules (`module n[w: Nat]` / `module n[inCd]`) have no
+   default arguments, so the harness carries a per-file instantiation table
+   (`FIRST_MODULE_CREATE_ARGS` in the test) with the SAME concrete arguments the
+   example itself uses. A parameterized first module WITHOUT a table entry is
+   still SKIPPED with an explicit reason: its `.create` arguments must not be
+   guessed. Non-parameterized files never consult the table.
 3. Build the probe source = original file text plus, for the first module,
-   `println(moduleTreeVL(<Name>.create.tree))` (legacy reference),
-   `println(moduleTreeVLFromCore(<Name>.create.tree))`, and (when the seq printer
-   symbol exists in the loaded prelude)
-   `println(moduleTreeVLFromSeqCore(<Name>.create.tree))`.
+   `println(moduleTreeVL(<Name>.create[args].tree))` (legacy reference; the
+   historical `<Name>.create` spelling for a non-parameterized module),
+   `println(moduleTreeVLFromCore(<Name>.create[args].tree))`, and (when the seq
+   printer symbol exists in the loaded prelude)
+   `println(moduleTreeVLFromSeqCore(<Name>.create[args].tree))`.
 4. Run it through `elaboration_zoo_lsp::L13a_hybrid::prelude::run_with_full_prelude`
    (`path_id = 0`).
 5. Classify:
@@ -100,6 +104,10 @@ work-in-progress present in the working tree (`hdl-seq-core.typort` and
 | SKIP | 3 (`01 09 21`, all parameterized first modules) |
 | total | 28 |
 
+> Historical snapshot (2026-12-23). The CURRENT measured totals are in the last update
+> section: `CORE 27, FALLBACK 1, SKIP 0` (2026-12-26, parameterised first modules
+> instantiated instead of skipped).
+
 Of the 12 CORE files, 11 are combinational-module hits (comb core) and 1
 (`17-output-reg`) is a seq-core-only hit. All 13 FALLBACK rows are confirmed
 `core == legacy` (byte-identical modulo check-warning lines), i.e. the printer
@@ -123,8 +131,10 @@ The test prints the whole table (run with `--nocapture`) and asserts:
 - Only the FIRST module of each file is probed. Files whose first module is
   outside the slice can have later modules that are inside it; the report
   intentionally stays at the task-24 spec (one module per file, no guessing).
-- Parameterized first modules are skipped, not elaborated with invented
-  arguments (`01-basics`, `09-hierarchy`, `21-crossclock`).
+- Parameterized first modules are measured only with a recorded argument that
+  mirrors the example's own instantiation (`01-basics` -> `create[8]`,
+  `09-hierarchy` -> `create[8]`, `21-crossclock` -> `create[inCd]`); a
+  parameterized module without a table entry stays SKIP instead of guessing.
 - The CORE signal is the presence of an ANF temp. A degenerate module whose fully
   core-printed text needs no compound temp would be reported FALLBACK; the legacy
   comparison distinguishes that case (`core != legacy`), and none was observed
@@ -849,3 +859,152 @@ cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed (
 cargo test --lib                                         -> 1077 passed; 0 failed; 13 ignored
 cargo test --tests                                       -> 155 suites, all ok (test result: ok x155)
 ```
+
+---
+
+## Update 2026-12-26 (parameterised first modules are measured: SKIP 0; task-43)
+
+The three SKIP rows (`01-basics` / `09-hierarchy` / `21-crossclock`) were never measured:
+their FIRST module is parameterised (`module n[w: Nat]` / `module n[inCd]`), so the
+`.create` probe needs explicit arguments. The harness now carries a per-file instantiation
+table (`FIRST_MODULE_CREATE_ARGS` in the test) with the SAME concrete arguments each
+example uses itself:
+
+| file | first module | `.create[...]` args | argument taken from the example |
+|---|---|---|---|
+| `01-basics.typort` | `basicDecls[w: Nat]` | `8` | the file's own 01a print `basicDecls.create[8]` (its other modules also use 8) |
+| `09-hierarchy.typort` | `myAdder[w: Nat]` | `8` | the file instantiates `myAdder.create[8]` in `topWithAdder` / `topWithPorts` / `buildMultiTree` |
+| `21-crossclock.typort` | `ccPulse[inCd]` | `inCd` | the file's own domain `def inCd = ClockDomain.mk clkA rstA Async RisingEdge ActiveHigh` (its 21a print uses it) |
+
+A parameterised first module WITHOUT a table entry stays SKIP (its arguments are never
+guessed); non-parameterised files never consult the table, so their probe source keeps the
+exact historical `<Name>.create` spelling.
+
+The live baseline BEFORE this change was `28 -> CORE 25, FALLBACK 0, SKIP 3` (all 25
+measurable non-parameterised files CORE). After instantiating the three skipped rows the
+totals are `CORE 27, FALLBACK 1, SKIP 0`: the only new FALLBACK is the newly-measured
+`ccPulse[inCd]` (below), and none of the 25 previously measured rows moved - the final table
+differs from the baseline ONLY on the three former SKIP rows (byte-identical verdict and
+reason columns elsewhere), so `CORE + FALLBACK + SKIP == 28` still holds.
+
+### Changed rows
+
+| file | was | now | evidence |
+|---|---|---|---|
+| 01-basics | SKIP | CORE (seq) | `basicDecls[8]`: comb builder falls back (`core == legacy`; the module has an `output reg r` declaration), SeqCore lowers it with 3 seq ANF temps |
+| 09-hierarchy | SKIP | CORE (comb + seq) | `myAdder[8]`: `sum := en.mux(a + b, a)` lowers with 2 comb / 2 seq ANF temps |
+| 21-crossclock | SKIP | FALLBACK | `ccPulse[inCd]`: no ANF temp, `core == legacy` verbatim; a REAL two-clock-domain CDC gap (below) |
+
+### Measured totals (2026-12-26, master HEAD 4104d532 + this harness change)
+
+```text
+28 files -> CORE 27, FALLBACK 1, SKIP 0
+```
+
+- CORE (27): `01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 22 23 24 25 26 27 28`
+- FALLBACK (1): `21` (crossclock; the CDC gap below)
+- SKIP (0)
+
+The gate floor in `tests/hdl_core_coverage_tests.rs` is raised from `CORE >= 24` to
+`CORE >= 26` (measured 27, one file of slack; never lowered).
+
+### Remaining FALLBACK is a REAL core-printer gap (recorded here, not fixed: out of scope)
+
+`ccPulse[inCd]` (`21-crossclock`) drives its outputs through CDC helpers whose state spans
+TWO clock domains, not the module's own single domain:
+
+- `pulseCCByToggle(pulseIn, inCd, outCd)` declares `<bn>_toggle` in `inCd` and
+  `<bn>_sync1` / `<bn>_sync2` in `outCd` (`src/prelude/hdl/hdl-crossclock.typort` L183-194);
+- `ccByToggleUInt(... inCd, outCd)` declares `toggle` / `buffer` in `inCd` plus two sync
+  flops in `outCd` (same file L220-232);
+- `bufferCCUIntCd(data, 2, outCd)` declares its synchroniser flops on `outCd` (L157-158).
+
+The comb builder does not model register declarations at all, and the SeqCore slice covers a
+SINGLE async domain: `seqRegsSingleDomain` requires every register's `.cd` to equal
+`md.cd` (`src/prelude/hdl/hdl-seq-core.typort` L311-352), which a module holding registers
+in both `inCd` and `outCd` cannot satisfy. Both classifiers therefore report FALLBACK with
+zero ANF temps (`lowerCombCore` and `lowerSeqCore` returned `None`), and
+`moduleTreeVLFromCore` / `moduleTreeVLFromSeqCore` return `moduleTreeVL` verbatim (equal
+modulo check-warning lines). Converting this row needs multi-domain / CDC-synchroniser
+support in SeqCore - a separate slice, deliberately NOT attempted in this task.
+
+### Verification (2026-12-26)
+
+```text
+cargo test --test hdl_core_coverage_tests -- --nocapture -> 1 passed; 0 failed; 43.00s
+                                                            totals 28 -> CORE 27 / FALLBACK 1 / SKIP 0
+                                                            (floor raised to CORE >= 26)
+cargo test --test hdl_l13a_examples_gate                 -> 1 passed; 0 failed; 44.24s (49 examples)
+cargo test --lib                                         -> 1088 passed; 0 failed; 13 ignored; 0 measured; 967.69s
+```
+
+Re-run on the shared tree AFTER the concurrent width-guard prelude edits (`hdl-core.typort` /
+`hdl-check.typort`, a DIFFERENT task's files) appeared: coverage 1 passed / 0 failed / 43.95s
+with the SAME totals and the same three row verdicts, examples gate 1 passed / 0 failed /
+46.23s. The `--lib` line above was compiled before those concurrent edits landed; this task
+changes no `src/` file, so the lib suite cannot be affected by it.
+
+No `src/` or `examples/` change: only the harness (`tests/hdl_core_coverage_tests.rs`) and
+this document were touched.
+
+---
+
+## Update 2026-12-26 (12-memory Stage B: ASYNC reads; task-45)
+
+Stage B (`docs/hdl-core-memory-slice-design.md` §5 / §10) adds the TYPED memory read:
+a whole-def `eMemRead(mem, addr)` value in the CombCore plus a memory declaration slot
+(`CombCore.mems`, a new struct field; every `CombCore.mk` call site passes it). The comb
+printer emits `reg [w-1:0] name [0:words-1];` with the legacy `memDeclLine` renderer
+AFTER the wire declarations and BEFORE the assigns, and renders the read as one plain
+`assign rd = name[addr];` (traps T2/T3/T4: never a read register, never an ANF temp,
+never a clocked line). A when-wrapped memory write (12d, `when en { ram.write(...) }`)
+now lowers through a ZERO-REGISTER SeqCore: the wrapper condition is a separate
+`SeqMemWrite.guard` printed as its own nested `if`, so the two real guards reproduce
+legacy's two-level text exactly.
+
+### Row/totals: UNCHANGED (the coverage harness classifies each FILE by its FIRST module)
+
+`12-memory`'s first module is still `memWriteRead` (Stage A sync read), whose text this
+slice does not touch, so the row stays `CORE (seq)` and the totals stay
+`28 files -> CORE 27, FALLBACK 1, SKIP 0` (floor `CORE >= 26`, never lowered). No row
+was rewritten; the numbers were re-measured after Stage B landed.
+
+### Per-module Stage-B probe (beyond the first-module coverage metric)
+
+Measured with the real elaborator (`target/mem-probe/`, untracked; `l13a check
+--full-prelude`) on the four `examples/hdl/12-memory.typort` modules:
+
+| module | lowerCombCore | lowerSeqCore | printer text |
+|---|---|---|---|
+| `memWriteRead` (12a) | no (register decl) | yes | UNCHANGED Stage-A seq text (existing pins prove it) |
+| `memAsyncRead` (12b) | YES (new) | no (no clocked content) | `moduleTreeVLFromCore` prints `wire [7:0] rd;` / `reg [7:0] myRam [0:31];` / `assign out = rd;` / `assign rd = myRam[addr];` |
+| `memMixedTypes` (12c) | no | no | legacy verbatim (1-bit `myFlag` cell refused) |
+| `memReadInWhen` (12d) | no (memWrite is state) | YES (new: zero registers) | seq text with canonical port/assign order and legacy-identical nested `if (en)` guards |
+
+Exact text pins live in `tests/hdl_core_printer_tests.rs` (`cvMemAsync` / `cvMemInWhen`
++ the three negative twins) and `tests/hdl_seq_core_tests.rs` (`seqMemAsyncRead` /
+`seqMemWhenWriteAsync` + the new negative pins).
+
+### What still falls back (honest list, Stage B)
+
+- SInt cell async read (the cell KIND is not carried by `createMem`; an `hSInt` target is
+  refused rather than guessed), Bool (w=1) cells (Bool vs `Bits[1]` indistinguishable at
+  the node, trap T10), an address that does not convert through `toCoreAny` (e.g.
+  `addr + 1`), a memory read inside an EXPRESSION (`mem[a] + d`; `coreVAnf` deliberately
+  has no read arm so it can never be hoisted), and modules with MORE THAN ONE memory
+  (the comb builder refuses a second `createMem`; never a guessed declaration section).
+- The old `seqLegacyMem` async-read fallback pin in `examples/hdl_seq_core.typort` is now
+  a POSITIVE pin (`seqMemAsyncRead`, rfl `_lowers`), as predicted by design §5 Stage B.
+  The negatives it used to carry moved to dedicated out-of-scope shapes
+  (`seqLegacyMemSIntAsync` / `seqLegacyMemBoolAsync` / `seqLegacyMemMultiAsync`) plus the
+  three operand-shape pins that still reject (`seqLegacyMemAddr` / `seqLegacyMemInExpr` /
+  `seqLegacyMemRstEnable`).
+
+### Same-name module dedup caveat (pre-existing, not introduced here)
+
+`coreVChildMods` dedups hierarchy by module NAME and compares the PORT LIST only; two
+instantiations whose ports match but whose INTERNAL declarations differ (a parameterized
+wire width, or now a memory depth/width) still collapse to the first def in the legacy
+printer too (ModuleRegistry is FIRST-WINS by name). The emit-side same-name/different-
+ground-width refusal (`ModuleWidthSigs`, hdl-check `designWidthGuard`) covers the parallel
+window/main task; Stage B does not widen that hole.

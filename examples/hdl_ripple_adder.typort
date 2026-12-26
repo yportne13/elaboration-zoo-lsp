@@ -75,7 +75,7 @@ def rippleCore[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w, cin: Boolean): Comb
         lcons(CoreSig.mk("cout", hBool, dOut), lnil)),
         lcons(CoreDef.mk("sum", hBits w, re.sum),
         lcons(CoreDef.mk("cout", hBool, re.cout), lnil)),
-        lnil)
+        lnil, lnil)
 
 // ---------- 2. Boolean ripple semantic model ----------
 
