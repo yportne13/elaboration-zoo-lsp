@@ -406,44 +406,19 @@ impl Infer {
         res.map_err(|e| e.with_span_if_none(if has { Some(sp) } else { saved }))
     }
 
-    fn check_inner(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+    /// `Raw::Let` 的检查体（从 `check_inner` 抽出，2026-12-26）：调用方负责在进入前
+    /// 设置 `self.binding_name` 并在返回后写回；体内可自由调用 `&mut self` 的方法。
+    fn check_let(
+        &mut self,
+        cxt: &Cxt,
+        x: Span<SmolStr>,
+        a: Box<Raw>,
+        t: Box<Raw>,
+        u: Box<Raw>,
+        a_prime: Val,
+    ) -> Result<Tm, Error> {
         let decl = cxt.decl();
-        match (t, self.force(decl, a)) {
-            // λ 检查：命名隐式 `[x = e]` 对准同名隐式 Π；显式对显式
-            (Raw::Lam(x, i, t), Val::Pi(x_t, i_t, a, b_closure))
-                if (i_t == Icit::Impl && matches!(&i, Either::Name(n) if n == &x_t))
-                    || i == Either::Icit(i_t) =>
-            {
-                let body = self.check(
-                    &cxt.bind(x.clone(), Rc::new(self.quote(decl, cxt.lvl, (*a).clone())), (*a).clone()),
-                    *t,
-                    self.closure_apply(decl, &b_closure, Val::vvar(cxt.lvl)),
-                )?;
-                Ok(Tm::Lam(x, i_t, Rc::new(body)))
-            }
-            // 非 λ 项 against 隐式 Π：插入一个隐式绑定器
-            (t, Val::Pi(x, Icit::Impl, a, b_closure)) => {
-                let body = self.check(
-                    &cxt.new_binder(super::tmspan(&x), Rc::new(self.quote(decl, cxt.lvl, (*a).clone()))),
-                    t,
-                    self.closure_apply(decl, &b_closure, Val::vvar(cxt.lvl)),
-                )?;
-                Ok(Tm::Lam(super::tmspan(&x), Icit::Impl, Rc::new(body)))
-            }
-            // let
-            (Raw::Let(x, a, t, u), a_prime) => {
-                let a_is_hole = matches!(a.as_ref(), Raw::Hole(_));
-                // **绑定名上下文**（L13 `cxt.binding_name` 同款）：检查**值**时把
-                // `binding_name` 设成本 let 的名字，隐式 `BindingName` 参数据此合成
-                // `BindingName.mk "x"`（`let myInput = newUIntInput(8)` ⇒ 信号名 myInput）。
-                struct BnRestore(*mut Option<SmolStr>, Option<SmolStr>);
-                impl Drop for BnRestore {
-                    fn drop(&mut self) {
-                        unsafe { *self.0 = self.1.take(); }
-                    }
-                }
-                let bn_ptr = &mut self.binding_name as *mut Option<SmolStr>;
-                let _bn_guard = BnRestore(bn_ptr, self.binding_name.replace(x.data.clone()));
+        let a_is_hole = matches!(a.as_ref(), Raw::Hole(_));
                 let (a_checked, va, t_checked, vt) = if matches!(a.as_ref(), Raw::Hole(_)) {
                     // 无注解 let **且值是 match**（2026-12-09，旧 L13a 修法回移植）：
                     // match 只能在 check 模式编译（分支体要有期望类型），而 let 没有注解
@@ -515,6 +490,44 @@ impl Infer {
                     Box::new(t_checked),
                     Box::new(u_checked),
                 ))
+    }
+
+    fn check_inner(&mut self, cxt: &Cxt, t: Raw, a: Val) -> Result<Tm, Error> {
+        let decl = cxt.decl();
+        match (t, self.force(decl, a)) {
+            // λ 检查：命名隐式 `[x = e]` 对准同名隐式 Π；显式对显式
+            (Raw::Lam(x, i, t), Val::Pi(x_t, i_t, a, b_closure))
+                if (i_t == Icit::Impl && matches!(&i, Either::Name(n) if n == &x_t))
+                    || i == Either::Icit(i_t) =>
+            {
+                let body = self.check(
+                    &cxt.bind(x.clone(), Rc::new(self.quote(decl, cxt.lvl, (*a).clone())), (*a).clone()),
+                    *t,
+                    self.closure_apply(decl, &b_closure, Val::vvar(cxt.lvl)),
+                )?;
+                Ok(Tm::Lam(x, i_t, Rc::new(body)))
+            }
+            // 非 λ 项 against 隐式 Π：插入一个隐式绑定器
+            (t, Val::Pi(x, Icit::Impl, a, b_closure)) => {
+                let body = self.check(
+                    &cxt.new_binder(super::tmspan(&x), Rc::new(self.quote(decl, cxt.lvl, (*a).clone()))),
+                    t,
+                    self.closure_apply(decl, &b_closure, Val::vvar(cxt.lvl)),
+                )?;
+                Ok(Tm::Lam(super::tmspan(&x), Icit::Impl, Rc::new(body)))
+            }
+            // let
+            (Raw::Let(x, a, t, u), a_prime) => {
+                // 绑定名上下文：进入前设置 `binding_name`（隐式 `BindingName` 据此合成），
+                // 检查体整体抽到 `check_let`，返回后**安全写回**。
+                // 旧的 `*mut Option<SmolStr>` Drop guard 是为了在体内调用 `&mut self`
+                // 时避免借用冲突而用的裸指针（对 `&mut self` 的别名写指针是 UB 边缘写法）；
+                // 抽出方法后借用天然结束，不需要 unsafe。panic 路径不再恢复——infer 每文件
+                // 一份，panic 已终止该文件 elaboration，不会污染后续声明。
+                let saved_bn = self.binding_name.replace(x.data.clone());
+                let res = self.check_let(cxt, x, a, t, u, a_prime);
+                self.binding_name = saved_bn;
+                res
             }
             // 洞
             (Raw::Hole(_), a) => {
@@ -2598,11 +2611,12 @@ impl Infer {
         let mut has_method = false;
         // 直接借用方法表：旧实现每次 trait_wrap 都深克隆整张
         // trait_definition（含每个 trait 的全部方法 Raw）。
-        // **回退确定性排序**（2026-12-26，merge 后复核）：按 trait 名排序会改变多 trait
-        // 同名方法候选的先后，实测使 `examples/hdl_ripple_adder.typort` 由 Ok 变
-        // `can't unify Bool == Boolean`（examples gate 红），because 后续按 `traits` 顺序
-        // 取第一个可解候选，候选是否与接收者类型相符没有被逐一验证。在补上"逐候选验证"
-        // 之前保留原（哈希）顺序；确定性顺序与候选验证必须一起做。
+        // **候选顺序不是语义**：多个 trait 可声明同名方法（`impl Boolean { def && }` 与
+        // `impl Bool { def && }` 就是两个 `$inherent` 候选），收集顺序不能直接决定派发。
+        // 旧实现取「收集到的第一个」；按 trait 名排序后先撞到不适用候选，实测使
+        // `examples/hdl_ripple_adder.typort` 由 Ok 变 `can't unify Bool == Boolean`
+        // （2026-12-26 merge 复核，docs/l13a-review-fixes-2026-12-25.md §5）。
+        // 修法：收集后 ① 按 trait 名排序（确定性）；② 取第一个**接收者实例匹配**的候选。
         for (trait_name, (trait_params, out_param, methods)) in self.trait_definition.iter() {
             let Some(method) = methods.iter().find(|m| m.0.data == t.data) else {
                 continue;
@@ -2683,13 +2697,35 @@ impl Infer {
                 ));
             }
         }
+        // 确定性 + 适用性：先按 trait 名排序消除哈希序漂移；多候选时取第一个
+        // `receiver_match_count > 0`（与观察面补全同一实例匹配谓词）的候选。
+        // 若没有候选匹配（接收者是 Flex/Pi，实例无从判定——`cong` 的 lambda 域等），
+        // 退回排序后的第一个，保持既有「先试一个、后续合一钉住」行为。
+        // **只在接收者类型可判定时**用确定性 + 适用性选择：
+        // - 具体接收者（`Sum` / `SumCase`）：按 trait 名排序消除顺序漂移，并取第一个
+        //   `receiver_match_count > 0`（与观察面补全同一实例匹配谓词）的候选；
+        // - **Flex/Pi 等未判定接收者保持原收集顺序**：实例匹配对未解 meta 无区分力
+        //   （实测 `||` 的 Flex 接收者在 `$inherent Bool` 与 `$inherent$Boolean#0` 上
+        //    都报 1），此时排序会强制先选 `$inherent Bool`，把等元最终解成 `Boolean`
+        //   的程序判死（`examples/hdl_ripple_adder.typort`：`can't unify Bool == Boolean`）。
+        //   未判定情形必须保留旧的「先留一个、后续合一钉住」行为。
+        let recv_decidable = matches!(&recv_typ, Val::Sum(..) | Val::SumCase { .. });
+        let matched = if recv_decidable && traits.len() > 1 {
+            traits.sort_by(|a, b| a.0.cmp(&b.0));
+            traits
+                .iter()
+                .position(|c| self.trait_solver.receiver_match_count(c.0.as_str(), &recv_typ) > 0)
+                .map(|i| traits.remove(i))
+        } else {
+            None
+        };
         let Some((
             trait_name,
             trait_params,
             (methods_name, methods_params, ret_type, _default),
             instantiated,
             out_param,
-        )) = traits.into_iter().next()
+        )) = matched.or_else(|| traits.into_iter().next())
         else {
             if has_method {
                 // 只在错误路径才渲染接收者（成功派发不付 pretty 成本）。

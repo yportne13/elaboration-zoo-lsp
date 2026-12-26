@@ -106,5 +106,40 @@
 | 处置 | 暂**回退排序**（保留原哈希序），使主线恢复绿；**确定性顺序必须与「逐候选验证/回溯」一起做**，单改顺序不安全。已在 `elaboration.rs` 该处写明原因，回归由 `hdl_l13a_examples_gate`（含 ripple_adder）钉住 |
 | 复核口径 | 回退后：examples gate 49/49 Ok；`cargo test --lib` 1088 passed / 0 failed / 13 ignored；HDL 侧 `l13a_param_width_tests` 3/3、`hdl_core_coverage_tests` CORE 25 / FALLBACK 0 / SKIP 3 不受影响 |
 
+
+### 5.1 修法（已落地，替换上面的临时回退）
+
+根因不是「排序错」，而是「候选顺序被当成语义」：`trait_wrap` 收集所有声明了同名方法的
+trait 之后取收集到的第一个。修复分两层（`elaboration.rs`）：
+
+1. **候选选择**：接收者类型**可判定**（`Val::Sum` / `SumCase`）且多候选时，先按 trait 名排序
+   （消除顺序漂移），再取第一个 `trait_solver.receiver_match_count > 0` 的候选（与观察面补全
+   同一实例匹配谓词）。
+2. **未判定接收者（`Flex`/`Pi`）保持原收集顺序**：实测 `||` 的 Flex 接收者在
+   `$inherent Bool` 与 `$inherent$Boolean#0` 上**都报匹配 1**，实例匹配对未解 meta 没有区分力；
+   此时按名排序会强制先选 `$inherent Bool`，把「等元随后才解成 `Boolean`」的程序判死
+   （`examples/hdl_ripple_adder.typort` 的 `can't unify Bool == Boolean` 就是这一支）。
+   未判定情形必须保留旧的「先留一个、后续合一钉住」行为，确定性排序只对可判定接收者生效。
+
+回归钉：`hdl_l13a_examples_gate`（含 ripple_adder）连跑两次 Ok；另配 `cargo test --lib` 的
+`review_binding_name_restored_after_failed_let`（`let` 绑定名恢复）。
+
+### 5.2 `binding_name` 的恢复改为安全写法
+
+C5 用 `struct BnRestore(*mut Option<SmolStr>, …)` + `Drop` 里 `unsafe { *ptr = … }` 恢复
+`binding_name`（为了在体内调用 `&mut self` 又不触发借用冲突）。对 `&mut self` 的别名写指针是
+UB 边缘写法；改为把 `Raw::Let` 的检查体整体抽成 `Infer::check_let`：
+
+```rust
+(Raw::Let(x, a, t, u), a_prime) => {
+    let saved_bn = self.binding_name.replace(x.data.clone());
+    let res = self.check_let(cxt, x, a, t, u, a_prime);
+    self.binding_name = saved_bn;
+    res
+}
+```
+
+借用天然结束，无 `unsafe`。panic 路径不再恢复（infer 每文件一份，panic 已终止该文件
+elaboration，不污染后续声明）；正常路径语义与旧 guard 完全一致。
 > 教训（与本次分支自己的 §9.7a 同源）：**只跑 lib 与自选示例不足以判绿**——integration 的
 > `hdl_l13a_examples_gate` 覆盖 49 个示例，是这类跨文件/跨引擎口径回归的第一道闸。
