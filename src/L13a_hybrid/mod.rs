@@ -227,6 +227,25 @@ pub(crate) struct TraitMetaInfo {
     pub(crate) template: Option<Vec<(Lvl, usize)>>,
 }
 
+/// 临时测量探针（`L13A_TW_PROBE`）：一次「不可判定接收者 + 多候选」派发的现场，
+/// 在声明收尾时把「最终接收者类型 / 候选实例匹配 / 头部 meta 解出形态」一并
+/// 打印。只用于采集证据（docs/l13a-deferred-dispatch.md），不参与任何语义判定。
+#[derive(Debug, Clone)]
+pub(crate) struct TwProbeEntry {
+    pub(crate) method: SmolStr,
+    /// 按 trait 名排序后的候选（确定性顺序的候选集合）。
+    pub(crate) cands_sorted: Vec<String>,
+    /// 当前代码实际选中的候选（收集序第一个）。
+    pub(crate) chosen: String,
+    /// 若对不可判定接收者也排序，会先选的候选。
+    pub(crate) sorted_first: String,
+    /// 派发时的接收者类型值。
+    pub(crate) recv: Val,
+    /// 接收者若是 `Val::Flex`，记下头部 meta 下标（观察它如何被解）。
+    pub(crate) head_meta: Option<u32>,
+    pub(crate) reported: std::cell::Cell<bool>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ix(u32);
 
@@ -935,6 +954,19 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub struct Infer {
+    /// 不可判定接收者派发的**确定性候选搜索**状态（见 [`elaboration::DefSearch`] 与
+    /// docs/l13a-deferred-dispatch.md §4 修订）：`infer_def_with_search` 在 def 的多次尝试
+    /// 期间置 Some，`trait_wrap` 据此按 trait 名字典序取候选并在失败尝试后换下一个。
+    /// 只在该 def 的尝试之间存活（进出 def 时 save/restore），不参与已登记语义。
+    pub(crate) def_search: Option<Box<elaboration::DefSearch>>,
+    /// 歧义方法名缓存：key = `trait_table_gen`。名字被 ≥2 个 trait 声明时才是
+    /// 潜在派发歧义点；用于 def 体的保守预扫描（决定是否进入可重试路径）。
+    pub(crate) ambiguous_method_cache: RefCell<Option<(usize, Rc<Vec<SmolStr>>)>>,
+    /// `trait_definition` 内容代数：任何 TraitDecl 插入后 +1（歧义方法名缓存失效）。
+    pub(crate) trait_table_gen: usize,
+    /// 临时测量探针（`L13A_TW_PROBE`）：不可判定接收者 + 多候选派发点。
+    /// 与 `meta` 同水位（声明收尾按 watermark 报告）；只增不减、不参与语义。
+    pub(crate) tw_probe: Vec<TwProbeEntry>,
     meta: Vec<MetaEntry>,
     /// meta 覆写的撤销轨迹（性能评审 P0-2）：每次把既有槽从 Unsolved 覆写为
     /// Solved 前，把旧条目 **move** 进这里（零拷贝）。快照 = 记录
@@ -1343,6 +1375,10 @@ fn close_meta_ty(cxt: &Cxt, ty: &Tm) -> Option<Tm> {
 impl Infer {
     pub fn new() -> Self {
         Self {
+            def_search: None,
+            ambiguous_method_cache: RefCell::new(None),
+            trait_table_gen: 0,
+            tw_probe: Vec::new(),
             meta: vec![],
             meta_undo: vec![],
             meta_spans: vec![],
@@ -1400,6 +1436,10 @@ impl Clone for Infer {
     /// 新的一轮从干净的观察面开始，Prelude 定义仍可 hover/goto。
     fn clone(&self) -> Self {
         Infer {
+            def_search: None,
+            ambiguous_method_cache: RefCell::new(None),
+            trait_table_gen: self.trait_table_gen,
+            tw_probe: Vec::new(),
             meta: self.meta.clone(),
             meta_undo: self.meta_undo.clone(),
             meta_spans: self.meta_spans.clone(),

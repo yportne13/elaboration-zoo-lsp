@@ -7,7 +7,8 @@ use crate::{
 use smol_str::SmolStr;
 
 use super::{
-    Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, PatternDetail, Tm, Val,
+    Closure, Cxt, DeclTm, Error, Infer, Lvl, MetaEntry, MetaVar, PatternDetail, Tm,
+    TwProbeEntry, Val,
     cxt::DeclEntry,
     empty_span, lvl2ix,
     parser::syntax::{ClassItem, Decl, Either, Icit, Raw},
@@ -26,6 +27,10 @@ static NS_DBG_ON: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("L13A_NS_DBG").is_some());
 static TW_DBG_ON: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("L13A_TW_DBG").is_some());
+/// 临时测量探针（2026-12-26，deferred-dispatch 研究）：记录「不可判定接收者 +
+/// 多候选」的派发点、最终接收者类型与候选匹配结果。只打印，不改变任何判定。
+static TW_PROBE_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("L13A_TW_PROBE").is_some());
 
 type TraitDefEntry = (
     Vec<(Span<SmolStr>, Raw, Icit)>,
@@ -250,6 +255,95 @@ fn vals_same(a: &Val, b: &Val) -> bool {
     }
 }
 
+/// 不可判定接收者派发的确定性候选搜索（docs/l13a-deferred-dispatch.md §4 修订）。
+///
+/// 问题：接收者类型是未解 meta（`cong` 一类高阶函数的 λ 域）时，多个 trait 声明
+/// 同名方法、实例匹配谓词对未解 meta 没有区分力（探针 `L13A_TW_PROBE` 实测），
+/// 按收集序取第一个候选会让**候选收集顺序（哈希序）决定成败**。
+///
+/// 机制：把「选哪个候选」变成一次**有界、确定序、且被完整类型检查验证的搜索**。
+/// 首次尝试按 trait 名的字典序取首个候选；若这次尝试使整个 def 检查失败，回滚到
+/// def 起始的 meta/全局/观察面状态，只把最后一个派发点换到下一个候选（深度优先），
+/// 直到某次尝试通过（= 该项被完整检查过，接收者类型必然与所选候选相容）或候选
+/// 枚举/尝试预算耗尽。候选序只由 trait 名决定 ⇒ 与收集顺序无关，结果确定。
+///
+/// 站点按出现序编号；`cands` 记录该站点的排序候选名（尝试之间核对），`chosen`
+/// 是本次尝试采用的候选下标。
+pub(crate) struct DefSearch {
+    sites: Vec<SiteChoice>,
+    site_cursor: usize,
+    attempts: usize,
+}
+
+struct SiteChoice {
+    cands: Vec<String>,
+    chosen: usize,
+}
+
+impl DefSearch {
+    pub(crate) fn new() -> Self {
+        Self { sites: Vec::new(), site_cursor: 0, attempts: 0 }
+    }
+
+    pub(crate) fn begin_attempt(&mut self) {
+        self.site_cursor = 0;
+    }
+
+    /// 当前尝试在下一个派发站点的选择下标（候选已按 trait 名排序）。
+    pub(crate) fn choose(&mut self, cands: &[String]) -> usize {
+        let k = self.site_cursor;
+        self.site_cursor += 1;
+        if k >= self.sites.len() {
+            self.sites.push(SiteChoice { cands: cands.to_vec(), chosen: 0 });
+            return 0;
+        }
+        let s = &mut self.sites[k];
+        if s.cands != cands {
+            // 候选集合在不同尝试间可变（前一个选择改变了实例求解结果）：以本次的
+            // 排序列表为准，越界下标回落到 0（预算保证搜索有界）。
+            s.cands = cands.to_vec();
+            if s.chosen >= cands.len() {
+                s.chosen = 0;
+            }
+        }
+        s.chosen.min(cands.len().saturating_sub(1))
+    }
+
+    /// 深度优先推进：把最后站点的候选换到下一个；该站点枚举完则回退上一层
+    /// （更深层站点在下次尝试里重新从首个候选枚举）。返回 false = 枚举穷尽。
+    pub(crate) fn advance(&mut self) -> bool {
+        let mut k = self.sites.len();
+        while k > 0 {
+            k -= 1;
+            if self.sites[k].chosen + 1 < self.sites[k].cands.len() {
+                self.sites[k].chosen += 1;
+                self.sites.truncate(k + 1);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// 一次 def 尝试的 Infer 侧状态水位：重试前必须回到这里，否则上一次尝试的残留
+/// （meta 解、诊断累积、观察面条目、检查期全局写入）会污染下一次尝试，使搜索不再
+/// 等价于「用另一组候选重跑同一个 def」。`mutable_map` 整表快照是必要的：
+/// 声明期求值/检查都可能写全局（ModuleRegistry 等，FIRST-WINS 语义），且
+/// `check_globals_restore` 对 CheckIssues/ModuleSigs 的**保留通道**本意是给同一轮
+/// 的观察面用，重试时必须把整表恢复到尝试前（第 2 次尝试会重新产生正确副作用）。
+struct DefAttemptSnap {
+    meta: super::MetaSnapshot,
+    mutable_map: rustc_hash::FxHashMap<SmolStr, Val>,
+    accumulated_errors: usize,
+    hover_table: usize,
+    completion_table: usize,
+    inlay_hint_table: usize,
+    println_spans: usize,
+}
+
+/// def 派发搜索的尝试上限（诚实的有界防御）：派发点 ≥2 时枚举空间可能指数，
+/// 超过上限按第 1 次（规范序首个候选）的错误报告——搜索没走完，绝不静默当成成功。
+const DEF_SEARCH_MAX_ATTEMPTS: usize = 8;
 impl Infer {
     /// 该类型是不是 `BindingName`（隐式参数由**编译器合成**，不造元变量）。
     fn is_binding_name_ty(&self, decl: &crate::L13a_hybrid::cxt::Decls, a: &Val) -> bool {
@@ -757,7 +851,19 @@ impl Infer {
             _ => None,
         };
         let saved_trait_state = tname_key.as_deref().map(|k| TraitSideSnapshot::capture(self, k));
+        // 临时测量探针（L13A_TW_PROBE）：本声明期间新增的派发点按水位在收尾报告。
+        let tw_base = self.tw_probe.len();
+        let tw_name = if *TW_PROBE_ON { t.name() } else { String::new() };
         let res = self.infer_owned_inner(cxt, t);
+        if *TW_PROBE_ON && self.tw_probe.len() > tw_base {
+            match &res {
+                Ok((_, _, out)) => self.tw_probe_report(&out.decl, &tw_name, true, tw_base),
+                Err(_) => {
+                    let empty = super::cxt::Decls::new();
+                    self.tw_probe_report(&empty, &tw_name, false, tw_base)
+                }
+            }
+        }
         let (d, v, out) = match res {
             Ok(x) => x,
             Err(e) => {
@@ -771,6 +877,21 @@ impl Infer {
     }
 
     fn infer_owned_inner(&mut self, mut cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+        // 不可判定接收者有多个候选时，派发不能按收集序决定：进入确定序候选搜索。
+        // 预扫描是保守的必要条件（见 `def_body_needs_search`）；普通 def 不付成本。
+        // `def_search.is_none()` 保证搜索内的重跑不再递归进入本入口。
+        let needs_search = if self.def_search.is_none() {
+            if let Decl::Def { body, .. } = &t {
+                self.def_body_needs_search(body)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if needs_search {
+            return self.infer_def_with_search(cxt, t);
+        }
         match t {
             // ── #[derive(...)]（缺口特性 #10）：展开 v1 ─────────────────────
             // 能**无歧义**做到的只有一类：trait 的**所有方法都有默认体**、且没有额外
@@ -1656,6 +1777,9 @@ impl Infer {
                         _ => false,
                     })
                     .collect::<Vec<_>>();
+                // 新 trait（含每个 inherent impl 合成的 trait）⇒ 歧义方法名缓存失效。
+                self.trait_table_gen += 1;
+                *self.ambiguous_method_cache.borrow_mut() = None;
                 Rc::make_mut(&mut self.trait_definition).insert(
                     name.data.to_string(),
                     (param.clone(), out_param.clone(), methods.clone()),
@@ -2697,18 +2821,41 @@ impl Infer {
                 ));
             }
         }
-        // 确定性 + 适用性：先按 trait 名排序消除哈希序漂移；多候选时取第一个
-        // `receiver_match_count > 0`（与观察面补全同一实例匹配谓词）的候选。
-        // 若没有候选匹配（接收者是 Flex/Pi，实例无从判定——`cong` 的 lambda 域等），
-        // 退回排序后的第一个，保持既有「先试一个、后续合一钉住」行为。
-        // **只在接收者类型可判定时**用确定性 + 适用性选择：
+        // ── 临时测量探针（L13A_TW_PROBE）──────────────────────────────────
+        // 派发点 = 「同名方法有 ≥2 个可解候选 + 接收者类型不可判定」。记录收集序
+        // 首个（= 当前实际选中）与排序后首个（= 确定性序会选中），以及接收者
+        // 头部 meta，供声明收尾报告最终类型——deferred-dispatch 可行性测量的
+        // 原始证据。探针关闭时零成本（`LazyLock` + 一次 false 分支）。
+        if *TW_PROBE_ON && traits.len() > 1 && !matches!(&recv_typ, Val::Sum(..) | Val::SumCase { .. }) {
+            let mut cands_sorted: Vec<String> = traits.iter().map(|c| c.0.to_string()).collect();
+            cands_sorted.sort();
+            let head_meta = match &recv_typ {
+                Val::Flex(m, _) => Some(m.0),
+                _ => None,
+            };
+            self.tw_probe.push(TwProbeEntry {
+                method: t.data.clone(),
+                chosen: traits[0].0.to_string(),
+                sorted_first: cands_sorted[0].clone(),
+                cands_sorted,
+                recv: recv_typ.clone(),
+                head_meta,
+                reported: std::cell::Cell::new(false),
+            });
+        }
+        // 候选选择（确定性 + 适用性）：
         // - 具体接收者（`Sum` / `SumCase`）：按 trait 名排序消除顺序漂移，并取第一个
         //   `receiver_match_count > 0`（与观察面补全同一实例匹配谓词）的候选；
-        // - **Flex/Pi 等未判定接收者保持原收集顺序**：实例匹配对未解 meta 无区分力
-        //   （实测 `||` 的 Flex 接收者在 `$inherent Bool` 与 `$inherent$Boolean#0` 上
-        //    都报 1），此时排序会强制先选 `$inherent Bool`，把等元最终解成 `Boolean`
-        //   的程序判死（`examples/hdl_ripple_adder.typort`：`can't unify Bool == Boolean`）。
-        //   未判定情形必须保留旧的「先留一个、后续合一钉住」行为。
+        // - **不可判定接收者（`Flex`/`Pi` 等）**：实例匹配对未解 meta 无区分力（实测
+        //   `||` 的 Flex 接收者在 `$inherent Bool` 与 `$inherent$Boolean#0` 上都报 1），
+        //   按收集序取第一个会让**哈希收集顺序决定成败**（`examples/hdl_ripple_adder`
+        //   由 Ok 变 `can't unify Bool == Boolean`，见 docs/l13a-deferred-dispatch.md §2）。
+        //   在 def 体的候选搜索上下文里（`def_search` 为 Some）：按 trait 名字典序枚举，
+        //   被完整检查反驳就回滚并换下一个候选重跑（`infer_def_with_search`）——通过的那
+        //   次尝试被完整类型检查验证过，穷尽则报规范序首个尝试的错误；结果与候选收集
+        //   顺序无关（理由见 [`DefSearch`]）。
+        //   **不在搜索上下文时（顶层 `println` 实参、class Phase A 类型探测等）保留旧
+        //   的收集序「先留一个、后续合一钉住」**——这是诚实记录的残差，见该文档 §5。
         let recv_decidable = matches!(&recv_typ, Val::Sum(..) | Val::SumCase { .. });
         let matched = if recv_decidable && traits.len() > 1 {
             traits.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2716,6 +2863,22 @@ impl Infer {
                 .iter()
                 .position(|c| self.trait_solver.receiver_match_count(c.0.as_str(), &recv_typ) > 0)
                 .map(|i| traits.remove(i))
+        } else if !recv_decidable && traits.len() > 1 && self.def_search.is_some() {
+            // **不可判定接收者的确定性派发**（docs/l13a-deferred-dispatch.md §4）：
+            // 不按收集序「先取一个、后续合一钉住」——实例匹配对未解 meta 没有区分力
+            // （`||` 的 Flex 接收者对两个 `$inherent` 都报 1），那样哈希收集序会决定
+            // 成败（`hdl_ripple_adder` 的 `can't unify Bool == Boolean`）。
+            // 改为按 trait 名字典序枚举：先取首个；若本 def 的完整检查失败，
+            // `infer_def_with_search` 回滚到 def 起始状态并换下一个候选重跑。
+            // 通过的那次尝试被完整类型检查验证过 ⇒ 不依赖接收者类型的「猜」。
+            traits.sort_by(|a, b| a.0.cmp(&b.0));
+            let cands: Vec<String> = traits.iter().map(|c| c.0.to_string()).collect();
+            let idx = self
+                .def_search
+                .as_mut()
+                .map(|ds| ds.choose(&cands))
+                .unwrap_or(0);
+            Some(traits.remove(idx))
         } else {
             None
         };
@@ -2896,6 +3059,206 @@ impl Infer {
                     .with_span_if_none(Some(t.to_span())))
             }
         }    }
+
+    
+    /// 被 ≥2 个 trait 声明的方法名（潜在派发歧义点）。按 `trait_table_gen` 缓存：
+    /// 任何 TraitDecl 插入后 gen+1，下一次按需重算（O(#traits × #methods)）。
+    pub(crate) fn ambiguous_method_names(&self) -> Rc<Vec<SmolStr>> {
+        if let Some((table_gen, names)) = self.ambiguous_method_cache.borrow().as_ref() {
+            if *table_gen == self.trait_table_gen {
+                return Rc::clone(names);
+            }
+        }
+        let mut counts: rustc_hash::FxHashMap<SmolStr, usize> = Default::default();
+        for (_, (_, _, methods)) in self.trait_definition.iter() {
+            for (mn, ..) in methods.iter() {
+                *counts.entry(mn.data.clone()).or_insert(0) += 1;
+            }
+        }
+        let mut names: Vec<SmolStr> = counts
+            .into_iter()
+            .filter(|(_, c)| *c > 1)
+            .map(|(n, _)| n)
+            .collect();
+        names.sort();
+        let names = Rc::new(names);
+        *self.ambiguous_method_cache.borrow_mut() = Some((self.trait_table_gen, Rc::clone(&names)));
+        names
+    }
+
+    /// def 体预扫描：**保守**判定是否需要进入可重试路径。判据是必要条件（一个派发
+    /// 歧义点必然来自某个被 ≥2 个 trait 声明的方法名），因此不会漏；命中的普通 def
+    /// 只多付一次 body 克隆 + 一次尝试。
+    fn def_body_needs_search(&self, body: &Raw) -> bool {
+        let names = self.ambiguous_method_names();
+        if names.is_empty() {
+            return false;
+        }
+        Self::raw_mentions_method(body, &names)
+    }
+
+    fn raw_mentions_method(t: &Raw, names: &[SmolStr]) -> bool {
+        match t {
+            Raw::Quoted(_) | Raw::Var(_) | Raw::U(_) | Raw::Hole(_) | Raw::LiteralIntro(_) => false,
+            Raw::Obj(h, f) => {
+                names.iter().any(|n| n == &f.data) || Self::raw_mentions_method(h, names)
+            }
+            Raw::Lam(_, _, b) => Self::raw_mentions_method(b, names),
+            Raw::App(a, b, _) => {
+                Self::raw_mentions_method(a, names) || Self::raw_mentions_method(b, names)
+            }
+            Raw::Pi(_, _, a, b) => {
+                Self::raw_mentions_method(a, names) || Self::raw_mentions_method(b, names)
+            }
+            Raw::Let(_, ty, v, b) => {
+                Self::raw_mentions_method(ty, names)
+                    || Self::raw_mentions_method(v, names)
+                    || Self::raw_mentions_method(b, names)
+            }
+            Raw::Match(s, arms) => {
+                Self::raw_mentions_method(s, names)
+                    || arms.iter().any(|(_, b)| Self::raw_mentions_method(b, names))
+            }
+            Raw::Sum(_, params, _, _) => params
+                .iter()
+                .any(|(_, _, ty)| Self::raw_mentions_method(ty, names)),
+            Raw::SumCase { typ, datas, .. } => {
+                Self::raw_mentions_method(typ, names)
+                    || datas.iter().any(|(_, v, _)| Self::raw_mentions_method(v, names))
+            }
+        }
+    }
+
+    /// `Decl::Def` 的候选搜索入口（见 [`DefSearch`]）。只在保守预扫描命中时使用；
+    /// 每次尝试都是**同一个 def 的完整一轮精化**（含收尾登记），失败则把 Infer 侧
+    /// 状态回滚到尝试前、换下一个候选从零再跑。decl 表靠 `cxt.clone()` 的 COW 隔离：
+    /// 尝试内第一次 `decl_insert_mut`（递归占位）会拷贝出新表，失败尝试的占位写不进
+    /// 外层 `cxt`；通过尝试返回它自己那份表。
+    fn infer_def_with_search(&mut self, cxt: Cxt, t: Decl) -> Result<(DeclTm, Val, Cxt), Error> {
+        let prev_search = self.def_search.take();
+        self.def_search = Some(Box::new(DefSearch::new()));
+        let mut first_err: Option<Error> = None;
+        let res = loop {
+            {
+                let ds = self
+                    .def_search
+                    .as_mut()
+                    .expect("infer_def_with_search: def_search 刚被置位");
+                ds.begin_attempt();
+                ds.attempts = ds.attempts.saturating_add(1);
+            }
+            let snap = self.def_attempt_snapshot();
+            match self.infer_owned_inner(cxt.clone(), t.clone()) {
+                Ok(x) => break Ok(x),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    let advanced = self
+                        .def_search
+                        .as_mut()
+                        .map(|ds| ds.advance())
+                        .unwrap_or(false);
+                    let attempts = self.def_search.as_ref().map(|ds| ds.attempts).unwrap_or(0);
+                    if !advanced || attempts >= DEF_SEARCH_MAX_ATTEMPTS {
+                        break Err(first_err.expect("至少有一次失败尝试"));
+                    }
+                    self.def_attempt_restore(snap);
+                }
+            }
+        };
+        self.def_search = prev_search;
+        res
+    }
+
+    fn def_attempt_snapshot(&self) -> DefAttemptSnap {
+        DefAttemptSnap {
+            meta: self.meta_snapshot(),
+            mutable_map: self.mutable_map.borrow().clone(),
+            accumulated_errors: self.accumulated_errors.len(),
+            hover_table: self.hover_table.len(),
+            completion_table: self.completion_table.len(),
+            inlay_hint_table: self.inlay_hint_table.len(),
+            println_spans: self.println_spans.len(),
+        }
+    }
+
+    fn def_attempt_restore(&mut self, snap: DefAttemptSnap) {
+        self.meta_restore(snap.meta);
+        *self.mutable_map.borrow_mut() = snap.mutable_map;
+        self.accumulated_errors.truncate(snap.accumulated_errors);
+        self.hover_table.truncate(snap.hover_table);
+        self.completion_table.truncate(snap.completion_table);
+        self.inlay_hint_table.truncate(snap.inlay_hint_table);
+        self.println_spans.truncate(snap.println_spans);
+        self.meta_refuel();
+        self.match_cmp_budget.set(super::MATCH_CMP_BUDGET);
+        self.reset_unify_kind();
+        self.trait_error.replace(None);
+        self.trait_error_span.replace(None);
+        self.trait_solver.clean();
+        self.meta_expanding.borrow_mut().clear();
+        self.out_hint = None;
+        self.binding_name = None;
+    }
+    /// 临时测量探针报告（`L13A_TW_PROBE`，证据见 docs/l13a-deferred-dispatch.md）：
+    /// 逐条打印本声明期间记录的多候选派发点，并给出**最终**接收者类型与
+    /// 「当前选中候选 / 排序首候选」对它的实例匹配数、头部 meta 的求解形态。
+    fn tw_probe_report(&self, decl: &super::cxt::Decls, name: &str, ok: bool, base: usize) {
+        for e in self.tw_probe.iter().skip(base) {
+            if e.reported.get() {
+                continue;
+            }
+            e.reported.set(true);
+            let forced = self.force(decl, e.recv.clone());
+            let final_desc = self.tw_probe_desc(decl, &forced);
+            let chosen_match = self.trait_solver.receiver_match_count(&e.chosen, &forced);
+            let sorted_match = self
+                .trait_solver
+                .receiver_match_count(&e.sorted_first, &forced);
+            let head = match e.head_meta {
+                None => "none".to_owned(),
+                Some(m) => match &self.meta[m as usize] {
+                    MetaEntry::Solved(v, _) => format!("solved:{}", self.tw_probe_desc(decl, v)),
+                    MetaEntry::Unsolved(_) => "unsolved".to_owned(),
+                },
+            };
+            eprintln!(
+                "[tw-probe] decl={} ok={} method={} cands={:?} chosen={} first_sorted={} recv={} final={} chosen_match={} sorted_match={} head_meta={}",
+                name,
+                ok,
+                e.method,
+                e.cands_sorted,
+                e.chosen,
+                e.sorted_first,
+                self.tw_probe_desc(decl, &e.recv),
+                final_desc,
+                chosen_match,
+                sorted_match,
+                head
+            );
+        }
+    }
+
+    /// 探针用：把值描述成一个稳定的短串（不展开结构）。
+    fn tw_probe_desc(&self, decl: &super::cxt::Decls, v: &Val) -> String {
+        match self.force(decl, v.clone()) {
+            Val::Sum(n, ..) => format!("Sum({})", n.data),
+            Val::SumCase { case_name, .. } => format!("SumCase({})", case_name.data),
+            Val::Flex(m, sp) => format!("Flex({};sp{})", m.0, sp.len()),
+            Val::Pi(..) => "Pi".to_owned(),
+            Val::U(u) => format!("U({u})"),
+            Val::Rigid(l, sp) => format!("Rigid({};sp{})", l.0, sp.len()),
+            Val::LiteralType => "LiteralType".to_owned(),
+            Val::LiteralIntro(_) => "LiteralIntro".to_owned(),
+            Val::Obj(..) => "Obj".to_owned(),
+            Val::Decl(n, _) => format!("Decl({})", n),
+            Val::Lam(..) => "Lam".to_owned(),
+            Val::Prim(n, _) => format!("Prim({})", n),
+            Val::VSub(..) => "VSub".to_owned(),
+            Val::Match(..) => "Match".to_owned(),
+        }
+    }
 
     pub fn infer_expr(&mut self, cxt: &Cxt, t: Raw) -> Result<(Tm, Val), Error> {
         // 同 check：记录当前源码 span，供 fresh_meta 记下 trait 约束位置，

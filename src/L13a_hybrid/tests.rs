@@ -4823,3 +4823,200 @@ def spew(x: String): Type 0 = create_global "inspect_me" x
         "检查期的 effect 写入必须被丢弃；旧行为会写入 `Rigid(0)`（开放值）"
     );
 }
+
+
+// --------------------------------------------------------------------------------
+// 不可判定接收者的确定性派发（候选搜索）：docs/l13a-deferred-dispatch.md §4
+// --------------------------------------------------------------------------------
+
+/// 带 **core prelude** 跑完整程序（`Nat`/`Eq`/`cong`/`rfl` 可用）。
+fn dispatch_run(src: &str) -> String {
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            prelude::run_with_core_prelude(&src, 0)
+                .unwrap_or_else(|e| panic!("check failed: {e:?}"))
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn dispatch_run_err(src: &str) -> String {
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || match prelude::run_with_core_prelude(&src, 0) {
+            Err(e) => e.0,
+            Ok(out) => panic!("expected error, got ok:\n{out}"),
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// 同一程序只交换两个 `impl` 块的声明顺序。
+///
+/// `cong` 的 λ 域在检查 λ 体时仍是未解 meta，`pick` 同时被三个 `$inherent`
+/// trait 声明（本程序的两个 + prelude `Ordering` 的 `pick[T]`）：实例匹配谓词对
+/// 未解 meta 没有区分力，修复前「取收集序第一个」会让**哈希收集顺序决定成败**
+/// （同 docs/l13a-deferred-dispatch.md §2 的 `||` 实测）。候选搜索按 trait 名字典序
+/// 枚举（`$inherent$Alpha` → `$inherent$Ordering#8` → `$inherent$Zed`），前两次
+/// 尝试被 `zz_eq` 的 `Zed` 类型反驳、第三次通过 ⇒ 两个声明顺序都必须 Ok 且输出一致。
+#[test]
+fn test_undecidable_receiver_dispatch_is_order_independent() {
+    fn program(z_first: bool) -> String {
+        let impls = if z_first {
+            "impl Zed {\n    def pick(n: Nat): Nat = n\n}\n\nimpl Alpha {\n    def pick(n: Nat): Nat = n\n}\n"
+        } else {
+            "impl Alpha {\n    def pick(n: Nat): Nat = n\n}\n\nimpl Zed {\n    def pick(n: Nat): Nat = n\n}\n"
+        };
+        format!(
+            concat!(
+                "enum Alpha {{\n    a\n}}\n\nenum Zed {{\n    z\n}}\n\n",
+                "{impls}\n",
+                "def zz: Zed = Zed.z\n\n",
+                "def zz_eq: Eq zz zz = rfl\n\n",
+                "def goal: Eq (zz.pick(0)) (zz.pick(0)) = cong (x => x.pick(0)) zz_eq\n\n",
+                "println goal\n"
+            ),
+            impls = impls
+        )
+    }
+    let a = dispatch_run(&program(false));
+    let b = dispatch_run(&program(true));
+    assert_eq!(a, b, "候选声明顺序不得影响不可判定接收者的派发结果");
+    assert_eq!(a.trim(), "Eq[Nat]::refl(0)");
+}
+
+/// 所有候选都被反驳时诚实报错，且错误是**规范序首个候选**尝试的错误（确定性）：
+/// 同一程序跑两次文案一致；不因搜索未走通而静默接受某个候选。
+#[test]
+fn test_undecidable_receiver_dispatch_exhaustion_is_deterministic_error() {
+    fn program() -> String {
+        concat!(
+            "enum Alpha {\n    a\n}\n\nenum Zed {\n    z\n}\n\nenum Other {\n    o\n}\n\n",
+            "impl Alpha {\n    def pick(n: Nat): Nat = n\n}\n\n",
+            "impl Zed {\n    def pick(n: Nat): Nat = n\n}\n\n",
+            "def zz: Zed = Zed.z\ndef oo: Other = Other.o\n",
+            "def oo_eq: Eq oo oo = rfl\n",
+            "def bad: Eq (zz.pick(0)) (zz.pick(0)) = cong (x => x.pick(0)) oo_eq\n"
+        )
+        .to_string()
+    }
+    let e1 = dispatch_run_err(&program());
+    let e2 = dispatch_run_err(&program());
+    assert_eq!(e1, e2, "候选搜索穷尽时的诊断必须确定（不得随哈希顺序漂移）");
+    assert!(
+        e1.contains("unify"),
+        "穷尽时应报规范序首个候选尝试的合一失败: {e1}"
+    );
+}
+
+/// 候选搜索的 DFS 枚举是**确定、穷尽**的（纯单元测试，不经精化）：
+/// 2 站点 × 2 候选的枚举序 = (0,0) → (0,1) → (1,0) → (1,1) → 穷尽。
+#[test]
+fn test_def_search_dfs_enumeration_is_deterministic_and_exhaustive() {
+    let mut s = elaboration::DefSearch::new();
+    let c: Vec<String> = vec!["A".into(), "B".into()];
+    s.begin_attempt();
+    assert_eq!(s.choose(&c), 0);
+    assert_eq!(s.choose(&c), 0);
+    assert!(s.advance());
+    s.begin_attempt();
+    assert_eq!(s.choose(&c), 0);
+    assert_eq!(s.choose(&c), 1);
+    assert!(s.advance());
+    s.begin_attempt();
+    assert_eq!(s.choose(&c), 1);
+    assert_eq!(s.choose(&c), 0);
+    assert!(s.advance());
+    s.begin_attempt();
+    assert_eq!(s.choose(&c), 1);
+    assert_eq!(s.choose(&c), 1);
+    assert!(!s.advance(), "枚举穷尽后 advance 必须返回 false（由调用方转成确定性错误）");
+}
+
+/// 失败尝试的**诊断/观察面不得泄漏**。两程序版式逐字节一致（方法名同长度 `mypick`
+/// / `mypock`，且声明顺序、goal 体完全相同），只有 `impl Alpha` 的方法名不同：
+/// - A：`impl Alpha { mypick }` ⇒ `mypick` 有两个候选（`$inherent$Alpha`
+///   与 `$inherent$Zed`），字典序首个 `Alpha` 被 `zz_eq` 的 `Zed` 类型反驳，
+///   **一次失败尝试 + 一次成功**；
+/// - B：`impl Alpha { mypock }` ⇒ `mypick` 只剩 `$inherent$Zed` 一个候选，
+///   **零次失败尝试**（单候选路径）。
+/// 两边成功尝试是同一段代码（同一个 Zed 候选），所以 hover / inlay / CheckIssues /
+/// println 必须逐条相同——回滚若漏掉失败尝试的观察面条目或 `report_check_issue`
+/// 写下的 `CheckIssues` 行，A 侧就会多出条目而不等于 B。
+///
+/// 不断言 completion 通道：它记录的是「接收者上全部候选 trait 的方法名」，A/B 的
+/// `impl Alpha` 方法名本就不同，**理应不同**（候选列表 ≠ 诊断）。
+#[test]
+fn test_undecidable_receiver_failed_attempts_leave_no_diagnostics() {
+    fn program(alpha_is_candidate: bool) -> String {
+        let am = if alpha_is_candidate { "mypick" } else { "mypock" };
+        format!(
+            concat!(
+                "enum Alpha {{\n    a\n}}\n\nenum Zed {{\n    z\n}}\n\n",
+                "impl Alpha {{\n    def {am}(n: Nat): Nat = n\n}}\n\n",
+                "impl Zed {{\n    def mypick(n: Nat): Nat = n\n}}\n\n",
+                "def zz: Zed = Zed.z\n\ndef zz_eq: Eq zz zz = rfl\n\n",
+                "def goal: Eq (zz.mypick(0)) (zz.mypick(0)) =\n",
+                "    let q = 0;\n",
+                "    let _ : Type 0 = report_check_issue \"E1\" \"demo\" \"sig\" \"msg\";\n",
+                "    cong (x => x.mypick(0)) zz_eq\n\n",
+                "println goal\n"
+            ),
+            am = am
+        )
+    }
+    fn run_surface(src: &str) -> (String, super::surface::LspSurface) {
+        let src = src.to_owned();
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                prelude::run_with_core_prelude_surface(&src, 0)
+                    .unwrap_or_else(|e| panic!("check failed: {e:?}"))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+    let pa = program(true);
+    let pb = program(false);
+    let (out_a, surf_a) = run_surface(&pa);
+    let (out_b, surf_b) = run_surface(&pb);
+    assert!(out_a.contains("refl"), "A 应成功（失败一次后第二次通过）: {out_a}");
+    assert_eq!(out_a, out_b, "两侧成功尝试相同 ⇒ 输出文本也必须相同");
+    // 只比较 `goal` 区域（目标声明起）内的条目：两程序的唯一合法差异是
+    // `impl Alpha` 的方法名（`mypick`/`mypock`），它会让声明区里渲染 trait 字典
+    // 类型（含字段名）的 hover 文本不同——那不是失败尝试的残留。
+    let goal_a = pa.find("def goal").expect("goal decl") as u32;
+    let goal_b = pb.find("def goal").expect("goal decl") as u32;
+    let hov = |s: &super::surface::LspSurface, base: u32| -> Vec<(u32, u32, String)> {
+        s.hover
+            .iter()
+            .filter(|e| e.0.start_offset >= base)
+            .map(|e| (e.0.start_offset - base, e.0.end_offset - base, e.2.clone()))
+            .collect()
+    };
+    assert_eq!(
+        hov(&surf_a, goal_a),
+        hov(&surf_b, goal_b),
+        "失败尝试不得在 goal 区域留下 hover 条目"
+    );
+    let inl = |s: &super::surface::LspSurface, base: u32| -> Vec<(u32, String)> {
+        s.inlay_hint
+            .iter()
+            .filter(|e| e.0 >= base)
+            .map(|e| (e.0 - base, e.1.clone()))
+            .collect()
+    };
+    assert_eq!(inl(&surf_a, goal_a), inl(&surf_b, goal_b), "失败尝试不得在 goal 区域留下 inlay 条目");
+
+    assert_eq!(
+        surf_a.check_issues, surf_b.check_issues,
+        "失败尝试不得留下 report_check_issue 写下的 CheckIssues 行"
+    );
+    assert_eq!(surf_a.println_spans, surf_b.println_spans, "println 通道也不得漂移");
+}
