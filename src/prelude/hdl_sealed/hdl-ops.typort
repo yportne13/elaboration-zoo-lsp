@@ -1,0 +1,750 @@
+//! HDL arithmetic, bitwise and comparison operators on UInt/SInt/Bits.
+// ============================================================
+// HDL Operations: arithmetic, bitwise, shift, comparison,
+//                 reduction, mux, cat, bit extraction,
+//                 width utilities, type conversion
+// ============================================================
+
+// ============================================================
+//  Arithmetic Operations (with width tracking)
+// ============================================================
+
+// UInt arithmetic
+impl[width: Nat] Add[UInt[width], UInt[width]] for UInt[width] {
+    def +(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubAdd "+")
+}
+
+impl[width: Nat] Add[Nat, UInt[width]] for UInt[width] {
+    def +(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubAdd "+")
+}
+
+impl[width: Nat] Mul[Nat, UInt[width]] for UInt[width] {
+    def *(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubMul "*")
+}
+
+impl[width: Nat] Sub[UInt[width], UInt[width]] for UInt[width] {
+    def -(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubSub "-")
+}
+
+impl[width: Nat] Sub[Nat, UInt[width]] for UInt[width] {
+    def -(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr (literal(that)) ubSub "-")
+}
+
+impl[width1: Nat, width2: Nat] Mul[UInt[width1], UInt[width1 + width2]] for UInt[width2] {
+    def *(that: UInt[width1]): UInt[width1 + width2] =
+        UInt.mk(None, tcoreUBin[width1 + width2] (tcoreUResize[width2, width1 + width2] this.expr) (tcoreUResize[width1, width1 + width2] that.expr) ubMul "*")
+}
+
+// SInt arithmetic
+impl[width: Nat] Add[SInt[width], SInt[width]] for SInt[width] {
+    def +(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbAdd "+")
+}
+
+impl[width: Nat] Add[Nat, SInt[width]] for SInt[width] {
+    def +(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr (literal(that)) sbAdd "+")
+}
+
+impl[width: Nat] Mul[Nat, SInt[width]] for SInt[width] {
+    def *(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr (literal(that)) sbMul "*")
+}
+
+// Signed × signed multiplication: width is the sum of the operand widths, the
+// same rule as `UInt * UInt` (and SpinalHDL: SInt(w1) * SInt(w2) → SInt(w1+w2)).
+// Both operands are signed (`reg signed` / `wire signed` / a signed Expr), so
+// Verilog performs a signed multiply; the declared result width is w1 + w2 so
+// the product is not truncated when it lands in a wide enough context (e.g.
+// `assign p = (a * b)` with p: SInt[w1+w2]).
+impl[width1: Nat, width2: Nat] Mul[SInt[width1], SInt[width1 + width2]] for SInt[width2] {
+    def *(that: SInt[width1]): SInt[width1 + width2] =
+        SInt.mk(None, tcoreSIntBin[width1 + width2] (tcoreSIntResize[width2, width1 + width2] this.expr) (tcoreSIntResize[width1, width1 + width2] that.expr) sbMul "*")
+}
+
+impl[width: Nat] Sub[SInt[width], SInt[width]] for SInt[width] {
+    def -(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbSub "-")
+}
+
+impl[width: Nat] Sub[Nat, SInt[width]] for SInt[width] {
+    def -(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr (literal(that)) sbSub "-")
+}
+
+// ---- carry-generating operations (+^ -^) ----
+// `+^`/`-^` 是 Typort 专用记号（结果宽 +1）。语言层直接生成
+// "按类型拼一个比特 + 普通加减" 的 Expr，而不是特殊 op 字符串：
+// 若发射成普通 `(a + b)` 依赖 Verilog 上下文宽度扩展保留进位，
+// 在嵌套/内联表达式（自决定宽度）里进位会被截断。
+// UInt 零扩展：`{1'b0, a} + b` —— 加法在 width+1 上下文中求值，
+// 第 width 位即进位/借位，嵌套时也正确。
+// 注意：`literal(0)` 的 Typort 类型是 Expr（不是 Bool），走 Cat
+// trait 的 `Bool ## UInt` 无法解析，故此处直接用 Expr 层 binary。
+
+impl[width: Nat] UInt[width] {
+    def +^(that: UInt[width]): UInt[width + 1] =
+        UInt.mk(None, tcoreUBin[width + 1] (tcoreCatBoolBits[width] (literal(0)) this.expr) (tcoreCatBoolBits[width] (literal(0)) that.expr) ubAdd "+")
+    def -^(that: UInt[width]): UInt[width + 1] =
+        UInt.mk(None, tcoreUBin[width + 1] (tcoreCatBoolBits[width] (literal(0)) this.expr) (tcoreCatBoolBits[width] (literal(0)) that.expr) ubSub "-")
+}
+
+impl[width: Nat] SInt[width] {
+    // 符号扩展：`{a[w-1], a} + {b[w-1], b}`。两个操作数都要扩展：
+    // 拼接结果在 Verilog 里是无符号的，若只扩展 lhs，rhs 会被零扩展，
+    // 负操作数时结果错误（如 (-3) +^ (-5) 会得 2 而非 -8）。
+    // 双符号扩展 ≡ 9 位补码加法，第 width 位即进位/借位（符号位）。
+    // 注：`msb` 定义在本文件后部，此处不能用 `this.msb`（Typort
+    // 不支持前向方法解析），直接内联 bitsel。
+    def +^(that: SInt[width]): SInt[width + 1] =
+        SInt.mk(None, tcoreSIntBin[width + 1] (tcoreSIntResize[width, width + 1] this.expr) (tcoreSIntResize[width, width + 1] that.expr) sbAdd "+")
+    def -^(that: SInt[width]): SInt[width + 1] =
+        SInt.mk(None, tcoreSIntBin[width + 1] (tcoreSIntResize[width, width + 1] this.expr) (tcoreSIntResize[width, width + 1] that.expr) sbSub "-")
+}
+
+// ============================================================
+//  Division and Modulo (SpinalHDL width semantics:
+//  `/` keeps w(x); `%` = min(w(x), w(y)) — with equal-width
+//  operands both are w. Verilog `/` and `%` are synthesizable.)
+// ============================================================
+
+impl[width: Nat] Div[UInt[width], UInt[width]] for UInt[width] {
+    def /(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUDiv[width] this.expr that.expr)
+}
+
+impl[width: Nat] Div[Nat, UInt[width]] for UInt[width] {
+    def /(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreUDiv[width] this.expr (literal(that)))
+}
+
+impl[width: Nat] Div[SInt[width], SInt[width]] for SInt[width] {
+    def /(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntDiv[width] this.expr that.expr)
+}
+
+impl[width: Nat] Div[Nat, SInt[width]] for SInt[width] {
+    def /(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntDiv[width] this.expr (literal(that)))
+}
+
+impl[width: Nat] UInt[width] {
+    def %(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreURem[width] this.expr that.expr)
+}
+
+impl[width: Nat] SInt[width] {
+    def %(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntRem[width] this.expr that.expr)
+}
+
+// ============================================================
+//  Bitwise Logic Operations
+// ============================================================
+
+// --- Bits bitwise ---
+
+// Bits is the RAW hBits carrier of the typed core: the lowering registers every
+// unsigned-width declaration as hBits (hdl-core's coreRecordStmt), so eUNot /
+// eUBin are exactly the Bits operation semantics and no new core node is needed.
+// Only this wrapper was still emitting legacy `unary`/`binary` nodes, which kept
+// Bits-only modules (e.g. examples/hdl/03-bitwise's bitwiseOps) outside the
+// typed subset. cirVL renders these nodes byte-identically to the legacy text
+// (`~a`, `(a & b)`), so the legacy printer output is unchanged.
+impl[width: Nat] Bits[width] {
+    def not: Bits[width] =
+        Bits.mk(None, tcoreUNot[width] this.expr)
+    def &(that: Bits[width]): Bits[width] =
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubAnd "&")
+    def |(that: Bits[width]): Bits[width] =
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubOr "|")
+    def ^(that: Bits[width]): Bits[width] =
+        Bits.mk(None, tcoreUBin[width] this.expr that.expr ubXor "^")
+}
+
+// --- UInt bitwise ---
+
+impl[width: Nat] UInt[width] {
+    def not: UInt[width] =
+        UInt.mk(None, tcoreUNot[width] this.expr)
+    def &(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubAnd "&")
+    def |(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubOr "|")
+    def ^(that: UInt[width]): UInt[width] =
+        UInt.mk(None, tcoreUBin[width] this.expr that.expr ubXor "^")
+}
+
+// --- SInt bitwise ---
+
+impl[width: Nat] SInt[width] {
+    def not: SInt[width] =
+        SInt.mk(None, tcoreSIntNot[width] this.expr)
+    def &(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbAnd "&")
+    def |(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbOr "|")
+    def ^(that: SInt[width]): SInt[width] =
+        SInt.mk(None, tcoreSIntBin[width] this.expr that.expr sbXor "^")
+}
+
+// ============================================================
+//  Shift Operations
+// ============================================================
+
+impl[width: Nat] UInt[width] {
+    def <<(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreShiftLeft[width] this.expr that)
+    def >>(that: Nat): UInt[width] =
+        UInt.mk(None, tcoreShiftRight[width] this.expr that)
+}
+
+impl[width: Nat] SInt[width] {
+    def <<(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntShiftLeft[width] this.expr that)
+    def >>(that: Nat): SInt[width] =
+        SInt.mk(None, tcoreSIntShiftRight[width] this.expr that)
+}
+
+impl[width: Nat] Bits[width] {
+    def <<(that: Nat): Bits[width] =
+        Bits.mk(None, tcoreShiftLeft[width] this.expr that)
+    def >>(that: Nat): Bits[width] =
+        Bits.mk(None, tcoreShiftRight[width] this.expr that)
+}
+
+// ---- width-preserving variable shifts (SpinalHDL `|<<` / `|>>`) ----
+// The shift amount is a hardware signal (UInt); Verilog variable shifts
+// are synthesizable. The result keeps the operand width — unlike the
+// constant `<<`/`>>` (Nat literals) which also keep width in this
+// implementation (SpinalHDL's `<<(Int)` would widen; see
+// docs/spinalhdl-gap.md §2 for the recorded divergence).
+
+impl[width: Nat] UInt[width] {
+    def |<<[s: Nat](that: UInt[s]): UInt[width] =
+        UInt.mk(None, tcoreShiftLeftVar[width, s] this.expr that.expr)
+    def |>>[s: Nat](that: UInt[s]): UInt[width] =
+        UInt.mk(None, tcoreShiftRightVar[width, s] this.expr that.expr)
+}
+
+impl[width: Nat] SInt[width] {
+    def |<<[s: Nat](that: UInt[s]): SInt[width] =
+        SInt.mk(None, tcoreSIntShiftLeftVar[width, s] this.expr that.expr)
+    // 算术右移（符号扩展）
+    def |>>[s: Nat](that: UInt[s]): SInt[width] =
+        SInt.mk(None, tcoreSIntShiftRightVar[width, s] this.expr that.expr)
+}
+
+impl[width: Nat] Bits[width] {
+    def |<<[s: Nat](that: UInt[s]): Bits[width] =
+        Bits.mk(None, tcoreShiftLeftVar[width, s] this.expr that.expr)
+    def |>>[s: Nat](that: UInt[s]): Bits[width] =
+        Bits.mk(None, tcoreShiftRightVar[width, s] this.expr that.expr)
+}
+
+// ---- rotate ----
+// 展开为合法 Verilog: rotateLeft(s) = (a << s) | (a >> (width - s))
+// s 可以是信号（Verilog 支持变量移位），width - s 是编译期常量。
+impl[width: Nat] Bits[width] {
+    def rotateLeft[shift: Nat](that: UInt[shift]): Bits[width] =
+        Bits.mk(None, tcoreRotateLeft[width, shift] this.expr that.expr)
+    def rotateRight[shift: Nat](that: UInt[shift]): Bits[width] =
+        Bits.mk(None, tcoreRotateRight[width, shift] this.expr that.expr)
+}
+
+// ============================================================
+//  Comparison Operations
+// ============================================================
+
+// --- UInt comparisons ---
+impl[width: Nat] Compare[UInt[width], Bool] for UInt[width] {
+    def <(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucLt "<")
+    def <=(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucLe "<=")
+    def >(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucGt ">")
+    def >=(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr that.expr ucGe ">=")
+}
+
+impl[width: Nat] Compare[Nat, Bool] for UInt[width] {
+    def <(that: Nat): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucLt "<")
+    def <=(that: Nat): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucLe "<=")
+    def >(that: Nat): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucGt ">")
+    def >=(that: Nat): Bool =
+        Bool.mk(None, tcoreUCmp[width] this.expr (literal(that)) ucGe ">=")
+}
+
+// UInt equality emits typed eEq/eNeq at raw hBits width: legacy Expr cannot
+// distinguish UInt from Bits declarations (see S2c raw-Bits note), and unsigned
+// bit equality is kind-transparent. This keeps operands aligned with the
+// declared sig type used by the canonical env.
+impl[width: Nat] Equal[UInt[width], Bool] for UInt[width] {
+    def ===(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreCmp[hBits width] this.expr that.expr false "==")
+    def =/=(that: UInt[width]): Bool =
+        Bool.mk(None, tcoreCmp[hBits width] this.expr that.expr true "!=")
+}
+
+impl[width: Nat] Equal[Nat, Bool] for UInt[width] {
+    def ===(that: Nat): Bool =
+        Bool.mk(None, tcoreCmp[hBits width] this.expr (literal(that)) false "==")
+    def =/=(that: Nat): Bool =
+        Bool.mk(None, tcoreCmp[hBits width] this.expr (literal(that)) true "!=")
+}
+
+impl[width: Nat] UInt[width] {
+    def eqNat(that: Nat): Bool =
+        this === that
+    def neNat(that: Nat): Bool =
+        this =/= that
+}
+
+// --- SInt comparisons ---
+impl[width: Nat] Compare[SInt[width], Bool] for SInt[width] {
+    def <(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scLt "<")
+    def <=(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scLe "<=")
+    def >(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scGt ">")
+    def >=(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr that.expr scGe ">=")
+}
+
+impl[width: Nat] Compare[Nat, Bool] for SInt[width] {
+    def <(that: Nat): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scLt "<")
+    def <=(that: Nat): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scLe "<=")
+    def >(that: Nat): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scGt ">")
+    def >=(that: Nat): Bool =
+        Bool.mk(None, tcoreSIntCmp[width] this.expr (literal(that)) scGe ">=")
+}
+
+impl[width: Nat] Equal[SInt[width], Bool] for SInt[width] {
+    def ===(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr that.expr false "==")
+    def =/=(that: SInt[width]): Bool =
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr that.expr true "!=")
+}
+
+impl[width: Nat] Equal[Nat, Bool] for SInt[width] {
+    def ===(that: Nat): Bool =
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr (literal(that)) false "==")
+    def =/=(that: Nat): Bool =
+        Bool.mk(None, tcoreCmp[hSInt width] this.expr (literal(that)) true "!=")
+}
+
+impl[width: Nat] SInt[width] {
+    def eqNat(that: Nat): Bool =
+        this === that
+    def neNat(that: Nat): Bool =
+        this =/= that
+}
+
+// --- Bool comparisons ---
+impl Equal[Bool, Bool] for Bool {
+    def ===(that: Bool): Bool =
+        Bool.mk(None, tcoreCmp[hBool] this.expr that.expr false "==")
+    def =/=(that: Bool): Bool =
+        Bool.mk(None, tcoreCmp[hBool] this.expr that.expr true "!=")
+}
+
+// ============================================================
+//  Bool Logic Operations
+// ============================================================
+
+// Bool logic operators emit typed core nodes (Expr.tbool) whenever both
+// operands convert (already-typed node, Bool signal leaf, 0/1 literal).
+// Unconvertible operand shapes keep the legacy binary/unary node; those
+// modules simply stay outside the verified subset.
+impl Bool {
+    def &&(that: Bool): Bool =
+        Bool.mk(None, tboolBin(this.expr, that.expr, "&&", x => y => eAnd(x, y)))
+    def ||(that: Bool): Bool =
+        Bool.mk(None, tboolBin(this.expr, that.expr, "||", x => y => eOr(x, y)))
+    def ! : Bool =
+        Bool.mk(None, tboolUn(this.expr, "!", x => eNot(x)))
+}
+
+impl And[Bool, Bool] for Bool {
+    def &(that: Bool): Bool =
+        Bool.mk(None, tboolBin(this.expr, that.expr, "&", x => y => eAnd(x, y)))
+}
+
+impl Or[Bool, Bool] for Bool {
+    def |(that: Bool): Bool =
+        Bool.mk(None, tboolBin(this.expr, that.expr, "|", x => y => eOr(x, y)))
+}
+
+impl Xor[Bool, Bool] for Bool {
+    def ^(that: Bool): Bool =
+        Bool.mk(None, tboolBin(this.expr, that.expr, "^", x => y => eXor(x, y)))
+}
+
+// ============================================================
+//  Reduction Operators
+// ============================================================
+
+impl[width: Nat] Bits[width] {
+    def andR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rAnd "&")
+    def orR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rOr "|")
+    def xorR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rXor "^")
+}
+
+impl[width: Nat] UInt[width] {
+    def andR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rAnd "&")
+    def orR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rOr "|")
+    def xorR: Bool =
+        Bool.mk(None, tcoreRed[width] this.expr rXor "^")
+}
+
+impl[width: Nat] SInt[width] {
+    def andR: Bool =
+        Bool.mk(None, tcoreSIntRed[width] this.expr rAnd "&")
+    def orR: Bool =
+        Bool.mk(None, tcoreSIntRed[width] this.expr rOr "|")
+    def xorR: Bool =
+        Bool.mk(None, tcoreSIntRed[width] this.expr rXor "^")
+}
+
+// ============================================================
+//  Mux (Multiplexer) — uses MuxExpr[T] wrapper + Into[T] to
+//  work around Typort's lack of trait-bounded type params
+// ============================================================
+
+// Wrapper that carries a pending mux operation.
+// Bool.mux returns MuxExpr[T]; the Expr macro calls .into on the RHS
+// of :=, which dispatches to Into[T] for MuxExpr[T] which constructs
+// the proper mux expression and wraps it in the target type.
+//
+// Usage (via Expr macro):  result := cond.mux(a, b)
+//   →  let rhs_conv = (cond.mux(a, b)).into;
+//   →  result := rhs_conv
+//   where rhs_conv is a T with the mux Expr inside.
+/// Carrier for the conditional-operator form `cond.mux(a, b)`: it holds the
+/// selector expression and the two branch values. `Bool.mux[T]` returns it so
+/// that the assignment macro's implicit `.into` conversion resolves the concrete
+/// `Into[T]` instance, which is what actually builds the `Expr.mux(cond, a, b)`
+/// node. It is unrelated to `SwitchBuilder`, which drives the when/else chain
+/// directly.
+struct MuxExpr[T: Type 0] {
+    /// The mux condition expression.
+    condExpr: Expr
+    /// Value selected when the condition holds.
+    trueVal: T
+    /// Value selected when the condition does not hold.
+    falseVal: T
+}
+
+// --- Into impls for each concrete HDL type ---
+
+impl Into[Bool] for MuxExpr[Bool] {
+    def into: Bool =
+        Bool.mk(None, Expr.mux(this.condExpr, this.trueVal.expr, this.falseVal.expr))
+}
+
+impl[width: Nat] Into[UInt[width]] for MuxExpr[UInt[width]] {
+    def into: UInt[width] =
+        UInt.mk(None, Expr.mux(this.condExpr, this.trueVal.expr, this.falseVal.expr))
+}
+
+impl[width: Nat] Into[SInt[width]] for MuxExpr[SInt[width]] {
+    def into: SInt[width] =
+        SInt.mk(None, Expr.mux(this.condExpr, this.trueVal.expr, this.falseVal.expr))
+}
+
+impl[width: Nat] Into[Bits[width]] for MuxExpr[Bits[width]] {
+    def into: Bits[width] =
+        Bits.mk(None, Expr.mux(this.condExpr, this.trueVal.expr, this.falseVal.expr))
+}
+
+// Updated Bool.mux: returns MuxExpr[T] instead of T directly.
+// The actual T with mux expression is produced by Into[T] conversion
+// in the assignment macro.
+impl Bool {
+    def mux[T: Type 0](whenTrue: T, whenFalse: T): MuxExpr[T] =
+        MuxExpr.mk[T](this.expr, whenTrue, whenFalse)
+}
+
+// ============================================================
+//  Cat (Bit Concatenation)
+// ============================================================
+
+/// Bit concatenation `this ## that`. The output type `O` is an associated output
+/// parameter: appending one bit to a `width`-bit vector yields a `width + 1`-bit
+/// vector, and the result is always a `Bits`/`UInt`/`SInt` of the summed width. The
+/// left operand occupies the high bits.
+trait Cat[T, O: outParam(Type 0)] {
+    /// Concatenate two operands into a wider value.
+    def ##(that: T): O
+}
+
+impl[width: Nat] Cat[Bits[width], Bits[width + 1]] for Bool {
+    def ##(that: Bits[width]): Bits[width + 1] =
+        Bits.mk(None, tcoreCatBoolBits[width] this.expr that.expr)
+}
+
+impl[left: Nat, right: Nat] Cat[Bits[right], Bits[left + right]] for Bits[left] {
+    def ##(that: Bits[right]): Bits[left + right] =
+        Bits.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
+}
+
+impl[left: Nat, right: Nat] Cat[UInt[right], Bits[left + right]] for Bits[left] {
+    def ##(that: UInt[right]): Bits[left + right] =
+        Bits.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
+}
+
+// --- UInt concatenation ---
+
+impl[width: Nat] Cat[UInt[width], UInt[width + 1]] for Bool {
+    def ##(that: UInt[width]): UInt[width + 1] =
+        UInt.mk(None, tcoreCatBoolBits[width] this.expr that.expr)
+}
+
+impl[left: Nat, right: Nat] Cat[UInt[right], UInt[left + right]] for UInt[left] {
+    def ##(that: UInt[right]): UInt[left + right] =
+        UInt.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
+}
+
+impl[left: Nat, right: Nat] Cat[Bits[right], UInt[left + right]] for UInt[left] {
+    def ##(that: Bits[right]): UInt[left + right] =
+        UInt.mk(None, tcoreCatBitsBits[left, right] this.expr that.expr)
+}
+
+// --- SInt concatenation ---
+
+impl[left: Nat, right: Nat] Cat[SInt[right], SInt[left + right]] for SInt[left] {
+    def ##(that: SInt[right]): SInt[left + right] =
+        SInt.mk(None, tcoreSIntCatSInt[left, right] this.expr that.expr)
+}
+
+impl[left: Nat, right: Nat] Cat[Bits[right], SInt[left + right]] for SInt[left] {
+    def ##(that: Bits[right]): SInt[left + right] =
+        SInt.mk(None, tcoreSIntCatBits[left, right] this.expr that.expr)
+}
+
+// --- Bool concatenation ---
+
+impl Cat[Bool, Bits[2]] for Bool {
+    def ##(that: Bool): Bits[2] =
+        Bits.mk(None, tcoreCatBoolBool this.expr that.expr)
+}
+
+impl[width: Nat] Cat[Bool, UInt[width + 1]] for UInt[width] {
+    def ##(that: Bool): UInt[width + 1] =
+        UInt.mk(None, tcoreCatBitsBool[width] this.expr that.expr)
+}
+
+// --- Bool as right operand (symmetric to the Bool-as-left cases above) ---
+
+impl[left: Nat] Cat[Bool, Bits[left + 1]] for Bits[left] {
+    def ##(that: Bool): Bits[left + 1] =
+        Bits.mk(None, tcoreCatBitsBool[left] this.expr that.expr)
+}
+
+impl[left: Nat] Cat[Bool, SInt[left + 1]] for SInt[left] {
+    def ##(that: Bool): SInt[left + 1] =
+        SInt.mk(None, tcoreSIntCatBool[left] this.expr that.expr)
+}
+
+impl[width: Nat] Cat[SInt[width], SInt[width + 1]] for Bool {
+    def ##(that: SInt[width]): SInt[width + 1] =
+        SInt.mk(None, tcoreBoolCatSInt[width] this.expr that.expr)
+}
+
+// ============================================================
+//  Bit Extraction & Slicing
+// ============================================================
+
+impl[width: Nat] Bits[width] {
+    def msb: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr (pred(width)))
+    def lsb: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr zero)
+    def apply[idx: Nat]: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr idx)
+    def slice[hi: Nat, lo: Nat]: Bits[(hi - lo) + 1] =
+        Bits.mk(None, tcoreSlice[width] this.expr hi lo)
+}
+
+impl[width: Nat] UInt[width] {
+    def msb: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr (pred(width)))
+    def lsb: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr zero)
+    def apply[idx: Nat]: Bool =
+        Bool.mk(None, tcoreBitSel[width] this.expr idx)
+    def slice[hi: Nat, lo: Nat]: UInt[(hi - lo) + 1] =
+        UInt.mk(None, tcoreSlice[width] this.expr hi lo)
+}
+
+impl[width: Nat] SInt[width] {
+    def neg: SInt[width] =
+        SInt.mk(None, tcoreSIntNeg[width] this.expr)
+    def msb: Bool =
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr (pred(width)))
+    def lsb: Bool =
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr zero)
+    def apply[idx: Nat]: Bool =
+        Bool.mk(None, tcoreSIntBitSel[width] this.expr idx)
+    def slice[hi: Nat, lo: Nat]: SInt[(hi - lo) + 1] =
+        SInt.mk(None, tcoreSIntSlice[width] this.expr hi lo)
+}
+
+// ============================================================
+//  Width Utilities
+// ============================================================
+
+impl[width: Nat] UInt[width] {
+    def resize[newWidth: Nat]: UInt[newWidth] =
+        UInt.mk(None, tcoreUResize[width, newWidth] this.expr)
+    def asBits: Bits[width] =
+        Bits.mk(None, this.expr)
+    def asSInt: SInt[width] =
+        SInt.mk(None, tcoreBitsToSInt[width] this.expr)
+    def asBool: Bool =
+        Bool.mk(None, this.expr)
+}
+
+impl[width: Nat] SInt[width] {
+    def resize[newWidth: Nat]: SInt[newWidth] =
+        SInt.mk(None, tcoreSIntResize[width, newWidth] this.expr)
+    def asBits: Bits[width] =
+        Bits.mk(None, tcoreSIntToBits[width] this.expr)
+    def asUInt: UInt[width] =
+        UInt.mk(None, tcoreSIntToBits[width] this.expr)
+}
+
+impl[width: Nat] Bits[width] {
+    def asUInt: UInt[width] =
+        UInt.mk(None, this.expr)
+    def asSInt: SInt[width] =
+        SInt.mk(None, tcoreBitsToSInt[width] this.expr)
+}
+
+// --- Bool conversions ---
+// Bool is a single bit; widening to width-1 vectors keeps the same expr.
+
+impl Bool {
+    def asBits: Bits[1] =
+        Bits.mk(None, tcoreBoolToBits this.expr)
+    def asUInt: UInt[1] =
+        UInt.mk(None, tcoreBoolToBits this.expr)
+    def asSInt: SInt[1] =
+        SInt.mk(None, tcoreBoolToSInt this.expr)
+}
+
+// ============================================================
+//  SInt abs / UInt-SInt expand (SpinalHDL `abs` / `expand`)
+// ============================================================
+
+impl[width: Nat] SInt[width] {
+    // 绝对值：符号位为 1 时取负，否则原值；结果是无符号 UInt[width]。
+    def abs: UInt[width] =
+        UInt.mk(None, tcoreSIntAbs[width] this.expr)
+    // 符号扩展：`{msb, x}`，结果宽 +1。
+    def expand: SInt[width + 1] =
+        SInt.mk(None, tcoreSIntResize[width, width + 1] this.expr)
+}
+
+impl[width: Nat] UInt[width] {
+    // 零扩展：显式 `{1'b0, x}`——与 `+^` 的 pad-concat 同一发射形状
+    // （catLitStr 把拼接里的字面量 0 发射成 sized 1 位字面量，合法 Verilog）。
+    // 旧实现是 Expr 层 no-op，自决定上下文（拼接 `flag ## a.expand`、
+    // let 别名）静默丢 1 位（review-2026-09-29 P2-8）；赋值上下文不受影响
+    // （旧产码依赖 RHS 零扩展，新产码宽度已显式）。
+    def expand: UInt[width + 1] =
+        UInt.mk(None, tcoreCatBoolBits[width] (literal(0)) this.expr)
+}
+
+// ============================================================
+// Switch Builder - function-based switch, no macro needed
+// Usage:
+//   let _sb = switchOnExpr(sel.expr)
+//              .isValueExpr(value.expr, { body })
+//              .default({ body })
+//   // or with method syntax:
+//   let _sb = sel.switchOn.isValueExpr(v.expr, { body }).default({ body })
+// ============================================================
+
+/// Accumulator for a `switch` statement on a hardware expression: it collects the
+/// comparison arms and, once `default`/`otherwise` closes it, emits a single
+/// `when`/`else` chain whose conditions are `sel === armValue`.
+struct SwitchBuilder {
+    /// The selector being switched on.
+    selExpr: Expr
+}
+
+impl SwitchBuilder {
+    // Each is-case replaces the switch's WhenStack level (whenElseBegin on an
+    // empty stack pushes the level for the first case; subsequent calls
+    // accumulate the negation of earlier cases). No whenEnd between cases —
+    // the level stays alive so default() can negate ALL cases. When no
+    // default() is chained the level leaks (caller error).
+    def isValueExpr(valueExpr: Expr, body: Unit -> Unit): SwitchBuilder =
+        let _ = whenElseBegin(binary(this.selExpr, "==", valueExpr));
+        let _ = body(unit);
+        SwitchBuilder.mk(this.selExpr)
+
+    def default(body: Unit -> Unit): SwitchBuilder =
+        let _ = whenOtherwiseBegin(unit);
+        let _ = body(unit);
+        let _ = whenEnd(unit);
+        SwitchBuilder.mk(this.selExpr)
+}
+
+/// Starts a `switch` on the hardware expression `selExpr`; the returned builder
+/// collects arms and `default` emits the resulting conditional assignment chain.
+def switchOnExpr(selExpr: Expr): SwitchBuilder =
+    SwitchBuilder.mk(selExpr)
+
+
+
+// ============================================================
+// Vec 硬件索引（文档 §5.2：可在 .typort 完成，无需 Rust 改动）
+// vecAtUInt：硬件索引平衡 mux 树 —— 等价 SpinalHDL Vec.apply(UInt)
+// ============================================================
+
+// 递归线性 mux 链：idx==0 → v[0]，否则递归。idx 宽度独立于递归 n
+// （刚性参数上的计算宽度 log2Up n 不可归约，见 docs §5 已知限制 5）。
+/// Recursive core of `vecAtUInt`: peels the vector one element at a time, emitting
+/// `if (idx === <depth>) result = v[depth]` and finally falling back to `dflt`. The
+/// `depth` parameter is the zero-based index reached in the current step.
+def vecAtUIntHelp[w: Nat][n: Nat][iw: Nat](v: Vec[UInt[w]] n, idx: UInt[iw], depth: Nat, dflt: UInt[w]): UInt[w] = match v {
+    case nil => dflt
+    case cons(x, xs) =>
+        // The mux condition is the TYPED `UInt === Nat` comparator (the same
+        // tcoreCmp[hBits iw] eEq node the rest of hdl-ops emits). The legacy
+        // `binary(idx, "==", literal)` node is outside the typed core, so the
+        // whole mux tree used to fall back (docs/hdl-core-fallback-blockers.md
+        // §3). The compare literal is the recursion depth, a closed Nat at
+        // elaboration; the typed converter grounds it with natToBits.
+        let isSel = idx === depth;
+        let rest = vecAtUIntHelp(xs, idx, depth + 1, dflt);
+        UInt.mk(None, Expr.mux(isSel.zz_expr, x.zz_expr, rest.zz_expr))
+}
+
+// 公开接口：vec.atUInt(idx, default)
+/// Hardware-indexed vector read: `v[idx]` as a chain of `Expr.mux`, falling back to
+/// `dflt` for every index the chain does not match. `idx` is `log2Up n` bits wide,
+/// which is exactly the right range only when n is a power of two: for n = 3,
+/// `log2Up 3 = 2` admits idx = 3, which is >= n and therefore selects `dflt`.
+def vecAtUInt[w: Nat][n: Nat][bn: BindingName](v: Vec[UInt[w]] n, idx: UInt[log2Up n], dflt: UInt[w]): UInt[w] =
+    vecAtUIntHelp(v, idx, 0, dflt)

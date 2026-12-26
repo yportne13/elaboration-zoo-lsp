@@ -1,0 +1,3899 @@
+//! Core HDL types, clock domains and module scaffolding.
+// ============================================================
+// HDL Core: utility types, Expr AST, Module system,
+//           WhenStack tracking, createSignalExpr
+// ============================================================
+
+// ============================================================
+// Typed core IR: CoreBox/TExpr are carried in Expr.tcore (S2c generalized).
+// HType/TExpr/HVal are the core's type-indexed syntax and value domain;
+// cirEval is the denotation on expressions. General CombCore lowering and
+// Satisfies/Verified live in hdl-core-sem.typort (loaded after hdl-verilog).
+//
+// Declaration recording follows the legacy emitter's port-precedence rule: a
+// port declaration supersedes a same-named wire declaration left behind by a
+// Bundle factory rebuild (`X.create.asMaster` / the in_u / out_u helpers create
+// directed ports while the plain `X.create` wires are already in the module
+// tree; the Verilog generator drops the same-named wire lines). Lowering then
+// sees the port, not a stale dInternal entry. See coreAddSig.
+// ============================================================
+
+/// Core types: kind + width (width is part of the value-level type index).
+enum HType {
+    hBool
+    hBits(w: Nat)
+    hUInt(w: Nat)
+    hSInt(w: Nat)
+}
+
+/// Unsigned bit-vector arithmetic/bitwise operator tags (S3b).
+enum UBinOp {
+    ubAdd
+    ubSub
+    ubMul
+    ubAnd
+    ubOr
+    ubXor
+}
+
+/// Unsigned bit-vector comparison tags (result hBool).
+enum UCmpOp {
+    ucLt
+    ucLe
+    ucGt
+    ucGe
+}
+
+/// Signed arithmetic/bitwise operator tags (SInt P0).
+enum SBinOp {
+    sbAdd
+    sbSub
+    sbMul
+    sbAnd
+    sbOr
+    sbXor
+}
+
+/// Signed comparison tags (result hBool).
+enum SCmpOp {
+    scLt
+    scLe
+    scGt
+    scGe
+}
+
+/// Unary reduction tags (result hBool): Verilog `&a` / `|a` / `^a`.
+enum RedOp {
+    rAnd
+    rOr
+    rXor
+}
+
+/// Internal three-way comparison result for structural signed ordering.
+enum Cmp {
+    cLt
+    cEq
+    cGt
+}
+/// Typed core expression, indexed by its result type.
+enum TExpr(t: HType) {
+    eBool(b: Boolean) -> TExpr hBool
+    eBitsLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hBits w)
+    eUIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hUInt w)
+    eSIntLit(w: Nat, bits: Vec[Boolean] w) -> TExpr (hSInt w)
+    eVar[t: HType](name: String) -> TExpr t
+    eNot(a: TExpr hBool) -> TExpr hBool
+    eAnd(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eOr(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eXor(a: TExpr hBool, b: TExpr hBool) -> TExpr hBool
+    eEq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
+    eNeq[t: HType](a: TExpr t, b: TExpr t) -> TExpr hBool
+    eUNot[w: Nat](a: TExpr (hBits w)) -> TExpr (hBits w)
+    eUBin[w: Nat](op: UBinOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    eUCmp[w: Nat](op: UCmpOp, a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr hBool
+    eBitSel[w: Nat](a: TExpr (hBits w), idx: Nat) -> TExpr hBool
+    eSlice[w: Nat](a: TExpr (hBits w), hi: Nat, lo: Nat) -> TExpr (hBits ((hi - lo) + 1))
+    eWord1(a: TExpr hBool) -> TExpr (hBits 1)
+    eConcat[l: Nat, r: Nat](a: TExpr (hBits l), b: TExpr (hBits r)) -> TExpr (hBits (l + r))
+    eResize[w: Nat](a: TExpr (hBits w), w2: Nat) -> TExpr (hBits w2)
+    /// Constant logical left shift of a raw bit-vector by `n` positions: the
+    /// low `n` bits are filled with false, bits shifted past `w` are dropped.
+    eShl[w: Nat](a: TExpr (hBits w), n: Nat) -> TExpr (hBits w)
+    /// Constant logical right shift: drop the low `n` bits, zero-fill the top.
+    eShr[w: Nat](a: TExpr (hBits w), n: Nat) -> TExpr (hBits w)
+    /// Variable logical left shift; `amount` is an LSB-first bit vector whose
+    /// Boolean bits select sequential shifts by 1,2,4,... (shiftLeftBitsVar).
+    eShlVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s)) -> TExpr (hBits w)
+    /// Variable logical right shift; same amount encoding as eShlVar.
+    eShrVar[w: Nat, s: Nat](a: TExpr (hBits w), amount: TExpr (hBits s)) -> TExpr (hBits w)
+    /// Signed left shift: bit movement identical to eShl on the hSInt payload.
+    eSIntShl[w: Nat](a: TExpr (hSInt w), n: Nat) -> TExpr (hSInt w)
+    /// Signed arithmetic right shift: drop low bits, fill with the sign bit.
+    eSIntShr[w: Nat](a: TExpr (hSInt w), n: Nat) -> TExpr (hSInt w)
+    /// Signed variable left shift (amount is an hBits bit vector).
+    eSIntShlVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
+    /// Signed variable arithmetic right shift (sign extension, Verilog `>>>`).
+    eSIntShrVar[w: Nat, s: Nat](a: TExpr (hSInt w), amount: TExpr (hBits s)) -> TExpr (hSInt w)
+    /// Signed bitwise NOT (same bit shape as unsigned NOT; hSInt indexed).
+    eSIntNot[w: Nat](a: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed two's-complement negation `0 - a` (w-bit wrap).
+    eSIntNeg[w: Nat](a: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed same-width arithmetic/bitwise binary operator.
+    eSIntBin[w: Nat](op: SBinOp, a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed comparison (two's-complement order), returning hBool.
+    eSIntCmp[w: Nat](op: SCmpOp, a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr hBool
+    /// Signed resize (two's-complement sign extension / truncation to w2).
+    eSIntResize[w: Nat](a: TExpr (hSInt w), w2: Nat) -> TExpr (hSInt w2)
+    /// Explicit kind cast: reinterpret the same LSB-first bit vector as signed.
+    eBitsToSInt[w: Nat](a: TExpr (hBits w)) -> TExpr (hSInt w)
+    /// Explicit kind cast: reinterpret a signed value's bits as raw bits/UInt.
+    eSIntToBits[w: Nat](a: TExpr (hSInt w)) -> TExpr (hBits w)
+    /// Unsigned division of raw bits (UInt carrier): q=floor(a/b), r=a-q*b; divisor 0 -> 0.
+    eUDiv[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    /// Unsigned remainder: r=a-q*b (0 <= r < b), divisor 0 -> 0.
+    eURem[w: Nat](a: TExpr (hBits w), b: TExpr (hBits w)) -> TExpr (hBits w)
+    /// Signed division: truncate toward zero (C/Verilog `$signed(a)/$signed(b)`); divisor 0 -> 0.
+    eSIntDiv[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
+    /// Signed remainder: same sign as dividend (C/Verilog `%`); divisor 0 -> 0.
+    eSIntRem[w: Nat](a: TExpr (hSInt w), b: TExpr (hSInt w)) -> TExpr (hSInt w)
+    eInstOut[t: HType](inst: String, port: String) -> TExpr t
+    eMux[t: HType](c: TExpr hBool, a: TExpr t, b: TExpr t) -> TExpr t
+    /// Unary bit reduction `&a` / `|a` / `^a`: fold every bit of the operand's
+    /// DECLARED width into one Bool. This is a primitive node, not a desugared
+    /// eAnd/eOr/eXor chain: the fold length is the operand's width INDEX, so
+    /// unfolding it needs w-many eBitSel nodes plus an arithmetic proof that
+    /// peeling one bit leaves width k (not available for a generic `w`). The
+    /// node also keeps semantics and rendering in lockstep: cirEval is the
+    /// Verilog reduction identity for every width, coreVAnf prints the same
+    /// single Verilog reduction operator (`(&cv0)`).
+    eRed[w: Nat](op: RedOp, a: TExpr (hBits w)) -> TExpr hBool
+}
+
+/// Semantic value domain, indexed by HType. Width-carrying kinds share the
+/// LSB-first bit-vector representation.
+enum HVal(t: HType) {
+    vBool(b: Boolean) -> HVal hBool
+    vBits(w: Nat, bits: Vec[Boolean] w) -> HVal (hBits w)
+    vUInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hUInt w)
+    vSInt(w: Nat, bits: Vec[Boolean] w) -> HVal (hSInt w)
+}
+
+def zeros[w: Nat]: Vec[Boolean] w = vec_replicate w false
+
+def zeroVal(t: HType): HVal t =
+    match t {
+        case hBool => vBool(false)
+        case hBits(w) => vBits(w, zeros[w])
+        case hUInt(w) => vUInt(w, zeros[w])
+        case hSInt(w) => vSInt(w, zeros[w])
+    }
+
+/// Boolean bit-vector equality (structural; same length by type).
+def bitsEq[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean = match x {
+    case nil => match y {
+        case nil => true
+    }
+    case cons(a, xs) => match y {
+        case cons(b, ys) => (a === b) && (bitsEq xs ys)
+    }
+}
+
+/// LSB-first bit vector -> Nat value (print helper).
+def bitsToNat[w: Nat](bits: Vec[Boolean] w): Nat = match bits {
+    case nil => zero
+    case cons(b, rest) => (double (bitsToNat rest)) + (bool_to_nat b)
+}
+/// Parity of a Nat, structural (L13a's recursive nat_rem/nat_div are off-by-one
+/// at exact multiples: e.g. nat_div 2 2 = 0 and nat_rem 2 2 = 2).
+def natParity(v: Nat): Boolean = match v {
+    case zero => false
+    case succ(k) => match k {
+        case zero => true
+        case succ(kk) => natParity kk
+    }
+}
+/// Floor-halving of a Nat, structural (consumes two succ constructors per step).
+def natHalf(v: Nat): Nat = match v {
+    case zero => zero
+    case succ(k) => match k {
+        case zero => zero
+        case succ(kk) => succ (natHalf kk)
+    }
+}
+/// Nat literal -> width-lsb bits (truncates modulo 2^w).
+/// Uses natParity/natHalf instead of nat_rem/nat_div: this converts concrete
+/// literals identically on both engines (and correctly on L13a).
+def natToBits[w: Nat](v: Nat): Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => cons (natParity v) (natToBits[k] (natHalf v))
+}
+
+def pow2Nat[w: Nat]: Nat = match w {
+    case zero => succ zero
+    case succ(k) => double (pow2Nat[k])
+}
+
+def bitsAnd[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a && b) (bitsAnd xs ys)
+    }
+}
+def bitsOr[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a || b) (bitsOr xs ys)
+    }
+}
+def bitsXor[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match y {
+        case cons(b, ys) => cons (a ^ b) (bitsXor xs ys)
+    }
+}
+def bitsNot[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => cons (a.not) (bitsNot xs)
+}
+
+/// Verilog unary-reduction folds over LSB-first bits. The empty-vector cases
+/// are Verilog's reduction identities (all-ones of no bits is true, any-one
+/// and parity of no bits are false), so the semantics is total at width 0.
+def bitsAndR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => true
+    case cons(a, xs) => a && (bitsAndR xs)
+}
+def bitsOrR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => a || (bitsOrR xs)
+}
+def bitsXorR[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => a ^ (bitsXorR xs)
+}
+
+/// Unindexed carry result for structural ripple addition (List carrier).
+struct ListCarry {
+    bits: List[Boolean]
+    carry: Boolean
+}
+
+def bitsToList[w: Nat](x: Vec[Boolean] w): List[Boolean] = match x {
+    case nil => lnil
+    case cons(a, xs) => lcons(a, bitsToList xs)
+}
+
+def listToBits[w: Nat](xs: List[Boolean]): Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => match xs {
+        case lnil => cons(false, listToBits[k] lnil)
+        case lcons(x, rest) => cons(x, listToBits[k] rest)
+    }
+}
+
+def listCarryZero(cin: Boolean): ListCarry = ListCarry.mk(lnil, cin)
+
+def listCarryBits(r: ListCarry): List[Boolean] = r.bits
+
+def listAddGo(x: List[Boolean], y: List[Boolean], cin: Boolean): ListCarry = match x {
+    case lnil => match y {
+        case lnil => listCarryZero cin
+        case lcons(_, _) => listCarryZero cin
+    }
+    case lcons(a, xs) => match y {
+        case lnil => listCarryZero cin
+        case lcons(b, ys) =>
+            let p = a ^ b;
+            let s = p ^ cin;
+            let c = (a && b) || (cin && p);
+            let r: ListCarry = listAddGo xs ys c;
+            ListCarry.mk(lcons(s, r.bits), r.carry)
+    }
+}
+
+/// Structural ripple-carry add over LSB-first Boolean vectors (engine-neutral;
+/// List carrier only to keep length indices out of the recursion). Both inputs
+/// have the same width w: the list view consumes exactly w bits and listToBits
+/// restores w bits, so its lnil padding branch is unreachable for valid calls.
+def bitsAddWithCarry[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w, cin: Boolean): Vec[Boolean] w =
+    listToBits[w] (listCarryBits (listAddGo (bitsToList x) (bitsToList y) cin))
+
+def bitsAdd[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    bitsAddWithCarry x y false
+
+/// Two's-complement subtract: x + ~y + 1 (mod 2^w).
+def bitsSub[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    bitsAddWithCarry x (bitsNot y) true
+
+/// List-level bit selection/slicing (List avoids Vec index arithmetic in recursion).
+def boolListDrop(n: Nat, xs: List[Boolean]): List[Boolean] = match n {
+    case zero => xs
+    case succ(k) => match xs {
+        case lnil => lnil
+        case lcons(_, rest) => boolListDrop k rest
+    }
+}
+def boolListTake(n: Nat, xs: List[Boolean]): List[Boolean] = match n {
+    case zero => lnil
+    case succ(k) => match xs {
+        case lnil => lnil
+        case lcons(x, rest) => lcons(x, boolListTake k rest)
+    }
+}
+def boolListAt(xs: List[Boolean], idx: Nat): Boolean = match boolListDrop idx xs {
+    case lnil => false
+    case lcons(x, _) => x
+}
+
+/// Bit index / slice over LSB-first vectors. Out-of-range reads yield false
+/// (legal Verilog indices are in range; deterministic total fallback here).
+def bitsBitAt[w: Nat](x: Vec[Boolean] w, idx: Nat): Boolean =
+    boolListAt (bitsToList x) idx
+
+def bitsSlice[w: Nat](x: Vec[Boolean] w, hi: Nat, lo: Nat): Vec[Boolean] ((hi - lo) + 1) =
+    listToBits[((hi - lo) + 1)] (boolListTake ((hi - lo) + 1) (boolListDrop lo (bitsToList x)))
+def boolListAppend(xs: List[Boolean], ys: List[Boolean]): List[Boolean] = match xs {
+    case lnil => ys
+    case lcons(x, rest) => lcons(x, boolListAppend rest ys)
+}
+
+def word1Bits(b: Boolean): Vec[Boolean] 1 = cons(b, nil)
+def concatBits[l: Nat, r: Nat](a: Vec[Boolean] l, b: Vec[Boolean] r): Vec[Boolean] (l + r) =
+    listToBits[(l + r)] (boolListAppend (bitsToList b) (bitsToList a))
+
+/// Unsigned resize: low w2 bits, zero-extended if w2 > w (listToBits consumes/pads).
+def resizeUBits[w: Nat](x: Vec[Boolean] w, w2: Nat): Vec[Boolean] w2 =
+    listToBits[w2] (bitsToList x)
+
+/// `b` repeated `n` times as a Boolean list (shift fill helper).
+def boolListReplicate(n: Nat, b: Boolean): List[Boolean] = match n {
+    case zero => lnil
+    case succ(k) => lcons(b, boolListReplicate k b)
+}
+
+/// Constant logical left shift over LSB-first bits: prepend `n` false bits at
+/// the low end (listToBits consumes the first w entries and drops overflow).
+def shiftLeftBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListAppend (boolListReplicate n false) (bitsToList x))
+
+/// Constant logical right shift: drop the low n bits; listToBits zero-pads
+/// the missing high positions (and n >= w yields all false).
+def shiftRightBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListDrop n (bitsToList x))
+
+/// Variable-shift fold step: amount bit i selects a shift by 2^i. Logical
+/// shifts compose (zero fill), so sequential selection equals the shift by
+/// the numeric value of the amount bits. The recursion is driven by the
+/// amount list; `step` is always a concrete Nat after unfolding.
+def shiftLeftBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftLeftBitsVarGo[w] (shiftLeftBits[w] x step) rest (step + step)
+        case false => shiftLeftBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftLeftBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftLeftBitsVarGo[w] x (bitsToList amount) (succ zero)
+
+def shiftRightBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftRightBitsVarGo[w] (shiftRightBits[w] x step) rest (step + step)
+        case false => shiftRightBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftRightBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftRightBitsVarGo[w] x (bitsToList amount) (succ zero)
+
+/// Sign bit (MSB) of an LSB-first vector; false for the empty vector.
+def bitsSignBit[w: Nat](x: Vec[Boolean] w): Boolean = bitsBitAt x (pred w)
+
+/// Constant arithmetic right shift: drop the low n bits and fill the top
+/// with the sign bit (listToBits zero-pads only what is left unappended).
+def shiftRightArithBits[w: Nat](x: Vec[Boolean] w, n: Nat): Vec[Boolean] w =
+    listToBits[w] (boolListAppend (boolListDrop n (bitsToList x)) (boolListReplicate n (bitsSignBit x)))
+
+def shiftRightArithBitsVarGo[w: Nat](x: Vec[Boolean] w, amount: List[Boolean], step: Nat): Vec[Boolean] w = match amount {
+    case lnil => x
+    case lcons(b, rest) => match b {
+        case true => shiftRightArithBitsVarGo[w] (shiftRightArithBits[w] x step) rest (step + step)
+        case false => shiftRightArithBitsVarGo[w] x rest (step + step)
+    }
+}
+
+def shiftRightArithBitsVar[w: Nat, s: Nat](x: Vec[Boolean] w, amount: Vec[Boolean] s): Vec[Boolean] w =
+    shiftRightArithBitsVarGo[w] x (bitsToList amount) (succ zero)
+
+def word1Val(a: HVal hBool): HVal (hBits 1) = match a {
+    case vBool(b) => vBits(1, word1Bits b)
+}
+
+/// Concatenation: left operand is the high part, right is the low (LSB) part.
+/// LSB-first output = right bits followed by left bits.
+def concatVal[l: Nat, r: Nat](a: HVal (hBits l), b: HVal (hBits r)): HVal (hBits (l + r)) =
+    match a {
+        case vBits(_, xa) => match b {
+            case vBits(_, xb) => vBits((l + r), concatBits xa xb)
+        }
+    }
+
+def catNatStr(v: Nat): String = match v {
+    case zero => "1'b0"
+    case succ(z) => match z {
+        case zero => "1'b1"
+        case _ => nat_to_dec v
+    }
+}
+/// Evaluate an unsigned bit-vector binary op (result width = w; add/sub/mul wrap).
+def ubinBits[w: Nat](op: UBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w = match op {
+    case ubAdd => bitsAdd x y
+    case ubSub => bitsSub x y
+    case ubMul => natToBits[w] ((bitsToNat x) * (bitsToNat y))
+    case ubAnd => bitsAnd x y
+    case ubOr => bitsOr x y
+    case ubXor => bitsXor x y
+}
+
+def ucmpBits[w: Nat](op: UCmpOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean = match op {
+    case ucLt => nat_lt (bitsToNat x) (bitsToNat y)
+    case ucLe => (nat_lt (bitsToNat y) (bitsToNat x)).not
+    case ucGt => nat_lt (bitsToNat y) (bitsToNat x)
+    case ucGe => (nat_lt (bitsToNat x) (bitsToNat y)).not
+}
+
+def ubinVal[w: Nat](op: UBinOp, a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, ubinBits op xa xb)
+    }
+}
+def ucmpVal[w: Nat](op: UCmpOp, a: HVal (hBits w), b: HVal (hBits w)): Boolean = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => ucmpBits op xa xb
+    }
+}
+def unotVal[w: Nat](a: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, x) => vBits(w, bitsNot x)
+}
+
+/// Denotation of one reduction node: the op selects the fold, the operand's
+/// declared width is the fold domain (Verilog reductions ignore signedness and
+/// widen nothing, so the hBits carrier is exactly the right domain).
+def redVal[w: Nat](op: RedOp, a: HVal (hBits w)): HVal hBool = match a {
+    case vBits(_, bits) => match op {
+        case rAnd => vBool (bitsAndR bits)
+        case rOr => vBool (bitsOrR bits)
+        case rXor => vBool (bitsXorR bits)
+    }
+}
+
+// ---------- SInt (signed) structural semantics ----------
+
+def bitCmp1(a: Boolean, b: Boolean): Cmp = match a {
+    case false => match b {
+        case false => cEq
+        case true => cLt
+    }
+    case true => match b {
+        case true => cEq
+        case false => cGt
+    }
+}
+
+/// Compare from the MSB side: recuse on the tail (higher bits), fall back to low bit.
+def bitsCmp[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Cmp = match x {
+    case nil => match y {
+        case nil => cEq
+    }
+    case cons(a, xs) => match y {
+        case cons(b, ys) => match bitsCmp xs ys {
+            case cEq => bitCmp1 a b
+            case cLt => cLt
+            case cGt => cGt
+        }
+    }
+}
+
+/// Structural MSB (false for the empty vector degenerate case).
+def bitsMsb[w: Nat](x: Vec[Boolean] w): Boolean = match x {
+    case nil => false
+    case cons(a, xs) => match xs {
+        case nil => a
+        case cons(_, _) => bitsMsb xs
+    }
+}
+
+def flipMsb[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = match x {
+    case nil => nil
+    case cons(a, xs) => match xs {
+        case nil => cons(a.not, nil)
+        case cons(_, _) => cons(a, flipMsb xs)
+    }
+}
+
+def scmpCmp[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Cmp =
+    bitsCmp (flipMsb x) (flipMsb y)
+
+def scmpBool[w: Nat](op: SCmpOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Boolean =
+    match scmpCmp x y {
+        case cLt => match op {
+            case scLt => true
+            case scLe => true
+            case scGt => false
+            case scGe => false
+        }
+        case cEq => match op {
+            case scLt => false
+            case scLe => true
+            case scGt => false
+            case scGe => true
+        }
+        case cGt => match op {
+            case scLt => false
+            case scLe => false
+            case scGt => true
+            case scGe => true
+        }
+    }
+
+def signFill[n: Nat](b: Boolean): Vec[Boolean] n = match n {
+    case zero => nil
+    case succ(k) => cons(b, signFill[k] b)
+}
+
+/// Structural signed resize: consume w2 (sign-fill once source has one bit left).
+def resizeSBits[w: Nat](x: Vec[Boolean] w, w2: Nat): Vec[Boolean] w2 =
+    match w2 {
+        case zero => nil
+        case succ(k) => match x {
+            case nil => signFill[succ k] false
+            case cons(b, xs) => match xs {
+                case nil => cons(b, signFill[k] b)
+                case cons(_, _) => cons(b, resizeSBits xs k)
+            }
+        }
+    }
+
+def sbinBits[w: Nat](op: SBinOp, x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match op {
+        case sbAdd => bitsAdd x y
+        case sbSub => bitsSub x y
+        case sbMul => natToBits[w] ((bitsToNat x) * (bitsToNat y))
+        case sbAnd => bitsAnd x y
+        case sbOr => bitsOr x y
+        case sbXor => bitsXor x y
+    }
+
+def snegBits[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w = bitsSub (zeros[w]) x
+
+def sbinVal[w: Nat](op: SBinOp, a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sbinBits op xa xb)
+    }
+}
+def scmpVal[w: Nat](op: SCmpOp, a: HVal (hSInt w), b: HVal (hSInt w)): Boolean = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => scmpBool op xa xb
+    }
+}
+def snegVal[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, x) => vSInt(w, snegBits x)
+}
+def snotVal[w: Nat](a: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, x) => vSInt(w, bitsNot x)
+}
+def sresizeVal[w: Nat](a: HVal (hSInt w), w2: Nat): HVal (hSInt w2) = match a {
+    case vSInt(_, x) => vSInt(w2, resizeSBits x w2)
+}
+
+/// Kind casts are bit-identical: only the HType index changes.
+def bitsToSIntVal[w: Nat](a: HVal (hBits w)): HVal (hSInt w) = match a {
+    case vBits(_, x) => vSInt(w, x)
+}
+def sIntToBitsVal[w: Nat](a: HVal (hSInt w)): HVal (hBits w) = match a {
+    case vSInt(_, x) => vBits(w, x)
+}
+
+// ---------- Division / remainder (typed core; denotation only, does not change codegen) ----------
+
+// One in w bits (for the repeated-subtraction quotient counter).
+def oneBits[w: Nat]: Vec[Boolean] w = match w {
+    case zero => nil
+    case succ(k) => cons(true, zeros[k])
+}
+
+def bitsIsZero[w: Nat](x: Vec[Boolean] w): Boolean = match bitsCmp x (zeros[w]) {
+    case cLt => false
+    case cEq => true
+    case cGt => false
+}
+
+// Repeated subtraction. fuel = pow2Nat w = 2^w is enough: for b > 0 the
+// quotient floor(a/b) <= 2^w - 1; one extra iteration sees a < b and stops.
+def udivmodFuel[w: Nat](fuel: Nat, a: Vec[Boolean] w, b: Vec[Boolean] w, q: Vec[Boolean] w): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match fuel {
+        case zero => (q, a)
+        case succ(f) => match bitsCmp a b {
+            case cLt => (q, a)
+            case cEq => udivmodFuel f (bitsSub a b) b (bitsAdd q (oneBits[w]))
+            case cGt => udivmodFuel f (bitsSub a b) b (bitsAdd q (oneBits[w]))
+        }
+    }
+
+// Total semantics: divisor 0 -> (0, 0).
+def udivmodBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Tuple2[Vec[Boolean] w, Vec[Boolean] w] =
+    match bitsIsZero b {
+        case true => (zeros[w], zeros[w])
+        case false => udivmodFuel[w] (pow2Nat[w]) a b (zeros[w])
+    }
+
+def udivBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Vec[Boolean] w = (udivmodBits a b)._1
+def uremBits[w: Nat](a: Vec[Boolean] w, b: Vec[Boolean] w): Vec[Boolean] w = (udivmodBits a b)._2
+
+def sabsBits[w: Nat](x: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsMsb x {
+        case true => bitsSub (zeros[w]) x
+        case false => x
+    }
+
+// Truncate-toward-zero signed quotient; 0 for divisor 0.
+def sdivBits[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsIsZero y {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits y);
+            let q = p._1;
+            let sx = bitsMsb x;
+            let sy = bitsMsb y;
+            match sx ^ sy {
+                case true => bitsSub (zeros[w]) q
+                case false => q
+            }
+    }
+
+// Remainder has the sign of the dividend (C/Verilog %); 0 for divisor 0.
+def sremBits[w: Nat](x: Vec[Boolean] w, y: Vec[Boolean] w): Vec[Boolean] w =
+    match bitsIsZero y {
+        case true => zeros[w]
+        case false =>
+            let p = udivmodBits (sabsBits x) (sabsBits y);
+            let r = p._2;
+            match bitsMsb x {
+                case true => bitsSub (zeros[w]) r
+                case false => r
+            }
+    }
+
+def udivVal[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, udivBits xa xb)
+    }
+}
+def uremVal[w: Nat](a: HVal (hBits w), b: HVal (hBits w)): HVal (hBits w) = match a {
+    case vBits(_, xa) => match b {
+        case vBits(_, xb) => vBits(w, uremBits xa xb)
+    }
+}
+def sdivVal[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sdivBits xa xb)
+    }
+}
+def sremVal[w: Nat](a: HVal (hSInt w), b: HVal (hSInt w)): HVal (hSInt w) = match a {
+    case vSInt(_, xa) => match b {
+        case vSInt(_, xb) => vSInt(w, sremBits xa xb)
+    }
+}
+
+def sbinOpStr(op: SBinOp): String = match op {
+    case sbAdd => "+"
+    case sbSub => "-"
+    case sbMul => "*"
+    case sbAnd => "&"
+    case sbOr => "|"
+    case sbXor => "^"
+}
+def scmpOpStr(op: SCmpOp): String = match op {
+    case scLt => "<"
+    case scLe => "<="
+    case scGt => ">"
+    case scGe => ">="
+}
+
+def ubinOpStr(op: UBinOp): String = match op {
+    case ubAdd => "+"
+    case ubSub => "-"
+    case ubMul => "*"
+    case ubAnd => "&"
+    case ubOr => "|"
+    case ubXor => "^"
+}
+def ucmpOpStr(op: UCmpOp): String = match op {
+    case ucLt => "<"
+    case ucLe => "<="
+    case ucGt => ">"
+    case ucGe => ">="
+}
+def redOpStr(op: RedOp): String = match op {
+    case rAnd => "&"
+    case rOr => "|"
+    case rXor => "^"
+}
+/// Semantic equality on values of the same HType.
+def hvalEq[t: HType](x: HVal t, y: HVal t): Boolean = match t {
+    case hBool => match x {
+        case vBool(a) => match y {
+            case vBool(b) => a === b
+        }
+    }
+    case hBits(w) => match x {
+        case vBits(_, xs) => match y {
+            case vBits(_, ys) => bitsEq xs ys
+        }
+    }
+    case hUInt(w) => match x {
+        case vUInt(_, xs) => match y {
+            case vUInt(_, ys) => bitsEq xs ys
+        }
+    }
+    case hSInt(w) => match x {
+        case vSInt(_, xs) => match y {
+            case vSInt(_, ys) => bitsEq xs ys
+        }
+    }
+}
+/// Expression denotation. `env` is a type-indexed lookup (see S1 findings:
+/// generic construction of env from input lists needs HType decidable
+/// equality/transport; Bool examples use the Bool entry + zeroVal elsewhere).
+def cirEval[t: HType](e: TExpr t, env: (t: HType) -> String -> HVal t): HVal t =
+    match e {
+        case eBool(b) => vBool(b)
+        case eBitsLit(w, bits) => vBits(w, bits)
+        case eUIntLit(w, bits) => vUInt(w, bits)
+        case eSIntLit(w, bits) => vSInt(w, bits)
+        case eVar(name) => env t name
+        case eNot(a) => match cirEval a env {
+            case vBool(x) => vBool(x.not)
+        }
+        case eAnd(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x && y)
+            }
+        }
+        case eOr(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x || y)
+            }
+        }
+        case eXor(a, b) => match cirEval a env {
+            case vBool(x) => match cirEval b env {
+                case vBool(y) => vBool(x ^ y)
+            }
+        }
+        case eEq(a, b) => vBool (hvalEq (cirEval a env) (cirEval b env))
+        case eNeq(a, b) => vBool ((hvalEq (cirEval a env) (cirEval b env)).not)
+        case eUNot(a) => unotVal (cirEval a env)
+        case eUBin(op, a, b) => ubinVal op (cirEval a env) (cirEval b env)
+        case eUCmp(op, a, b) => vBool (ucmpVal op (cirEval a env) (cirEval b env))
+        case eRed(op, a) => redVal op (cirEval a env)
+        case eBitSel(a, idx) => match cirEval a env {
+            case vBits(_, bits) => vBool (bitsBitAt bits idx)
+        }
+        case eSlice(a, hi, lo) => match cirEval a env {
+            case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
+        }
+        case eWord1(a) => word1Val (cirEval a env)
+        case eConcat(a, b) => concatVal (cirEval a env) (cirEval b env)
+        case eResize(a, w2) => match cirEval a env {
+            case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
+        }
+        case eShl(a, n) => match cirEval a env {
+            case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
+        }
+        case eShr(a, n) => match cirEval a env {
+            case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
+        }
+        case eShlVar(a, amount) => match cirEval a env {
+            case vBits(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eShrVar(a, amount) => match cirEval a env {
+            case vBits(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
+            }
+        }
+        case eSIntShl(a, n) => match cirEval a env {
+            case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
+        }
+        case eSIntShr(a, n) => match cirEval a env {
+            case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
+        }
+        case eSIntShlVar(a, amount) => match cirEval a env {
+            case vSInt(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eSIntShrVar(a, amount) => match cirEval a env {
+            case vSInt(wa, bits) => match cirEval amount env {
+                case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
+            }
+        }
+        case eSIntNot(a) => snotVal (cirEval a env)
+        case eSIntNeg(a) => snegVal (cirEval a env)
+        case eSIntBin(op, a, b) => sbinVal op (cirEval a env) (cirEval b env)
+        case eSIntCmp(op, a, b) => vBool (scmpVal op (cirEval a env) (cirEval b env))
+        case eSIntResize(a, w2) => sresizeVal (cirEval a env) w2
+        case eBitsToSInt(a) => bitsToSIntVal (cirEval a env)
+        case eSIntToBits(a) => sIntToBitsVal (cirEval a env)
+        case eUDiv(a, b) => udivVal (cirEval a env) (cirEval b env)
+        case eURem(a, b) => uremVal (cirEval a env) (cirEval b env)
+        case eSIntDiv(a, b) => sdivVal (cirEval a env) (cirEval b env)
+        case eSIntRem(a, b) => sremVal (cirEval a env) (cirEval b env)
+        case eInstOut(inst, port) => env t (inst + "_" + port)
+        case eMux(c, a, b) => match cirEval c env {
+            case vBool(cc) => match cc {
+                case true => cirEval a env
+                case false => cirEval b env
+            }
+        }
+    }
+
+def natBoolStr(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+
+/// `v != 0` as a Boolean (for 0/1 Bool literal conversion).
+def natNonZero(v: Nat): Boolean = match v {
+    case zero => false
+    case succ(_) => true
+}
+/// Verilog rendering of a core expression (self-determined). Context-sensitive
+/// unsigned-semantics operators pin `$unsigned(...)` on their operands, and
+/// signed literals carry their width (`W'sdN`), so a signed wire reached
+/// through `eSIntToBits` cannot flip Verilog's context-determined signedness.
+def cirVL[t: HType](e: TExpr t): String =
+    match e {
+        case eBool(b) => match b {
+            case true => "1"
+            case false => "0"
+        }
+        case eBitsLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eUIntLit(_, bits) => nat_to_dec (bitsToNat bits)
+        case eSIntLit(w, bits) => string_concat (nat_to_dec w) (string_concat "'sd" (nat_to_dec (bitsToNat bits)))
+        case eVar(name) => name
+        case eNot(a) => "!" + (cirVL a)
+        case eAnd(a, b) => "(" + (cirVL a) + " && " + (cirVL b) + ")"
+        case eOr(a, b) => "(" + (cirVL a) + " || " + (cirVL b) + ")"
+        case eXor(a, b) => "(" + (cirVL a) + " ^ " + (cirVL b) + ")"
+        case eEq(a, b) => "(" + (cirVL a) + " == " + (cirVL b) + ")"
+        case eNeq(a, b) => "(" + (cirVL a) + " != " + (cirVL b) + ")"
+        case eUNot(a) => "~" + (cirVL a)
+        case eUBin(op, a, b) => "(" + (cirVL a) + " " + (ubinOpStr op) + " " + (cirVL b) + ")"
+        case eUCmp(op, a, b) => "($unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + "))"
+        // No parentheses: this is the same text the legacy `unary("&", a)` arm
+        // emitted, and Verilog's unary reduction binds tighter than any binary
+        // operator, so the legacy byte-for-byte output is preserved.
+        case eRed(op, a) => (redOpStr op) + (cirVL a)
+        case eBitSel(a, idx) => (cirVL a) + "[" + (nat_to_dec idx) + "]"
+        case eSlice(a, hi, lo) => (cirVL a) + "[" + (nat_to_dec hi) + ":" + (nat_to_dec lo) + "]"
+        case eWord1(a) => match a {
+            case eBool(bb) => match bb {
+                case true => "1'b1"
+                case false => "1'b0"
+            }
+            case _ => cirVL a
+        }
+        case eConcat(a, b) => "{" + (cirVL a) + ", " + (cirVL b) + "}"
+        case eResize(a, _) => cirVL a
+        case eShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eShr(a, n) => "($unsigned(" + (cirVL a) + ") >> " + (nat_to_dec n) + ")"
+        case eShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eShrVar(a, amount) => "($unsigned(" + (cirVL a) + ") >> " + (cirVL amount) + ")"
+        case eSIntShl(a, n) => "(" + (cirVL a) + " << " + (nat_to_dec n) + ")"
+        case eSIntShr(a, n) => "($signed(" + (cirVL a) + ") >>> " + (nat_to_dec n) + ")"
+        case eSIntShlVar(a, amount) => "(" + (cirVL a) + " << " + (cirVL amount) + ")"
+        case eSIntShrVar(a, amount) => "($signed(" + (cirVL a) + ") >>> " + (cirVL amount) + ")"
+        case eSIntNot(a) => "~" + (cirVL a)
+        case eSIntNeg(a) => "(-" + (cirVL a) + ")"
+        case eSIntBin(op, a, b) => "(" + (cirVL a) + " " + (sbinOpStr op) + " " + (cirVL b) + ")"
+        case eSIntCmp(op, a, b) => "($signed(" + (cirVL a) + ") " + (scmpOpStr op) + " $signed(" + (cirVL b) + "))"
+        case eSIntResize(a, _) => "$signed(" + (cirVL a) + ")"
+        case eBitsToSInt(a) => "$signed(" + (cirVL a) + ")"
+        case eSIntToBits(a) => cirVL a
+        case eUDiv(a, b) => "($unsigned(" + (cirVL a) + ") / $unsigned(" + (cirVL b) + "))"
+        case eURem(a, b) => "($unsigned(" + (cirVL a) + ") % $unsigned(" + (cirVL b) + "))"
+        case eSIntDiv(a, b) => "($signed(" + (cirVL a) + ") / $signed(" + (cirVL b) + "))"
+        case eSIntRem(a, b) => "($signed(" + (cirVL a) + ") % $signed(" + (cirVL b) + "))"
+        case eInstOut(inst, port) => inst + "_" + port
+        case eMux(c, a, b) => "(" + (cirVL c) + " ? " + (cirVL a) + " : " + (cirVL b) + ")"
+    }
+
+/// Top-level condition rendering: drop the redundant outer parens of binary
+/// Bool operators, mirroring emitCondStr's legacy binary arm.
+def cirCondVL[t: HType](e: TExpr t): String =
+    match e {
+        case eAnd(a, b) => (cirVL a) + " && " + (cirVL b)
+        case eOr(a, b) => (cirVL a) + " || " + (cirVL b)
+        case eXor(a, b) => (cirVL a) + " ^ " + (cirVL b)
+        case eEq(a, b) => (cirVL a) + " == " + (cirVL b)
+        case eNeq(a, b) => (cirVL a) + " != " + (cirVL b)
+        case eUCmp(op, a, b) => "$unsigned(" + (cirVL a) + ") " + (ucmpOpStr op) + " $unsigned(" + (cirVL b) + ")"
+        case _ => cirVL e
+    }
+
+def bitToKeyChar(b: Boolean): String = match b {
+    case true => "1"
+    case false => "0"
+}
+def bitsKeyStr[w: Nat](bits: Vec[Boolean] w): String = match bits {
+    case nil => ""
+    case cons(b, rest) => (bitToKeyChar b) + (bitsKeyStr rest)
+}
+/// Stable structural key for dedup/exprKey consumers.
+def cirKey[t: HType](e: TExpr t): String =
+    match e {
+        case eBool(b) => match b {
+            case true => "B1"
+            case false => "B0"
+        }
+        case eBitsLit(w, bits) => "BL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
+        case eUIntLit(w, bits) => "UL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
+        case eSIntLit(w, bits) => "SL:" + (nat_to_dec w) + ":" + (bitsKeyStr bits)
+        case eVar(name) => "V:" + name
+        case eNot(a) => "N(" + (cirKey a) + ")"
+        case eAnd(a, b) => "A(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eOr(a, b) => "O(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eXor(a, b) => "X(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eEq(a, b) => "E(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eNeq(a, b) => "D(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUNot(a) => "Un(" + (cirKey a) + ")"
+        case eUBin(op, a, b) => "UB[" + (ubinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eUCmp(op, a, b) => "UC[" + (ucmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eRed(op, a) => "Red[" + (redOpStr op) + "](" + (cirKey a) + ")"
+        case eBitSel(a, idx) => "B(" + (cirKey a) + "," + (nat_to_dec idx) + ")"
+        case eSlice(a, hi, lo) => "S(" + (cirKey a) + "," + (nat_to_dec hi) + "," + (nat_to_dec lo) + ")"
+        case eWord1(a) => "W1(" + (cirKey a) + ")"
+        case eConcat(a, b) => "C(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eResize(a, w2) => "R(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
+        case eShl(a, n) => "SHL(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eShr(a, n) => "SHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eShlVar(a, amount) => "SHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eShrVar(a, amount) => "SHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntShl(a, n) => "SSHL(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eSIntShr(a, n) => "SSHR(" + (cirKey a) + "," + (nat_to_dec n) + ")"
+        case eSIntShlVar(a, amount) => "SSHLV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntShrVar(a, amount) => "SSHRV(" + (cirKey a) + "," + (cirKey amount) + ")"
+        case eSIntNot(a) => "SN(" + (cirKey a) + ")"
+        case eSIntNeg(a) => "SNeg(" + (cirKey a) + ")"
+        case eSIntBin(op, a, b) => "SB[" + (sbinOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntCmp(op, a, b) => "SC[" + (scmpOpStr op) + "](" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntResize(a, w2) => "SR(" + (cirKey a) + "," + (nat_to_dec w2) + ")"
+        case eBitsToSInt(a) => "B2S(" + (cirKey a) + ")"
+        case eSIntToBits(a) => "S2B(" + (cirKey a) + ")"
+        case eUDiv(a, b) => "UDiv(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eURem(a, b) => "URem(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntDiv(a, b) => "SIntDiv(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eSIntRem(a, b) => "SIntRem(" + (cirKey a) + "," + (cirKey b) + ")"
+        case eInstOut(inst, port) => "IO(" + inst + "," + port + ")"
+        case eMux(c, a, b) => "M(" + (cirKey c) + "," + (cirKey a) + "," + (cirKey b) + ")"
+    }
+
+/// Worker of `cirReads`: collects the reads of `e` by prepending each operand
+/// in TEXPR-OPERAND order, so the raw accumulator order is NEWEST-FIRST
+/// (reverse source order: `eUBin(a,b)` -> [b, a, acc]). This worker is the only
+/// place that shape exists; `cirReads` below reverses it exactly once.
+///
+/// Keeping the cons-shape worker separate from the source-order boundary also
+/// keeps the structural-recursion shape the termination checker already accepts
+/// (a direct `list_append` at every binary node would re-seed `lnil` and walk
+/// the prefix repeatedly).
+///
+/// Do NOT reverse the result at a consume site: `cirReads` is the one public
+/// order convention (see its doc).
+def cirReadsRev[t: HType](e: TExpr t, acc: List[String]): List[String] =
+    match e {
+        case eBool(_) => acc
+        case eBitsLit(_, _) => acc
+        case eUIntLit(_, _) => acc
+        case eSIntLit(_, _) => acc
+        case eVar(name) => lcons(name, acc)
+        case eNot(a) => cirReadsRev a acc
+        case eAnd(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eOr(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eXor(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eEq(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eNeq(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eUNot(a) => cirReadsRev a acc
+        case eUBin(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eUCmp(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eRed(_, a) => cirReadsRev a acc
+        case eBitSel(a, _) => cirReadsRev a acc
+        case eSlice(a, _, _) => cirReadsRev a acc
+        case eWord1(a) => cirReadsRev a acc
+        case eConcat(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eResize(a, _) => cirReadsRev a acc
+        case eShl(a, _) => cirReadsRev a acc
+        case eShr(a, _) => cirReadsRev a acc
+        case eShlVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eShrVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntShl(a, _) => cirReadsRev a acc
+        case eSIntShr(a, _) => cirReadsRev a acc
+        case eSIntShlVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntShrVar(a, amount) => cirReadsRev amount (cirReadsRev a acc)
+        case eSIntNot(a) => cirReadsRev a acc
+        case eSIntNeg(a) => cirReadsRev a acc
+        case eSIntBin(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntCmp(_, a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntResize(a, _) => cirReadsRev a acc
+        case eBitsToSInt(a) => cirReadsRev a acc
+        case eSIntToBits(a) => cirReadsRev a acc
+        case eUDiv(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eURem(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntDiv(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eSIntRem(a, b) => cirReadsRev b (cirReadsRev a acc)
+        case eInstOut(inst, port) => lcons (inst + "_" + port) acc
+        case eMux(c, a, b) => cirReadsRev b (cirReadsRev a (cirReadsRev c acc))
+    }
+
+/// Signal names read by a core expression (for legacy selfcheck's read sets).
+///
+/// ORDER CONVENTION (pinned by tests/hdl_read_order_tests.rs):
+///   `cirReads e acc` returns the reads of `e` in SOURCE (left-to-right)
+///   order appended to `acc`. The head of the returned list is the FIRST read
+///   of `e` (eUBin(a,b) -> a before b; eMux(c,t,f) -> c before t before f;
+///   eConcat(a,b) -> a before b; eInstOut -> its single `inst_port` name),
+///   and `acc` follows that whole prefix unchanged.
+///
+/// The public consumers accumulate by PREPEND, exactly as they do for legacy
+/// Expr leaves:
+///   - hdl-check's `mfAddReads(coreBoxReads(box), acc)` walks source order and
+///     prepends each name, so its newest-first `reads` accumulator ends up
+///     reversed within a statement - the same shape as the legacy `scanExpr`;
+///   - hdl-check-graph's `addPendingNames(coreBoxReads(box), ...)` likewise
+///     prepends into `pending` / `DriveSrc.srcs`, so the domain-insertion
+///     order (and thus HDL036's message order) matches the legacy path.
+/// No consume site may `list_reverse` this list: the convention lives HERE only.
+/// (docs/hdl-reg-leaf-experiment-rejected.md precondition 2 records the
+/// decision and the rejected `list_reverse` compensation.)
+def cirReads[t: HType](e: TExpr t, acc: List[String]): List[String] =
+    list_append (list_reverse (cirReadsRev e lnil)) acc
+
+// ---------- decidable equality for Nat / HType + transport (S2c) ----------
+// These let core storage be type-indexed (CoreBox/CoreBind/CoreDef) and let
+// generic env lookup/insertion be type-correct: a `yes` proof transports the
+// value with `subst[HType, ...]`; `no` refutes with a predicate that reduces to
+// Unit on the left constructor and Void on the right.
+
+def natIsZeroType(n: Nat): Type 0 = match n {
+    case zero => Unit
+    case succ(_) => Void
+}
+
+def natZeroNotSucc(n: Nat, h: Eq zero (succ n)): Void = subst[Nat, natIsZeroType] h unit
+
+def natSuccInj[m: Nat, k: Nat](h: Eq (succ m) (succ k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+
+def natRefuteSucc[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (succ m) (succ k)): Void = neg (natSuccInj h)
+
+def natDecSucc[m: Nat, k: Nat](d: Dec[Eq m k]): Dec[Eq (succ m) (succ k)] = match d {
+    case yes(e) => yes (cong (x => succ x) e)
+    case no(neg) => no (natRefuteSucc[m, k] neg)
+}
+
+def natDecEq(a: Nat, b: Nat): Dec[Eq a b] = match a {
+    case zero => match b {
+        case zero => yes rfl
+        case succ(k) => no (h => natZeroNotSucc k h)
+    }
+    case succ(m) => match b {
+        case zero => no (h => natZeroNotSucc m (symm h))
+        case succ(k) => natDecSucc (natDecEq m k)
+    }
+}
+
+def htypeIsBool(t: HType): Type 0 = match t {
+    case hBool => Unit
+    case _ => Void
+}
+def htypeIsBits(t: HType): Type 0 = match t {
+    case hBits(_) => Unit
+    case _ => Void
+}
+def htypeIsUInt(t: HType): Type 0 = match t {
+    case hUInt(_) => Unit
+    case _ => Void
+}
+def htypeIsSInt(t: HType): Type 0 = match t {
+    case hSInt(_) => Unit
+    case _ => Void
+}
+
+def htypeRefuteBoolBits(w: Nat, h: Eq hBool (hBits w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBoolUInt(w: Nat, h: Eq hBool (hUInt w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBoolSInt(w: Nat, h: Eq hBool (hSInt w)): Void = subst[HType, htypeIsBool] h unit
+def htypeRefuteBitsBool(w: Nat, h: Eq (hBits w) hBool): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteBitsUInt(w1: Nat, w2: Nat, h: Eq (hBits w1) (hUInt w2)): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteBitsSInt(w1: Nat, w2: Nat, h: Eq (hBits w1) (hSInt w2)): Void = subst[HType, htypeIsBits] h unit
+def htypeRefuteUIntBool(w: Nat, h: Eq (hUInt w) hBool): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteUIntBits(w1: Nat, w2: Nat, h: Eq (hUInt w1) (hBits w2)): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteUIntSInt(w1: Nat, w2: Nat, h: Eq (hUInt w1) (hSInt w2)): Void = subst[HType, htypeIsUInt] h unit
+def htypeRefuteSIntBool(w: Nat, h: Eq (hSInt w) hBool): Void = subst[HType, htypeIsSInt] h unit
+def htypeRefuteSIntBits(w1: Nat, w2: Nat, h: Eq (hSInt w1) (hBits w2)): Void = subst[HType, htypeIsSInt] h unit
+def htypeRefuteSIntUInt(w1: Nat, w2: Nat, h: Eq (hSInt w1) (hUInt w2)): Void = subst[HType, htypeIsSInt] h unit
+
+def htypeBitsWidth[m: Nat, k: Nat](h: Eq (hBits m) (hBits k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+def htypeUIntWidth[m: Nat, k: Nat](h: Eq (hUInt m) (hUInt k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+def htypeSIntWidth[m: Nat, k: Nat](h: Eq (hSInt m) (hSInt k)): Eq m k = match h {
+    case refl(a) => rfl
+}
+
+def htypeRefuteBitsWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hBits m) (hBits k)): Void = neg (htypeBitsWidth h)
+def htypeRefuteUIntWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hUInt m) (hUInt k)): Void = neg (htypeUIntWidth h)
+def htypeRefuteSIntWidth[m: Nat, k: Nat](neg: Eq m k -> Void, h: Eq (hSInt m) (hSInt k)): Void = neg (htypeSIntWidth h)
+
+/// Decidable equality on HType (kinds by name, widths by natDecEq + transport).
+def hTypeDecEq(a: HType, b: HType): Dec[Eq a b] = match a {
+    case hBool => match b {
+        case hBool => yes rfl
+        case hBits(w) => no (htypeRefuteBoolBits w)
+        case hUInt(w) => no (htypeRefuteBoolUInt w)
+        case hSInt(w) => no (htypeRefuteBoolSInt w)
+    }
+    case hBits(w1) => match b {
+        case hBool => no (htypeRefuteBitsBool w1)
+        case hBits(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hBits x) e)
+            case no(neg) => no (htypeRefuteBitsWidth[w1, w2] neg)
+        }
+        case hUInt(w2) => no (htypeRefuteBitsUInt w1 w2)
+        case hSInt(w2) => no (htypeRefuteBitsSInt w1 w2)
+    }
+    case hUInt(w1) => match b {
+        case hBool => no (htypeRefuteUIntBool w1)
+        case hBits(w2) => no (htypeRefuteUIntBits w1 w2)
+        case hUInt(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hUInt x) e)
+            case no(neg) => no (htypeRefuteUIntWidth[w1, w2] neg)
+        }
+        case hSInt(w2) => no (htypeRefuteUIntSInt w1 w2)
+    }
+    case hSInt(w1) => match b {
+        case hBool => no (htypeRefuteSIntBool w1)
+        case hBits(w2) => no (htypeRefuteSIntBits w1 w2)
+        case hUInt(w2) => no (htypeRefuteSIntUInt w1 w2)
+        case hSInt(w2) => match natDecEq w1 w2 {
+            case yes(e) => yes (cong (x => hSInt x) e)
+            case no(neg) => no (htypeRefuteSIntWidth[w1, w2] neg)
+        }
+    }
+}
+
+/// Transport a typed core expression across an equality of its HType indices.
+def castTExpr[a: HType, b: HType](h: Eq a b, e: TExpr a): TExpr b = subst[HType, TExpr] h e
+
+/// Cast a typed expression in the reverse direction (b -> a given Eq a b).
+def castTExprR[a: HType, b: HType](h: Eq a b, e: TExpr b): TExpr a = subst[HType, TExpr] (symm h) e
+
+/// Transport a semantic value across an equality of its HType indices.
+def castHVal[a: HType, b: HType](h: Eq a b, v: HVal a): HVal b = subst[HType, HVal] h v
+
+/// A type-indexed core expression packaged with its HType for untyped Expr slots.
+/// Consumers recover a TExpr t with `coreBoxAt[t]` via HType decidable equality + transport.
+struct CoreBox {
+    ty: HType
+    expr: TExpr ty
+}
+
+def coreBoxAt[t: HType](box: CoreBox): Option[TExpr t] = match hTypeDecEq box.ty t {
+    case yes(h) => Some (castTExpr[box.ty, t] h box.expr)
+    case no(_) => None
+}
+
+def coreBoxVL(box: CoreBox): String = cirVL box.expr
+def coreBoxKey(box: CoreBox): String = cirKey box.expr
+def coreBoxReads(box: CoreBox): List[String] = cirReads box.expr lnil
+
+/// If a typed-core expression is only an LVALUE-PRESERVING VIEW over a named
+/// signal, the underlying signal name. Such a view can be the target of `:=`
+/// and its Verilog lvalue is the signal name itself (a cast expression is not a
+/// valid Verilog lvalue):
+///   - `w.asSInt` -> eBitsToSInt(eVar "w") / `.asBits` -> eSIntToBits(eVar "w")
+///     (the signedness view renders as `$signed(w)`, never as an lvalue);
+///   - a Bool viewed as a 1-bit vector -> eWord1(eVar "b") (cirVL renders the
+///     variable);
+///   - `.resize[n]` -> eResize(eVar "w", n) (cirVL renders the variable too).
+/// Deliberately NO `eBitSel` / `eSlice` arm: those are selects, not views, and
+/// their lvalue rendering MUST keep the bracket suffix (`t[3:0]`). Reg-ness
+/// detection uses `tExprBaseName` below, which is this helper PLUS the selects.
+def tExprViewName[t: HType](e: TExpr t): Option[String] = match e {
+    case eVar(name) => Some name
+    case eBitsToSInt(a) => tExprViewName a
+    case eSIntToBits(a) => tExprViewName a
+    case eWord1(a) => tExprViewName a
+    case eResize(a, _) => tExprViewName a
+    case _ => None
+}
+
+def coreBoxViewName(box: CoreBox): Option[String] = tExprViewName box.expr
+
+/// The BASE signal name behind a typed-core LVALUE shape: the view helper above
+/// (`eVar` and the lvalue-preserving casts/views) PLUS the selects, whose Verilog
+/// rendering still denotes that storage location (`t[3:0]` / `t[0]` are writes to
+/// the storage named `t`). Used ONLY for reg-ness detection: `isRegExpr`'s tcore
+/// arm looks this name up in the current module's register declarations. NOT
+/// for rendering — lvalue rendering uses `tExprViewName` (through `lvalueVL` in
+/// hdl-verilog), which stays select-free so `t[3:0]` keeps its bracket suffix.
+def tExprBaseName[t: HType](e: TExpr t): Option[String] = match e {
+    case eBitSel(a, _) => tExprBaseName a
+    case eSlice(a, _, _) => tExprBaseName a
+    // A view may WRAP the select (`s.slice[2,1]` is eBitsToSInt(eSlice(...)));
+    // the wrapped view still denotes the same storage location.
+    case eBitsToSInt(a) => tExprBaseName a
+    case eSIntToBits(a) => tExprBaseName a
+    case eWord1(a) => tExprBaseName a
+    case eResize(a, _) => tExprBaseName a
+    case _ => tExprViewName e
+}
+
+def coreBoxBaseName(box: CoreBox): Option[String] = tExprBaseName box.expr
+
+/// Concatenation helpers for the LVALUE renderer below (`string_concat`, no
+/// `+`: the Reference prelude has no String + String).
+def lvIndex(n: String, idx: String): String =
+    string_concat n (string_concat "[" (string_concat idx "]"))
+
+def lvRange(n: String, hi: String, lo: String): String =
+    string_concat n (string_concat "[" (string_concat hi (string_concat ":" (string_concat lo "]"))))
+
+/// The Verilog LVALUE text of a typed-core expression that denotes a storage
+/// location: the bare name, any number of lvalue-preserving views (signedness
+/// casts / eWord1 / eResize - a cast is not a legal Verilog lvalue), and the
+/// bit/part selects whose brackets belong to the storage (`r[3:0]`, `s[2:1]`,
+/// `b[0]`). `None` for every non-lvalue shape (operators, literals, mux,
+/// eInstOut, concat, ...).
+///
+/// Precondition 1 of the reg-leaf widening fixed the plain UInt `t[3:0]` case;
+/// the SInt case nests the select under the `eBitsToSInt` cast
+/// (`s.slice[2,1]`), which is why the casts are stripped while the select is
+/// kept. Reg-ness detection uses `tExprBaseName` above; the two helpers
+/// deliberately agree on which shapes are lvalues.
+def cirLValueVL[t: HType](e: TExpr t): Option[String] = match e {
+    case eVar(name) => Some name
+    case eBitsToSInt(a) => cirLValueVL a
+    case eSIntToBits(a) => cirLValueVL a
+    case eWord1(a) => cirLValueVL a
+    case eResize(a, _) => cirLValueVL a
+    case eBitSel(a, idx) => match cirLValueVL a {
+        case Some(n) => Some (lvIndex n (nat_to_dec idx))
+        case None => None
+    }
+    case eSlice(a, hi, lo) => match cirLValueVL a {
+        case Some(n) => Some (lvRange n (nat_to_dec hi) (nat_to_dec lo))
+        case None => None
+    }
+    case _ => None
+}
+
+def coreBoxLValue(box: CoreBox): Option[String] = cirLValueVL box.expr
+
+/// Wrap a typed core expression for storage in Expr.tcore.
+def corePack[t: HType](e: TExpr t): CoreBox = CoreBox.mk(t, e)
+
+// ---------- typed core builder state (S2b: Bool combinational + structured when) ----------
+//
+// Carried inside ModuleDef.core so the existing ModuleTree save/restore discipline
+// gives each module its own core state for free (parent state is restored when a
+// child module finishes). `cur` is the symbolic value map at the current program
+// point (only assigned Bool wires/outputs; absent = not yet defined on this path).
+// `frames` is the stack of open `when` chains (head = innermost). A branch starts
+// from its frame's `base` map; whenEnd merges branch maps into nested eMux using
+// the RAW branch conditions (nesting supplies the elsewhen negation; no Boolean
+// tautology proof is ever needed). Modules touching anything outside the slice
+// set supported=false and are rejected by lowering (None), never guessed.
+
+enum SigDir {
+    dIn
+    dOut
+    /// Bidirectional port declared with `inout`. This slice only accepts a
+    /// declaration that the module never drives: a drive of an inout port
+    /// (assignment LHS) stays outside the core and falls back to legacy.
+    dInOut
+    dInternal
+}
+
+struct CoreSig {
+    name: String
+    ty: HType
+    dir: SigDir
+}
+
+/// One parent expression bound to a child input port (hierarchical core S3-B).
+struct CoreConn {
+    port: String
+    value: CoreBox
+}
+
+/// One combinational signal equation in a validated core.
+struct CoreDef {
+    target: String
+    ty: HType
+    rhs: TExpr ty
+}
+
+/// Validated combinational core with typed signal equations. `insts` entries are
+/// triples (instance name, child core value snapshot, input connection list).
+/// Self-recursive List[Tuple3[...]] avoids Typort's lack of mutual struct recursion.
+struct CombCore {
+    name: String
+    sigs: List[CoreSig]
+    defs: List[CoreDef]
+    insts: List[Tuple3[String, CombCore, List[CoreConn]]]
+}
+
+/// One wire/output binding in the current symbolic map (type-indexed value).
+struct CoreBind {
+    name: String
+    ty: HType
+    value: TExpr ty
+}
+
+/// A completed when branch: its raw condition and the map it produced.
+struct CoreBranch {
+    cond: TExpr hBool
+    valueMap: List[CoreBind]
+}
+
+/// One open when chain: the map before it, completed earlier branches (most
+/// recent first), the current branch condition, and whether current is otherwise.
+struct CoreFrame {
+    base: List[CoreBind]
+    done: List[CoreBranch]
+    cond: TExpr hBool
+    isDefault: Boolean
+}
+
+struct CoreCtl {
+    supported: Boolean
+    sigs: List[CoreSig]
+    cur: List[CoreBind]
+    frames: List[CoreFrame]
+    insts: List[Tuple3[String, CombCore, List[CoreConn]]]
+}
+
+def emptyCoreCtl: CoreCtl = CoreCtl.mk(true, lnil, lnil, lnil, lnil)
+
+def coreBindFind(map: List[CoreBind], name: String): Option[CoreBind] = match map {
+    case lnil => None
+    case lcons(b, t) => match str_eq(b.name, name) {
+        case true => Some b
+        case false => coreBindFind(t, name)
+    }
+}
+
+def coreBindDrop(map: List[CoreBind], name: String): List[CoreBind] = match map {
+    case lnil => lnil
+    case lcons(b, t) => match str_eq(b.name, name) {
+        case true => coreBindDrop t name
+        case false => lcons b (coreBindDrop t name)
+    }
+}
+
+/// Replace the binding of `name` (or prepend it); other bindings keep order.
+def coreBindSet(map: List[CoreBind], name: String, ty: HType, value: TExpr ty): List[CoreBind] =
+    lcons (CoreBind.mk(name, ty, value)) (coreBindDrop map name)
+
+def coreMuxBind(cond: TExpr hBool, b: CoreBind, elseVal: TExpr b.ty): CoreBind =
+    CoreBind.mk(b.name, b.ty,
+        match str_eq (cirKey b.value) (cirKey elseVal) {
+            case true => b.value
+            case false => eMux(cond, b.value, elseVal)
+        })
+
+/// Merge two bindings of the same name: their HType must be equal (decidable);
+/// otherwise None (the merge drops the binding, making validation reject).
+def coreMergeOne(cond: TExpr hBool, b: CoreBind, e: CoreBind): Option[CoreBind] =
+    match hTypeDecEq b.ty e.ty {
+        case yes(h) => Some (coreMuxBind cond b (castTExprR h e.value))
+        case no(_) => None
+    }
+
+/// Branch merge: a name survives only when defined on BOTH paths. Equal branch
+/// values (structural key) skip the mux; otherwise eMux(cond, then, else).
+def coreMergeMaps(cond: TExpr hBool, thenMap: List[CoreBind], elseMap: List[CoreBind]): List[CoreBind] =
+    match thenMap {
+        case lnil => lnil
+        case lcons(b, t) => match coreBindFind(elseMap, b.name) {
+            case None => coreMergeMaps(cond, t, elseMap)
+            case Some(e) => match coreMergeOne(cond, b, e) {
+                case None => coreMergeMaps(cond, t, elseMap)
+                case Some(m) => lcons m (coreMergeMaps(cond, t, elseMap))
+            }
+        }
+    }
+
+/// Fold completed branches (most recent first) from the inside out: each older
+/// branch becomes an outer eMux over the already-merged later branches.
+def coreFoldBranches(done: List[CoreBranch], merged: List[CoreBind]): List[CoreBind] = match done {
+    case lnil => merged
+    case lcons(b, t) => coreFoldBranches(t, coreMergeMaps(b.cond, b.valueMap, merged))
+}
+
+// ---------- utility types ----------
+
+/// Special struct recognized by the compiler. When a function has an implicit
+/// parameter of type BindingName, the compiler automatically fills it with the
+/// name of the enclosing `let` binding (SpinalHDL-style auto-naming).
+struct BindingName {
+    /// The binding name the compiler injects; user code only ever reads it.
+    name: String
+}
+
+/// Proof that `n <= m`, in Peano style: `le_refl` proves `n <= n`, and `le_step` extends
+/// any proof by one on the RIGHT bound (`Le n m` -> `Le n (succ m)`). Only `le_step`
+/// carries a recursive argument (`h`), so induction on a proof of `n <= m` is a chain of
+/// `m - n` steps and always ends in `le_refl`.
+enum Le(n: Nat, m: Nat) {
+    /// Reflexivity: `n <= n` for every `n`; the base case of every `Le` induction.
+    le_refl[n: Nat] -> Le n n
+    /// Step: lifts a proof into the same `Le n` family with the RIGHT bound grown by one.
+    le_step[n: Nat, m: Nat](h: Le n m) -> Le (n, succ m)
+}
+
+/// Bounded natural: `Fin (succ n)` is the type of the `n + 1` values `0 .. n`. `fzero` is
+/// 0 and `fsucc(i)` is `i + 1` for `i : Fin n`; matching on a `Fin` recurses on the VALUE,
+/// never on the bound, so an `fsucc` chain terminates at `fzero`. Consumed by `sub` below.
+enum Fin(len: Nat) {
+    /// Zero: the value 0 of `Fin (succ n)`.
+    fzero[n: Nat] -> Fin (succ n)
+    /// Successor: `i + 1`, still inside `Fin (succ n)`.
+    fsucc[n: Nat](i: Fin n) -> Fin (succ n)
+}
+
+/// `x - n` where `n` is the value of the `Fin (x + 1)` argument `y`: `fzero` returns `x`,
+/// and each `fsucc` strips one `succ` from `x` as well (`sub t yy`), so the recursion is
+/// driven by BOTH arguments in lockstep and runs n steps. The `zero`/`match yy {}` arm is
+/// unreachable: `y : Fin (x + 1)` bounds its value by `x`, so `x` cannot hit zero first.
+def sub(x: Nat, y: Fin (x + 1)): Nat = match y {
+    case fzero => x
+    case fsucc(yy) => match x {
+        case succ(t) => sub t yy
+        case zero => match yy {}
+    }
+}
+
+/// Dependent pair (Sigma): a `witness : A` together with a `proof : P witness`, where `P`
+/// is a type family over `A`. Both fields are explicit, so a consumer projects `.witness`
+/// and `.proof` and gets the proof's type refined by the witness value.
+struct Exists[A: Type 0, P: A -> Type 0] {
+    /// The witness value carried by the dependent pair.
+    witness: A
+    /// A proof about the witness; its type is refined by the witness value.
+    proof: P witness
+}
+
+/// Ceiling halving: `ceil(x / 2)`. `zero` -> 0 and `succ zero` -> 1 are the base cases;
+/// the recursive arm strips TWO successors (`succ(succ(t)) -> div2Up t + 1`), so recursion
+/// is driven by `x` and takes `x / 2` steps. Called by `log2Up` below and by hdl-utils'
+/// divide-and-conquer width splits (`countOnesExpr`, the majority threshold).
+def div2Up(x: Nat): Nat = match x {
+    case zero => 0
+    case succ(zero) => 1
+    case succ(succ(t)) => (div2Up t) + 1
+}
+
+/// Number of bits needed to index `x` values: `ceil(log2 x)`, with 0 for both 0 and 1.
+/// `zero`/`succ zero` are the base cases and the recursive arm is driven by `x`, halving it
+/// through `div2Up (tail + 2)` (== `div2Up x`), so it runs in O(log x). Consumers include
+/// hdl-utils' counter/`countOne` widths, hdl-stream FIFO pointers and hdl-misc-io.
+//#[trusted] halves x via div2Up (well-founded measure); must keep original unfolding for type equalities
+def log2Up(x: Nat): Nat = match x {
+    case zero => 0
+    case succ(zero) => 0
+    case succ(succ(tail)) => (log2Up (div2Up (tail + 2))) + 1
+}
+
+// ---------- width utilities ----------
+
+/// Maximum of two unary Nats. The recursion is driven by BOTH operands in lockstep: the
+/// outer match is on `a` (`zero => b`), the inner on `b` (`zero => a`), and `maxNat t u`
+/// strips one `succ` from each, so it runs `min(a, b)` steps. hdl-check-graph uses it to
+/// normalize a part-select's bounds.
+def maxNat(a: Nat, b: Nat): Nat = match a {
+    case zero => b
+    case succ(t) => match b {
+        case zero => a
+        case succ(u) => succ (maxNat t u)
+    }
+}
+
+/// Minimum of two unary Nats: `zero` on either side short-circuits to 0, otherwise the
+/// recursion `minNat t u` strips one `succ` from BOTH operands (`min(a, b)` steps). Its
+/// one caller is hdl-check-graph's part-select normalization, which pairs it with `maxNat`.
+def minNat(a: Nat, b: Nat): Nat = match a {
+    case zero => zero
+    case succ(t) => match b {
+        case zero => zero
+        case succ(u) => succ (minNat t u)
+    }
+}
+
+// ---------- Module system (shared helpers) ----------
+
+/// Which clock edge samples a register. hdl-verilog renders it as `posedge` / `negedge`
+/// in `clockEdgeStr` and in every `always @(...)` header; the Verilog-compat path
+/// hardcodes `RisingEdge` when it folds a `clk` port.
+enum ClockEdge {
+    /// Sample on the clock rising edge (rendered as posedge).
+    RisingEdge
+    /// Sample on the clock falling edge (rendered as negedge).
+    FallingEdge
+}
+
+/// Whether the reset is asserted high or low. Codegen uses it twice: `resetEdgeStr` for
+/// the async sensitivity list (`posedge` / `negedge`) and `resetCondStr` for the reset
+/// condition (`reset` vs `!reset`); `cdPolJson` renders it as the manifest's `resetActive`.
+enum ResetPolarity {
+    /// Reset asserted while the reset signal is high.
+    ActiveHigh
+    /// Reset asserted while the reset signal is low.
+    ActiveLow
+}
+
+/// Synchronous vs asynchronous reset. With `Async` the reset edge joins the `always`
+/// sensitivity list (`or negedge <reset>`), with `Sync` it does not (the reset branch
+/// still exists, but is evaluated on the clock edge); `cdKindJson` renders it for the
+/// manifest as `sync` / `async`.
+enum ClockDomainConfig {
+    /// Synchronous reset: the reset branch is evaluated on the clock edge, so the reset edge is NOT in the sensitivity list.
+    Sync
+    /// Asynchronous reset: the reset edge joins the always sensitivity list.
+    Async
+}
+
+/// Severity of a simulation assertion (SpinalHDL assert/assertInfo/assertWarning/
+/// assertFatal). Rendered into the `TYPORT_ASSERT_<SEV>` marker line; AssertFatal
+/// additionally emits `$finish;` (docs/hdl-blackbox-sim-design.md §3.3).
+enum AssertSeverity {
+    /// Informational assertion (display only, no failure).
+    AssertInfo
+    /// Warning assertion: recorded but does not stop simulation.
+    AssertWarning
+    /// Error assertion: recorded as a simulation failure.
+    AssertError
+    /// Fatal assertion: additionally emits $finish.
+    AssertFatal
+}
+
+/// A named clock/reset pair plus its kind, edge and reset polarity — the value baked into
+/// `ModuleDef.cd` and into the per-register `create*Cd` variants. `clockName`/`resetName`
+/// become the emitted port names, and the checkers compare domains by exactly that pair
+/// (hdl-check's `chkCdEq`), so two values with the same names are the same domain.
+struct ClockDomain {
+    /// Emitted clock port name; part of the domain identity compared by chkCdEq.
+    clockName: String
+    /// Emitted reset port name; part of the domain identity compared by chkCdEq.
+    resetName: String
+    /// Synchronous vs asynchronous reset; decides the sensitivity list.
+    config: ClockDomainConfig
+    /// Which edge samples the register (posedge / negedge).
+    clockEdge: ClockEdge
+    /// Whether the reset is asserted high or low.
+    resetPolarity: ResetPolarity
+}
+
+/// The fallback domain: clk/reset, `Async`, `RisingEdge`, `ActiveHigh`. Used when a module
+/// is created without an explicit domain (addExprToModuleHelper's `nil` arm), by the
+/// module/blackbox macro scaffolding, by hdl-clock's Mem factories, by the Verilog-compat
+/// fold when no `clk` port was seen, and as hdl-verilog's empty-tree ModuleDef.
+def defaultClockDomain: ClockDomain = ClockDomain.mk "clk" "reset" Async RisingEdge ActiveHigh
+
+/// The HDL IR node type: every signal declaration, statement and expression that
+/// elaboration records into a ModuleDef is an `Expr`. Node families:
+///   - declarations: `create`/`createWidth` (wire), `createIn*`/`createOut*`/
+///     `createInOut*` (ports), `createSInt*` (signed), `createReg*`/`createOutReg*`/
+///     `createSInt*Reg*` (registers: the `*Init` variants carry a reset value, the `*Cd`
+///     variants an explicit clock domain), and `createMem`;
+///   - pure expressions: `literal`, `sizedLiteral` (carries its Verilog width so codegen
+///     can emit a legal sized constant), `unary`, `binary`, `mux`, `bitsel`, `partsel`,
+///     `memRead`;
+///   - statements: `assign`, `regAssign`, `regAssignCd`, `when` (single-statement body
+///     plus optional else), `switch`, `block`, `nop`, `memWrite`;
+///   - hierarchy: `instance`, `instanceWithPorts` (opaque port string), `subSignal`
+///     (cross-level signal reference);
+///   - simulation: `assertExpr` / `assertExprCd` (severity-tagged `$display`, fatal also
+///     emits `$finish;`);
+///   - blackbox: `bbMarkerExpr`, the parameter-marker emission channel (`isInst=false`
+///     SELF, `true` INSTANCE) — a dedicated variant so it can never alias a user
+///     constant-Bool assertion the way the old `assertExpr` carrier did.
+enum Expr {
+    /// Declare a wire named `name` (no explicit width).
+    create(name: String)
+    /// Declare an input port named `name`.
+    createIn(name: String)
+    /// Declare an output port named `name`.
+    createOut(name: String)
+    /// Declare an inout port named `name`.
+    createInOut(name: String)
+    /// Declare a wire with an explicit bit width.
+    createWidth(name: String, width: Nat)
+    /// Declare an input port with an explicit bit width.
+    createInWidth(name: String, width: Nat)
+    /// Declare an output port with an explicit bit width.
+    createOutWidth(name: String, width: Nat)
+    /// Declare an inout port with an explicit bit width.
+    createInOutWidth(name: String, width: Nat)
+    /// Declare a 1-bit register without a reset value.
+    createReg(name: String)
+    /// Declare a register without a reset value.
+    createRegWidth(name: String, width: Nat)
+    /// Declare a register with an async reset value in the module default domain.
+    createRegWidthInit(name: String, width: Nat, initVal: Expr)
+    /// Declare a register without a reset value in an explicit clock domain.
+    createRegWidthCd(name: String, width: Nat, cd: ClockDomain)
+    /// Declare a register with a reset value in an explicit clock domain.
+    createRegWidthInitCd(name: String, width: Nat, initVal: Expr, cd: ClockDomain)
+    /// Signed register without a reset value, in an explicit clock domain.
+    createSIntRegWidthCd(name: String, width: Nat, cd: ClockDomain)
+    /// Signed register with a reset value, in an explicit clock domain.
+    createSIntRegWidthInitCd(name: String, width: Nat, initVal: Expr, cd: ClockDomain)
+    /// Declare a 1-bit OUTPUT register (driven inside, read outside).
+    createOutReg(name: String)
+    /// Declare an output register without a reset value.
+    createOutRegWidth(name: String, width: Nat)
+    /// Declare an output register with a reset value.
+    createOutRegWidthInit(name: String, width: Nat, initVal: Expr)
+    /// Signed wire with an explicit bit width.
+    createSIntWidth(name: String, width: Nat)
+    /// Signed input port with an explicit bit width.
+    createSIntInWidth(name: String, width: Nat)
+    /// Signed output port with an explicit bit width.
+    createSIntOutWidth(name: String, width: Nat)
+    /// Signed inout port with an explicit bit width.
+    createSIntInOutWidth(name: String, width: Nat)
+    /// Signed register without a reset value (module default domain).
+    createSIntRegWidth(name: String, width: Nat)
+    /// Signed register with a reset value (module default domain).
+    createSIntRegWidthInit(name: String, width: Nat, initVal: Expr)
+    /// Signed output register without a reset value.
+    createSIntOutRegWidth(name: String, width: Nat)
+    /// Signed output register with a reset value.
+    createSIntOutRegWidthInit(name: String, width: Nat, initVal: Expr)
+    /// The constant v as an unsized Verilog integer literal.
+    literal(v: Nat)
+    // A Verilog sized literal (`8'h2A` / `4'b1010`): the width is carried IN
+    // the Expr so codegen can emit a legal sized constant (IEEE 1364 forbids
+    // unsized constants inside concatenations, and a plain `literal` has no
+    // width at the Expr level). Produced by the parser's sized-literal
+    // desugar (hdl-verilog-compat.sizedLit).
+    /// The constant v rendered with an explicit width, e.g. 8'h2A.
+    sizedLiteral(v: Nat, w: Nat)
+    /// Unary operator applied to one operand.
+    unary(op: String, e: Expr)
+    /// Binary operator applied to two operands.
+    binary(lhs: Expr, op: String, rhs: Expr)
+    /// Combinational assignment: drives a wire (not a register).
+    assign(lhs: Expr, rhs: Expr)
+    /// Clocked assignment in the module default domain (a register load).
+    regAssign(lhs: Expr, rhs: Expr)
+    /// Clocked assignment in an explicit clock domain.
+    regAssignCd(lhs: Expr, rhs: Expr, cd: ClockDomain)
+    /// Conditional execution of one statement, with an optional else part.
+    when(cond: Expr, body: Expr, elseBody: Option[Expr])
+    /// Multi-way case statement on `value`.
+    switch(value: Expr, cases: Expr)
+    /// Statement sequence: head then tail.
+    block(head: Expr, tail: Expr)
+    /// No-op statement (used where a branch must be empty).
+    nop
+    /// 2-to-1 multiplexer expression.
+    mux(cond: Expr, whenTrue: Expr, whenFalse: Expr)
+    /// Single-bit select of `e` at `idx`.
+    bitsel(e: Expr, idx: Expr)
+    /// Part-select of `e` over the inclusive range [hi, lo].
+    partsel(e: Expr, hi: Expr, lo: Expr)
+    // ---- hierarchy: sub-module instantiation & cross-level signal references ----
+    /// Sub-module instantiation by name (no structured port list).
+    instance(instName: String, moduleName: String)   // sub-module instantiation
+    /// Sub-module instantiation with an explicit port connection string.
+    instanceWithPorts(instName: String, moduleName: String, ports: String)  // with port connections
+    /// Reference to a signal inside a sub-module instance.
+    subSignal(instName: String, signalName: String)   // cross-level signal reference
+    // ---- memory: declaration / read / write ----
+    // createMem declares an array `reg [w-1:0] name [0:wordCount-1]`.
+    // memRead is a pure expression `name[address]`; memWrite is a clocked
+    // statement `if (enable) name[address] <= data;` recorded in the module.
+    /// Memory declaration: wordCount words of `width` bits each.
+    createMem(name: String, wordCount: Nat, width: Nat)
+    /// Combinational read of `mem` at `address`.
+    memRead(mem: Expr, address: Expr)
+    /// Clocked write of `data` at `address` while `enable` holds.
+    memWrite(mem: Expr, address: Expr, data: Expr, enable: Expr)
+    // ---- simulation assertions (docs/hdl-blackbox-sim-design.md §3) ----
+    // assertExpr is a clocked assertion statement: codegen emits it inside a
+    // `// synthesis translate_off`-wrapped `always @(posedge <clk>)` block as
+    // `if (!cond) $display("TYPORT_ASSERT_<SEV> %0t %m: msg", $time)`.
+    // assertExprCd targets an EXTRA clock domain (its cd joins the port table
+    // via the merged collectClockCds walker). Flat in def.expr like memWrite;
+    // `assert(...)` factories wrap in the current when context via
+    // createSignalExpr's default arm.
+    /// Simulation assertion in the module default domain.
+    assertExpr(cond: Expr, msg: String, sev: AssertSeverity)
+    /// Simulation assertion in an explicit clock domain.
+    assertExprCd(cond: Expr, msg: String, sev: AssertSeverity, cd: ClockDomain)
+    // ---- BlackBox parameter marker (docs/hdl-blackbox-sim-design.md §4.5-3) ----
+    // The `blackbox` macro (hdl-macros.typort) renders the generic strings at
+    // CREATE time (ground params) and transports them as these DEDICATED
+    // marker nodes — pure emission channel, hdl-verilog picks them up by
+    // literal match with zero global reads. isInst=false is the SELF marker
+    // (lives in the blackbox def itself; stub header params), isInst=true the
+    // INSTANCE marker (lives in the parent def right after the instance node;
+    // ` #(.K(v), ...)` injection string).
+    // HISTORY (R2 review P1 fix, 2026-09-27): the channel originally piggy-
+    // backed on assertExpr with a literal-cond discriminant
+    // (assertExpr(literal(zero|succ(zero)), <params>, AssertError)) — byte-
+    // identical to a user constant Bool assertion (`assert(false.into, msg)`
+    // → literal(zero) ≡ SELF: bbIsBlackBox replaced the whole module body
+    // with a malformed stub; `assert(true.into, "sanity")` → literal(succ
+    // (zero)) ≡ INSTANCE: collectInstHelp consumed the assert, polluting the
+    // instance name with the msg). A dedicated variant ends the aliasing;
+    // hdl-check keeps the zero-read/zero-drive discipline via its own arms.
+    /// Typed core expression (any HType) packaged with its type index. Boolean /
+    /// UInt / Bits / SInt operators emit this when operands convert. Codegen
+    /// renders via coreBoxVL; selfcheck uses coreBoxKey/coreBoxReads; lowering
+    /// consumes the typed core builder state (CoreCtl).
+    tcore(box: CoreBox)
+    /// Blackbox parameter-marker emission channel.
+    bbMarkerExpr(isInst: Boolean, params: String)
+}
+
+// Legacy Expr -> typed core conversion at a known expected HType. Signal leaves
+// remember their width (create*Width) but not always their kind (Bits vs UInt);
+// the expected type from the typed wrapper / declared signal disambiguates it.
+// Anything not understood returns None (caller keeps legacy or marks unsupported).
+//
+// REGISTER-DECLARATION LEAVES. A `createReg*` / `createOutReg*` /
+// `createSIntReg*` declaration node read in an expression is a COMBINATIONAL
+// leaf: conversion contributes only the storage NAME (`eVar name`) and never the
+// clocked-update semantics, which live in the statement nodes (`regAssign` /
+// `memWrite`). SeqCore's next-state body reads `eVar r` in the PRE-STATE
+// (current-cycle) environment, and the legacy printer renders the same `eVar`
+// as the plain storage name. So widening the converters to accept register
+// declarations does not turn a read into a register access; it lets the typed
+// operators see the ordinary signal value (docs/hdl-reg-leaf-experiment-
+// rejected.md records the two preconditions that made this safe).
+
+def coreVar[t: HType](name: String): TExpr t = eVar name
+
+def coreVarBits[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hBits w) =
+    subst[HType, TExpr] (cong (x => hBits x) (symm h)) (coreVar[hBits w2] name)
+
+def coreVarUInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hUInt w) =
+    subst[HType, TExpr] (cong (x => hUInt x) (symm h)) (coreVar[hUInt w2] name)
+
+def coreVarSInt[w: Nat, w2: Nat](name: String, h: Eq w w2): TExpr (hSInt w) =
+    subst[HType, TExpr] (cong (x => hSInt x) (symm h)) (coreVar[hSInt w2] name)
+
+/// Bool leaf for a width-bearing register declaration: a Bool is exactly 1 bit,
+/// so a register whose declared width is not literally 1 is NOT convertible
+/// (keeping its legacy shape is the honest answer: narrowing it silently would
+/// drop the high bits).
+def coreRegBoolLeaf(w: Nat, name: String): Option[TExpr hBool] =
+    match natDecEq w 1 {
+        case yes(_) => Some (coreVar[hBool] name)
+        case no(_) => None
+    }
+
+/// Width-checked register-declaration leaf at the expected type index. Non-Op
+/// converters keep this `natDecEq` proof (the declaration width must equal the
+/// wrapper width); the Op variants do not, because they are called from typed
+/// factories whose invariant already fixes leaf width == wrapper width and a
+/// width match there would get stuck on a module's generic parameter (the same
+/// reason the existing create*Width Op arms carry no proof).
+def coreRegBitsLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hBits w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarBits[w, w2] name h)
+        case no(_) => None
+    }
+
+def coreRegUIntLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hUInt w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarUInt[w, w2] name h)
+        case no(_) => None
+    }
+
+def coreRegSIntLeaf[w: Nat, w2: Nat](name: String): Option[TExpr (hSInt w)] =
+    match natDecEq w w2 {
+        case yes(h) => Some (coreVarSInt[w, w2] name h)
+        case no(_) => None
+    }
+
+/// Merge converted mux branches: `Some` only when both sides converted.
+/// Kept as a separate flat helper because inlining it would nest four
+/// match levels inside an already nested arm (the prelude parser loses
+/// brace tracking past ~5 levels).
+def muxOf[t: HType](c: TExpr hBool, tv: Option[TExpr t], fv: Option[TExpr t]): Option[TExpr t] =
+    match tv {
+        case None => None
+        case Some(a) => match fv {
+            case None => None
+            case Some(b) => Some (eMux c a b)
+        }
+    }
+
+// Legacy Bool operator -> typed Bool node bridge.
+//
+// The typed Bool surface wrappers (hdl-ops `Bool &&` / `||` / `!` / `^` and the
+// `tboolBin` / `tboolUn` helpers) already emit eAnd/eOr/eXor/eNot/eEq/eNeq when
+// their operands convert. Prelude helpers written against the legacy Expr
+// constructors (e.g. the Stream pipe helpers' `binary(outReady, "||",
+// unary("!", rValid))`) never reach those wrappers, so the whole module used to
+// fall back even though the operand shapes convert. These arms close exactly
+// that gap for a WHITELISTED operator set, mapping to the SAME typed node the
+// wrappers emit (denotation stays in lockstep with tboolBin/tboolUn).
+//
+// Everything else stays `None`: an operator outside the whitelist, or any
+// operand `toCoreBool` cannot convert, keeps the module on the legacy printer
+// (never a guessed node).
+
+/// Typed node for one whitelisted legacy Bool binary operator, or None. The
+/// whitelist is exactly `==` / `!=`; see `toCoreBoolOpNode` for the rest.
+def toCoreBoolOpCmp(op: String, x: TExpr hBool, y: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "==") {
+        case true => Some (eEq x y)
+        case false => match str_eq(op, "!=") {
+            case true => Some (eNeq x y)
+            case false => None
+        }
+    }
+
+/// `||` -> eOr, `&&` -> eAnd, `^` -> eXor, then the comparison arms. Kept flat
+/// (each operator is one str_eq level) so the prelude parser's brace depth stays
+/// well inside its limit.
+def toCoreBoolOpNode(op: String, x: TExpr hBool, y: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "||") {
+        case true => Some (eOr x y)
+        case false => match str_eq(op, "&&") {
+            case true => Some (eAnd x y)
+            case false => match str_eq(op, "^") {
+                case true => Some (eXor x y)
+                case false => toCoreBoolOpCmp op x y
+            }
+        }
+    }
+
+/// Unary counterpart: exactly `!` maps to eNot; every other unary operator is
+/// outside the whitelist (None).
+def toCoreBoolUnOpNode(op: String, x: TExpr hBool): Option[TExpr hBool] =
+    match str_eq(op, "!") {
+        case true => Some (eNot x)
+        case false => None
+    }
+
+def toCoreBool(e: Expr): Option[TExpr hBool] =
+    match e {
+        case tcore(box) => coreBoxAt[hBool] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBool] x (toCoreBool tv) (toCoreBool fv)
+        }
+        case unary(op, a) => match toCoreBool a {
+            case None => None
+            case Some(x) => toCoreBoolUnOpNode op x
+        }
+        case binary(a, op, b) => match toCoreBool a {
+            case None => None
+            case Some(x) => match toCoreBool b {
+                case None => None
+                case Some(y) => toCoreBoolOpNode op x y
+            }
+        }
+        case create(name) => Some (coreVar[hBool] name)
+        case createIn(name) => Some (coreVar[hBool] name)
+        case createOut(name) => Some (coreVar[hBool] name)
+        case createInOut(name) => Some (coreVar[hBool] name)
+        case createReg(name) => Some (coreVar[hBool] name)
+        case createOutReg(name) => Some (coreVar[hBool] name)
+        // Width-bearing register declarations: only a 1-bit declaration is a
+        // Bool (see coreRegBoolLeaf); wider registers keep their legacy shape.
+        case createRegWidth(name, w2) => coreRegBoolLeaf w2 name
+        case createRegWidthInit(name, w2, _) => coreRegBoolLeaf w2 name
+        case createRegWidthCd(name, w2, _) => coreRegBoolLeaf w2 name
+        case createRegWidthInitCd(name, w2, _, _) => coreRegBoolLeaf w2 name
+        case createOutRegWidth(name, w2) => coreRegBoolLeaf w2 name
+        case createOutRegWidthInit(name, w2, _) => coreRegBoolLeaf w2 name
+        case literal(v) => Some (eBool (natNonZero v))
+        case subSignal(inst, port) => Some (eInstOut inst port)
+        case _ => None
+    }
+
+/// Bool -> Bits[1] bridge at the expected width: a Bool is exactly one bit, so
+/// a Bool leaf lifts to hBits 1 through the SAME `eWord1` node
+/// `tcoreBoolToBits` emits. The width proof transports that hBits-1 node to the
+/// expected hBits w; a wider expected width stays None (narrowing a Bool into a
+/// multi-bit signal would be wrong, and the leaf carries no width to widen from).
+def coreBoolBitsLeaf[w: Nat](name: String): Option[TExpr (hBits w)] =
+    match natDecEq w 1 {
+        case no(_) => None
+        case yes(h) => Some (subst[HType, TExpr] (cong (x => hBits x) (symm h)) (eWord1 (coreVar[hBool] name)))
+    }
+
+def toCoreBits[w: Nat](e: Expr): Option[TExpr (hBits w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hBits w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBits w] x (toCoreBits[w] tv) (toCoreBits[w] fv)
+        }
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))        // Sized Verilog literal `lw'dv` (the parser's desugar of `8'd0`). The
+        // value is a closed Nat and `lw` is ground at every call site; it fits
+        // the expected `w` bits exactly when `lw <= w`, where zero extension
+        // reproduces the Verilog value. A literal WIDER than the expected carry
+        // stays None: truncating it here would be a resize the typed node does
+        // not model (never guessed).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eBitsLit w (natToBits[w] v))
+            case false => None
+        }
+        case createWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        case createInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarBits[w, w2] n h)
+            case no(_) => None
+        }
+        // Register-declaration leaves (UInt-width family): the width proof
+        // keeps a differently-sized register declaration out of this Bits[w].
+        case createRegWidth(n, w2) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthInit(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthCd(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        case createRegWidthInitCd(n, w2, _, _) => coreRegBitsLeaf[w, w2] n
+        case createOutRegWidth(n, w2) => coreRegBitsLeaf[w, w2] n
+        case createOutRegWidthInit(n, w2, _) => coreRegBitsLeaf[w, w2] n
+        // Bool leaves: one bit, so they lift to hBits 1 only (see
+        // coreBoolBitsLeaf). The typed factories keep a Bool register's carrier
+        // as hBits 1 (seqRegInit), so a Bool port written into one needs exactly
+        // this bridge.
+        case create(n) => coreBoolBitsLeaf[w] n
+        case createIn(n) => coreBoolBitsLeaf[w] n
+        case createOut(n) => coreBoolBitsLeaf[w] n
+        case createInOut(n) => coreBoolBitsLeaf[w] n
+        case createReg(n) => coreBoolBitsLeaf[w] n
+        case createOutReg(n) => coreBoolBitsLeaf[w] n
+        case subSignal(inst, port) => Some (eInstOut inst port)
+        case _ => None
+    }
+
+def toCoreUInt[w: Nat](e: Expr): Option[TExpr (hUInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hUInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hUInt w] x (toCoreUInt[w] tv) (toCoreUInt[w] fv)
+        }
+        case literal(v) => Some (eUIntLit w (natToBits[w] v))        // Sized literal bridge (same zero-extension rule as toCoreBits).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eUIntLit w (natToBits[w] v))
+            case false => None
+        }
+        case createWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarUInt[w, w2] n h)
+            case no(_) => None
+        }
+        // Register-declaration leaves (UInt-width family), width-checked.
+        case createRegWidth(n, w2) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthInit(n, w2, _) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthCd(n, w2, _) => coreRegUIntLeaf[w, w2] n
+        case createRegWidthInitCd(n, w2, _, _) => coreRegUIntLeaf[w, w2] n
+        case createOutRegWidth(n, w2) => coreRegUIntLeaf[w, w2] n
+        case createOutRegWidthInit(n, w2, _) => coreRegUIntLeaf[w, w2] n
+        case _ => None
+    }
+
+def toCoreSInt[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hSInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hSInt w] x (toCoreSInt[w] tv) (toCoreSInt[w] fv)
+        }
+        case literal(v) => Some (eSIntLit w (natToBits[w] v))
+        case createSIntWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntInWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        case createSIntInOutWidth(n, w2) => match natDecEq w w2 {
+            case yes(h) => Some (coreVarSInt[w, w2] n h)
+            case no(_) => None
+        }
+        // Register-declaration leaves (signed family), width-checked.
+        case createSIntRegWidth(n, w2) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthInit(n, w2, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthCd(n, w2, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntRegWidthInitCd(n, w2, _, _) => coreRegSIntLeaf[w, w2] n
+        case createSIntOutRegWidth(n, w2) => coreRegSIntLeaf[w, w2] n
+        case createSIntOutRegWidthInit(n, w2, _) => coreRegSIntLeaf[w, w2] n
+        case subSignal(inst, port) => Some (eInstOut inst port)
+        case _ => None
+    }
+
+/// Typed-operator operand conversion. Unlike `toCore` (used at assignment
+/// lowering where an implicit width mismatch must be rejected), operators
+/// receive operands through the typed wrapper `UInt[width]`/`SInt[width]`,
+/// whose factories maintain the invariant leaf-width == wrapper-width. So no
+/// `natDecEq` is needed here (crucially: it would get stuck on a module's
+/// generic width parameter during class elaboration and leak a neutral match).
+def toCoreBitsOp[w: Nat](e: Expr): Option[TExpr (hBits w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hBits w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hBits w] x (toCoreBitsOp[w] tv) (toCoreBitsOp[w] fv)
+        }
+        case literal(v) => Some (eBitsLit w (natToBits[w] v))        // Sized literal bridge (same zero-extension rule as toCoreBits).
+        case sizedLiteral(v, lw) => match nat_lte lw w {
+            case true => Some (eBitsLit w (natToBits[w] v))
+            case false => None
+        }
+        case createWidth(n, _) => Some (coreVar[hBits w] n)
+        case createInWidth(n, _) => Some (coreVar[hBits w] n)
+        case createOutWidth(n, _) => Some (coreVar[hBits w] n)
+        case createInOutWidth(n, _) => Some (coreVar[hBits w] n)
+        // Register-declaration leaves: the typed-factory invariant already
+        // fixes leaf width == wrapper width, so no natDecEq here (a width
+        // match on a generic parameter would leak a neutral match).
+        case createRegWidth(n, _) => Some (coreVar[hBits w] n)
+        case createRegWidthInit(n, _, _) => Some (coreVar[hBits w] n)
+        case createRegWidthCd(n, _, _) => Some (coreVar[hBits w] n)
+        case createRegWidthInitCd(n, _, _, _) => Some (coreVar[hBits w] n)
+        case createOutRegWidth(n, _) => Some (coreVar[hBits w] n)
+        case createOutRegWidthInit(n, _, _) => Some (coreVar[hBits w] n)
+        case subSignal(inst, port) => Some (eInstOut inst port)
+        case _ => None
+    }
+
+def toCoreSIntOp[w: Nat](e: Expr): Option[TExpr (hSInt w)] =
+    match e {
+        case tcore(box) => coreBoxAt[hSInt w] box
+        case mux(c, tv, fv) => match toCoreBool c {
+            case None => None
+            case Some(x) => muxOf[hSInt w] x (toCoreSIntOp[w] tv) (toCoreSIntOp[w] fv)
+        }
+        case literal(v) => Some (eSIntLit w (natToBits[w] v))
+        case createSIntWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntInWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntInOutWidth(n, _) => Some (coreVar[hSInt w] n)
+        // Signed register-declaration leaves, same trusted-width discipline.
+        case createSIntRegWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthInit(n, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthCd(n, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntRegWidthInitCd(n, _, _, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutRegWidth(n, _) => Some (coreVar[hSInt w] n)
+        case createSIntOutRegWidthInit(n, _, _) => Some (coreVar[hSInt w] n)
+        case subSignal(inst, port) => Some (eInstOut inst port)
+        case _ => None
+    }
+
+def tcoreSIntNot[w: Nat](a: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntNot x))
+        case None => unary("~", a)
+    }
+
+def tcoreSIntNeg[w: Nat](a: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntNeg x))
+        case None => unary("-", a)
+    }
+
+def tcoreSIntBin[w: Nat](a: Expr, b: Expr, op: SBinOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntBin(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreSIntCmp[w: Nat](a: Expr, b: Expr, op: SCmpOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hBool] (eSIntCmp(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreSIntDiv[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntDiv(x, y)))
+            case None => binary(a, "/", b)
+        }
+        case None => binary(a, "/", b)
+    }
+
+def tcoreSIntRem[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreSIntOp[w] b {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntRem(x, y)))
+            case None => binary(a, "%", b)
+        }
+        case None => binary(a, "%", b)
+    }
+
+def tcoreSIntResize[w: Nat, w2: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hSInt w2] (eSIntResize(x, w2)))
+        case None => e
+    }
+/// Kind cast emitters: convert only when the operand is a typed core leaf/node;
+/// otherwise keep the original legacy Expr (module stays outside the typed subset).
+def tcoreBitsToSInt[w: Nat](e: Expr): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hSInt w] (eBitsToSInt x))
+        case None => e
+    }
+
+def tcoreSIntToBits[w: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBits w] (eSIntToBits x))
+        case None => e
+    }
+
+def tcoreBoolToBits(e: Expr): Expr =
+    match toCoreBool e {
+        case Some(x) => tcore(corePack[hBits 1] (eWord1 x))
+        case None => e
+    }
+
+def tcoreBoolToSInt(e: Expr): Expr =
+    match toCoreBool e {
+        case Some(x) => tcore(corePack[hSInt 1] (eBitsToSInt (eWord1 x)))
+        case None => e
+    }
+
+/// SInt bit view: eSIntToBits -> eBitSel; the result is a plain hBool.
+def tcoreSIntBitSel[w: Nat](e: Expr, idx: Nat): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBool] (eBitSel(eSIntToBits x, idx)))
+        case None => bitsel(e, literal(idx))
+    }
+
+def tcoreSIntSlice[w: Nat](e: Expr, hi: Nat, lo: Nat): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hSInt ((hi - lo) + 1)] (eBitsToSInt (eSlice(eSIntToBits x, hi, lo))))
+        case None => partsel(e, literal(hi), literal(lo))
+    }
+
+/// SInt.abs returns UInt: mux(msb(x), -x, x) reinterpreted as raw bits.
+def tcoreSIntAbs[w: Nat](e: Expr): Expr =
+    match toCoreSIntOp[w] e {
+        case Some(x) => tcore(corePack[hBits w] (eSIntToBits (eMux (eBitSel(eSIntToBits x, pred(w))) (eSIntNeg x) x)))
+        case None => Expr.mux(bitsel(e, literal(pred(w))), unary("-", e), e)
+    }
+
+def tcoreSIntCatSInt[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreSIntOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (l + r)] (eBitsToSInt (eConcat(eSIntToBits x, eSIntToBits y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreSIntCatBits[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (l + r)] (eBitsToSInt (eConcat(eSIntToBits x, y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreSIntCatBool[l: Nat](a: Expr, b: Expr): Expr =
+    match toCoreSIntOp[l] a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hSInt (l + 1)] (eBitsToSInt (eConcat(eSIntToBits x, eWord1 y))))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+/// Bool ## SInt: eConcat has index `1 + r` while the surface result is
+/// `SInt[r + 1]`; wrap in eSIntResize to the explicit target index so no
+/// `1 + r = r + 1` definitional equality is required.
+def tcoreBoolCatSInt[r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreSIntOp[r] b {
+            case Some(y) => tcore(corePack[hSInt (r + 1)] (eSIntResize(eBitsToSInt (eConcat(eWord1 x, eSIntToBits y)), r + 1)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+/// Bits.rotateLeft/rotateRight: same expansion as the legacy emitter
+/// `(a << sh) | (a >> (width - shift))` / mirrored, now with typed shift nodes.
+def tcoreRotateLeft[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(ubOr, eShlVar(x, y), eShr(x, w - s))))
+            case None => binary(binary(a, "<<", amount), "|", binary(a, ">>", literal(w - s)))
+        }
+        case None => binary(binary(a, "<<", amount), "|", binary(a, ">>", literal(w - s)))
+    }
+
+def tcoreRotateRight[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(ubOr, eShrVar(x, y), eShl(x, w - s))))
+            case None => binary(binary(a, ">>", amount), "|", binary(a, "<<", literal(w - s)))
+        }
+        case None => binary(binary(a, ">>", amount), "|", binary(a, "<<", literal(w - s)))
+    }
+
+def toCoreOp[t: HType](e: Expr): Option[TExpr t] =
+    match t {
+        case hBool => toCoreBool e
+        case hBits(w) => toCoreBitsOp[w] e
+        case hUInt(w) => toCoreUInt[w] e
+        case hSInt(w) => toCoreSIntOp[w] e
+    }
+def toCore[t: HType](e: Expr): Option[TExpr t] =
+    match t {
+        case hBool => toCoreBool e
+        case hBits(w) => toCoreBits[w] e
+        case hUInt(w) => toCoreUInt[w] e
+        case hSInt(w) => toCoreSInt[w] e
+    }
+
+/// Legacy name kept for the Bool operator helpers.
+def tboolOf(e: Expr): Option[TExpr hBool] = toCoreBool e
+
+/// Emit `op` on two legacy Bool operands as a typed node when both operands
+/// convert; otherwise keep the legacy binary node unchanged.
+def tboolBin(a: Expr, b: Expr, op: String, f: TExpr hBool -> TExpr hBool -> TExpr hBool): Expr =
+    match tboolOf a {
+        case Some(x) => match tboolOf b {
+            case Some(y) => tcore(corePack[hBool] (f x y))
+            case None => binary(a, op, b)
+        }
+        case None => binary(a, op, b)
+    }
+
+/// Unary Bool counterpart of tboolBin.
+def tboolUn(a: Expr, op: String, f: TExpr hBool -> TExpr hBool): Expr =
+    match tboolOf a {
+        case Some(x) => tcore(corePack[hBool] (f x))
+        case None => unary(op, a)
+    }
+/// Typed equality helper: convert both operands at the expected HType; emit
+/// eEq/eNeq on success, otherwise keep the legacy binary node.
+def coreCmpExpr[t: HType](x: TExpr t, y: TExpr t, isNeq: Boolean): TExpr hBool =
+    match isNeq {
+        case true => eNeq x y
+        case false => eEq x y
+    }
+
+def tcoreCmp[t: HType](a: Expr, b: Expr, isNeq: Boolean, legacyOp: String): Expr =
+    match toCoreOp[t] a {
+        case Some(x) => match toCoreOp[t] b {
+            case Some(y) => tcore(corePack[hBool] (coreCmpExpr x y isNeq))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+def tcoreUBin[w: Nat](a: Expr, b: Expr, op: UBinOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eUBin(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreUNot[w: Nat](a: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eUNot(x)))
+        case None => unary("~", a)
+    }
+
+/// Unary reduction on a raw-bit operand. The typed node is emitted only when
+/// the operand converts; otherwise the legacy `unary` node is kept, so the
+/// module stays outside the verified subset instead of being guessed.
+def tcoreRed[w: Nat](a: Expr, op: RedOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBool] (eRed(op, x)))
+        case None => unary(legacyOp, a)
+    }
+
+/// SInt reduction: Verilog reduces the bit pattern and ignores signedness, so
+/// the typed operand is viewed through eSIntToBits (an explicit kind cast, not
+/// a width change). The fallback is the same legacy unary node.
+def tcoreSIntRed[w: Nat](a: Expr, op: RedOp, legacyOp: String): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hBool] (eRed(op, eSIntToBits x)))
+        case None => unary(legacyOp, a)
+    }
+
+def tcoreUCmp[w: Nat](a: Expr, b: Expr, op: UCmpOp, legacyOp: String): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBool] (eUCmp(op, x, y)))
+            case None => binary(a, legacyOp, b)
+        }
+        case None => binary(a, legacyOp, b)
+    }
+
+def tcoreUDiv[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eUDiv(x, y)))
+            case None => binary(a, "/", b)
+        }
+        case None => binary(a, "/", b)
+    }
+
+def tcoreURem[w: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[w] b {
+            case Some(y) => tcore(corePack[hBits w] (eURem(x, y)))
+            case None => binary(a, "%", b)
+        }
+        case None => binary(a, "%", b)
+    }
+def tcoreBitSel[w: Nat](e: Expr, idx: Nat): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBool] (eBitSel(x, idx)))
+        case None => bitsel(e, literal(idx))
+    }
+
+def tcoreSlice[w: Nat](e: Expr, hi: Nat, lo: Nat): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBits ((hi - lo) + 1)] (eSlice(x, hi, lo)))
+        case None => partsel(e, literal(hi), literal(lo))
+    }
+def tcoreCatBitsBits[l: Nat, r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[l] a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hBits (l + r)] (eConcat(x, y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBoolBits[r: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreBitsOp[r] b {
+            case Some(y) => tcore(corePack[hBits (1 + r)] (eConcat(eWord1 x, y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBitsBool[l: Nat](a: Expr, b: Expr): Expr =
+    match toCoreBitsOp[l] a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hBits (l + 1)] (eConcat(x, eWord1 y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+
+def tcoreCatBoolBool(a: Expr, b: Expr): Expr =
+    match toCoreBool a {
+        case Some(x) => match toCoreBool b {
+            case Some(y) => tcore(corePack[hBits (1 + 1)] (eConcat(eWord1 x, eWord1 y)))
+            case None => binary(a, "##", b)
+        }
+        case None => binary(a, "##", b)
+    }
+def tcoreUResize[w: Nat, w2: Nat](e: Expr): Expr =
+    match toCoreBitsOp[w] e {
+        case Some(x) => tcore(corePack[hBits w2] (eResize(x, w2)))
+        case None => e
+    }
+
+/// Typed constant logical shifts: operand converts -> tcore(eShl/eShr), else
+/// keep the legacy binary node with the same printed shape.
+def tcoreShiftLeft[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eShl(x, n)))
+        case None => binary(a, "<<", literal(n))
+    }
+
+def tcoreShiftRight[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => tcore(corePack[hBits w] (eShr(x, n)))
+        case None => binary(a, ">>", literal(n))
+    }
+
+/// Typed variable shifts: the amount is a UInt[s] wrapper, so it converts via
+/// toCoreBitsOp[s] (no width natDecEq; see hdl-typed-core-engine-issues B).
+def tcoreShiftLeftVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eShlVar(x, y)))
+            case None => binary(a, "<<", amount)
+        }
+        case None => binary(a, "<<", amount)
+    }
+
+def tcoreShiftRightVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreBitsOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hBits w] (eShrVar(x, y)))
+            case None => binary(a, ">>", amount)
+        }
+        case None => binary(a, ">>", amount)
+    }
+
+/// Typed signed shifts: left is plain bit movement, right is arithmetic
+/// (sign-extending) with the same `$signed(...) >>> ...` printed shape.
+def tcoreSIntShiftLeft[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntShl(x, n)))
+        case None => binary(a, "<<", literal(n))
+    }
+
+def tcoreSIntShiftRight[w: Nat](a: Expr, n: Nat): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => tcore(corePack[hSInt w] (eSIntShr(x, n)))
+        case None => binary(a, ">>>", literal(n))
+    }
+
+def tcoreSIntShiftLeftVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntShlVar(x, y)))
+            case None => binary(a, "<<", amount)
+        }
+        case None => binary(a, "<<", amount)
+    }
+
+def tcoreSIntShiftRightVar[w: Nat, s: Nat](a: Expr, amount: Expr): Expr =
+    match toCoreSIntOp[w] a {
+        case Some(x) => match toCoreBitsOp[s] amount {
+            case Some(y) => tcore(corePack[hSInt w] (eSIntShrVar(x, y)))
+            case None => binary(a, ">>>", amount)
+        }
+        case None => binary(a, ">>>", amount)
+    }
+
+// ---------- register-target classification ----------
+//
+// `:=` (pickAssign) must know whether its LHS is a register: a register load is
+// a clocked `regAssign`; a wire is a continuous `assign` (inside a Verilog-compat
+// `always @(*)` the reg is instead driven by a blocking assign in the merged
+// comb block, HDV002 — see hdl-verilog.typort). Legacy shapes answer syntactically
+// because their declaration node IS the register; a typed-core LVALUE shape
+// (`tcore`) carries no declaration, so its BASE signal name (`tExprBaseName`) is
+// looked up in the module's register declarations (`isRegExpr`) or in a list the
+// consumer already has (`isRegExprIn`, hdl-verilog's codegen).
+
+/// Membership test for a Verilog name in a `List[String]` (via `str_eq`). Lives
+/// here because both `isRegExprIn` (hdl-verilog) and `isRegExpr` need it.
+def strInList(s: String, ls: List[String]): Boolean = match ls {
+    case lnil => false
+    case lcons(h, tail) => match str_eq(s, h) {
+        case true => true
+        case false => strInList(s, tail)
+    }
+}
+
+/// The declaration name of every register-declaration constructor: the ten
+/// forms `isRegDeclLeaf` knows plus the four explicit-clock-domain `*Cd` forms
+/// (hdl-seq-core's `seqRegDeclName` mirrors exactly this fourteen-entry list;
+/// keep them in sync).
+/// NOTE: the `*Cd` forms live in this DECLARATION table only — `isRegDeclLeaf`
+/// deliberately keeps the historical ten arms, because a Cd register `:=`
+/// would need its OWN clock domain and the clocked-assign path always targets the
+/// module default domain.
+def regDeclName(e: Expr): Option[String] = match e {
+    case createReg(n) => Some n
+    case createRegWidth(n, _) => Some n
+    case createRegWidthInit(n, _, _) => Some n
+    case createRegWidthCd(n, _, _) => Some n
+    case createRegWidthInitCd(n, _, _, _) => Some n
+    case createSIntRegWidth(n, _) => Some n
+    case createSIntRegWidthInit(n, _, _) => Some n
+    case createSIntRegWidthCd(n, _, _) => Some n
+    case createSIntRegWidthInitCd(n, _, _, _) => Some n
+    case createOutReg(n) => Some n
+    case createOutRegWidth(n, _) => Some n
+    case createOutRegWidthInit(n, _, _) => Some n
+    case createSIntOutRegWidth(n, _) => Some n
+    case createSIntOutRegWidthInit(n, _, _) => Some n
+    case _ => None
+}
+
+/// Every register-declaration name recorded in a `ModuleDef.expr` vector
+/// (declarations are PREPENDED, so the list is newest-first; consumers only test
+/// membership).
+def regDeclNames[ne: Nat](es: Vec[Expr] ne): List[String] = match es {
+    case nil => lnil
+    case cons(e, tail) => match regDeclName e {
+        case Some(n) => lcons n (regDeclNames tail)
+        case None => regDeclNames tail
+    }
+}
+
+/// Is the Expr a register target BY ITS DECLARATION SHAPE? The ten
+/// `createReg*`/`createOutReg*`/`createSInt*Reg*` constructors, through bit/part
+/// selects. output-reg ports count too: `x := v` on them must produce a clocked
+/// regAssign, and the Verilog port line declares them `output reg` (see
+/// hdl-verilog.typort). The syntactic half of `isRegExpr`; a typed-core lvalue is
+/// not a declaration shape (see `tExprBaseName`).
+def isRegDeclLeaf(e: Expr): Boolean = match e {
+    case createReg(_) => true
+    case createRegWidth(_, _) => true
+    case createRegWidthInit(_, _, _) => true
+    case createSIntRegWidth(_, _) => true
+    case createSIntRegWidthInit(_, _, _) => true
+    case createOutReg(_) => true
+    case createOutRegWidth(_, _) => true
+    case createOutRegWidthInit(_, _, _) => true
+    case createSIntOutRegWidth(_, _) => true
+    case createSIntOutRegWidthInit(_, _, _) => true
+    case mux(_, _, _) => false
+    case bitsel(x, _) => isRegDeclLeaf(x)
+    case partsel(x, _, _) => isRegDeclLeaf(x)
+    case instance(_, _) => false
+    case subSignal(_, _) => false
+    case createMem(_, _, _) => false
+    case memRead(_, _) => false
+    case memWrite(_, _, _, _) => false
+    case _ => false
+}
+
+/// Table-parameterised register-target test: declaration shapes as in
+/// `isRegDeclLeaf`, plus a typed-core LVALUE whose BASE name (`tExprBaseName`) is
+/// in `regs`. hdl-verilog's codegen passes the DEF being printed's own register
+/// declarations here — it must not read the elaboration-time ModuleTree global,
+/// which by print time belongs to whatever module (if any) is being built, not
+/// to the def being rendered.
+def isRegExprIn(regs: List[String], e: Expr): Boolean = match e {
+    case tcore(box) => match coreBoxBaseName box {
+        case Some(n) => strInList(n, regs)
+        case None => false
+    }
+    case bitsel(x, _) => isRegExprIn(regs, x)
+    case partsel(x, _, _) => isRegExprIn(regs, x)
+    case _ => isRegDeclLeaf e
+}
+
+/// Is the Expr a factory-created signal — a wire (`create`/`createWidth`), a
+/// port (`createIn*`/`createOut*`/`createInOut*`/`createSInt*`), a register
+/// (`createReg*`/`createOutReg*`) or a memory (`createMem`)? Binding such a
+/// value with a let is plain aliasing — no extra wire.
+///
+/// NOT declared signals: `instance`/`instanceWithPorts` (this match has no arm
+/// for them, so they fall through to `false`), `subSignal`, and everything an
+/// operator/mux/bitsel/partsel/memRead chain can produce. The LetNamed
+/// instances (hdl-types.typort) turn a let of those into a named wire instead.
+def isDeclaredSignal(e: Expr): Boolean = match e {
+    case create(_) => true
+    case createIn(_) => true
+    case createOut(_) => true
+    case createInOut(_) => true
+    case createWidth(_, _) => true
+    case createInWidth(_, _) => true
+    case createOutWidth(_, _) => true
+    case createInOutWidth(_, _) => true
+    case createSIntWidth(_, _) => true
+    case createSIntInWidth(_, _) => true
+    case createSIntOutWidth(_, _) => true
+    case createSIntInOutWidth(_, _) => true
+    case createReg(_) => true
+    case createRegWidth(_, _) => true
+    case createRegWidthInit(_, _, _) => true
+    case createRegWidthCd(_, _, _) => true
+    case createRegWidthInitCd(_, _, _, _) => true
+    case createSIntRegWidthCd(_, _, _) => true
+    case createSIntRegWidthInitCd(_, _, _, _) => true
+    case createOutReg(_) => true
+    case createOutRegWidth(_, _) => true
+    case createOutRegWidthInit(_, _, _) => true
+    case createSIntOutRegWidth(_, _) => true
+    case createSIntOutRegWidthInit(_, _, _) => true
+    case createSIntRegWidth(_, _) => true
+    case createSIntRegWidthInit(_, _, _) => true
+    case createMem(_, _, _) => true
+    case _ => false
+}
+
+// ---------- Clock domain (String-name variant, no Bool dependency) ----------
+// Defined here so ModuleDef can bake the clock domain at record time.
+// hdl-clock.typort keeps the SpinalHDL-style Mem type built on top.
+
+/// One module: its name, the clock domain all of its expressions share, and the recorded
+/// `expr` vector (its length `expr_num` is the GADT index). `addExprToModuleHelper`
+/// PREPENDS to `expr`, so the vector is newest-first; consumers such as hdl-verilog's
+/// `collectInitLinesCd` callers wrap their result in `list_reverse` to recover source order.
+struct ModuleDef {
+    /// Module name as declared by the module macro.
+    name: String
+    /// Clock domain this module body was instantiated with.
+    cd: ClockDomain
+    /// Number of statements recorded so far (the GADT index of `expr`).
+    expr_num: Nat
+    /// The module statements in source order.
+    expr: Vec[Expr] expr_num
+    /// Typed-core builder state (S2b); emptyCoreCtl = fresh module.
+    core: CoreCtl
+}
+
+/// The module tree being built: `data`'s HEAD is the module currently being
+/// built, `num` is its `Vec` length. `addExprToModuleHelper` rewrites only that
+/// head def and `headModuleDef` reads it back.
+///
+/// The TAIL does NOT hold the enclosing modules: each module-macro arm pushes a
+/// singleton `ModuleTree.mk(1, ModuleDef.mk(...) :: nil)` that discards the
+/// previous tree, and afterwards restores the parent tree from the saved `_prev`
+/// local (a bare `create_global("ModuleTree", _prev)`) — the macro's constant
+/// push is a deliberate red line for perf reasons. A tree with more than one def
+/// only exists when it is built by hand, e.g. `ModuleTree.mk(2, mdTop :: mdAdder
+/// :: nil)` in examples/hdl/09-hierarchy.typort.
+///
+/// `insert` prepends a def in O(1) using `succ(this.num)`, not `this.num + 1`.
+struct ModuleTree {
+    /// Number of module bodies registered in this tree.
+    /// Number of module bodies registered in this tree.
+    num: Nat
+    /// One body per instantiated module, parallel to the instance list.
+    data: Vec[ModuleDef] num
+}
+
+/// Trait implemented by every `module`-generated struct. The `tree` method is
+/// provided by the module macro (it returns the `_res` struct field — the
+/// module tree captured at create time, after checkModuleTreeAll validated it).
+trait Module {
+    /// The module tree captured at create time (the `_res` struct field).
+    def tree: ModuleTree
+}
+
+impl ModuleTree {
+    // `succ(this.num)`, NOT `this.num + 1`: unary-Nat addition forces and
+    // rebuilds the whole counter chain per call, which made per-signal tree
+    // updates O(n^2) (docs/l13-perf-review-4.md §10).  The constructor wrap
+    // is O(1); consumers match the Vec structurally and never need the
+    // counter normalized.
+    def insert(m: ModuleDef): ModuleTree = ModuleTree.mk(succ(this.num), m :: this.data)
+}
+
+/// Generic helper: add an expression to the first module (or create one if none exists)
+/// All expressions of a module share the module's clock domain (head.cd).
+/// The counters use `succ(...)` — the Vec length indices are only bookkeeping
+/// (no consumer forces them), and `expr_num + 1` walked the whole unary chain
+/// on EVERY signal registration: O(n) per signal, O(n^2) per module.  See
+/// docs/l13-perf-review-4.md §10; the macro-side `0 + 1` constants are already
+/// folded and stay as they are.
+def addExprToModuleHelper(num: Nat, data: Vec[ModuleDef] num, name: String, e: Expr): ModuleTree = match data {
+    case nil => ModuleTree.mk(succ(zero), ModuleDef.mk(name, defaultClockDomain, succ(zero), e :: nil, emptyCoreCtl) :: nil)
+    case cons(head, tail) =>
+        let new_module = ModuleDef.mk(head.name, head.cd, succ(head.expr_num), e :: head.expr, head.core);
+        ModuleTree.mk(num, new_module :: tail)
+}
+
+// ---------- typed core builder: statement / when hooks ----------
+
+/// Replace the head module's CoreCtl inside the ModuleTree global. The lambda
+/// captures only plain values (passing a function value through change_mutable
+/// trips the reference engine's dangling-level bug).
+def setHeadModuleCore[v: Nat](data: Vec[ModuleDef] v, newc: CoreCtl): Vec[ModuleDef] v = match data {
+    case nil => nil
+    case cons(h, tail) => cons (ModuleDef.mk(h.name, h.cd, h.expr_num, h.expr, newc)) tail
+}
+
+def updateCoreCtlWith(newc: CoreCtl): Unit =
+    let d2 = change_mutable("ModuleTree", x => ModuleTree.mk(x.num, setHeadModuleCore x.data newc));
+    unit
+
+def firstModuleCore[v: Nat](data: Vec[ModuleDef] v): CoreCtl = match data {
+    case nil => emptyCoreCtl
+    case cons(h, _) => h.core
+}
+
+def updateCoreCtl(f: CoreCtl -> CoreCtl): Unit =
+    let t = get_global_default("ModuleTree", ModuleTree.mk(zero, nil));
+    let c = firstModuleCore t.data;
+    match c.supported {
+        case false => unit
+        case true => updateCoreCtlWith (f c)
+    }
+
+def coreUnsupported(c: CoreCtl): CoreCtl = CoreCtl.mk(false, c.sigs, c.cur, c.frames, c.insts)
+
+def coreSigOfBoolDecl(e: Expr): Option[CoreSig] = match e {
+    case create(n) => Some (CoreSig.mk(n, hBool, dInternal))
+    case createIn(n) => Some (CoreSig.mk(n, hBool, dIn))
+    case createOut(n) => Some (CoreSig.mk(n, hBool, dOut))
+    case _ => None
+}
+
+def coreAssignLhsName(e: Expr): Option[String] = match e {
+    case create(n) => Some n
+    case createOut(n) => Some n
+    case createWidth(n, _) => Some n
+    case createOutWidth(n, _) => Some n
+    case createSIntWidth(n, _) => Some n
+    case createSIntOutWidth(n, _) => Some n
+    case _ => None
+}
+
+def coreSigFind(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs {
+    case lnil => None
+    case lcons(s, t) => match str_eq(s.name, name) {
+        case true => Some s
+        case false => coreSigFind(t, name)
+    }
+}
+
+/// An assignment target for the typed core: the named declared signal, but NOT
+/// an inout port. This slice prints inout declarations and reads; driving one
+/// from inside the module is outside the subset and must fall back (supported
+/// = false), never be emitted as a plain continuous assign.
+def coreSigAssignable(sigs: List[CoreSig], name: String): Option[CoreSig] =
+    match coreSigFind sigs name {
+        case None => None
+        case Some(s) => match s.dir {
+            case dInOut => None
+            case _ => Some s
+        }
+    }
+
+/// Decidable direction equality (the 4x4 matrix of SigDir).
+def coreSigDirEq(a: SigDir, b: SigDir): Boolean = match a {
+    case dIn => match b {
+        case dIn => true
+        case _ => false
+    }
+    case dOut => match b {
+        case dOut => true
+        case _ => false
+    }
+    case dInOut => match b {
+        case dInOut => true
+        case _ => false
+    }
+    case dInternal => match b {
+        case dInternal => true
+        case _ => false
+    }
+}
+
+/// Replace a same-named sig IN PLACE (the declaration slot is preserved, so the
+/// typed core's prepend-recorded order stays the order every declaration gets).
+def coreSigReplaceInPlace(xs: List[CoreSig], nm: String, ty: HType, dir: SigDir): List[CoreSig] = match xs {
+    case lnil => lnil
+    case lcons(s, t) => match str_eq(s.name, nm) {
+        case true => lcons (CoreSig.mk(nm, ty, dir)) t
+        case false => lcons s (coreSigReplaceInPlace t nm ty dir)
+    }
+}
+
+/// The ONE declaration funnel of the typed core, with the legacy emitter's
+/// port-precedence rule. Bundle factories create plain wires first and then
+/// rebuild the same-named fields as directed ports, and the Verilog generator
+/// suppresses the shadowed wire lines (collectPortNames / wiresVL in
+/// hdl-verilog.typort): the surviving signal is the PORT. The typed core must
+/// model exactly that, or the stale dInternal entry would make
+/// coreSigsWellFormed reject the module for a port with no def (or, for the
+/// Bool path, keep a duplicate contradictory sig).
+///
+/// Boundaries (a shape outside them still flips supported=false, never guessed):
+///  - a same-named WIRE re-declaration keeps the first entry (the identical
+///    declaration repeated is one signal);
+///  - a PORT declaration after a wire DECLARATION of the same name replaces the
+///    wire entry in place (the legacy emitter's port-wins rule); the winning
+///    port declaration supplies the recorded HType;
+///  - a wire declaration after a port declaration keeps the port (the wire line
+///    is suppressed by the emitter just the same);
+///  - two PORT declarations of one name whose directions CONFLICT are rejected:
+///    the emitter would produce two contradictory declarations, which this slice
+///    must never render as a guessed single direction.
+def coreAddSig(c: CoreCtl, name: String, ty: HType, dir: SigDir): CoreCtl = match c.supported {
+    case false => c
+    case true => match coreSigFind c.sigs name {
+        case None => CoreCtl.mk(true, lcons (CoreSig.mk(name, ty, dir)) c.sigs, c.cur, c.frames, c.insts)
+        case Some(old) => match old.dir {
+            case dInternal => match dir {
+                case dInternal => c
+                case _ =>
+                    let sigs2 = coreSigReplaceInPlace c.sigs name ty dir;
+                    CoreCtl.mk(true, sigs2, c.cur, c.frames, c.insts)
+            }
+            case _ => match dir {
+                case dInternal => c
+                case _ => match coreSigDirEq old.dir dir {
+                    case true => c
+                    case false => coreUnsupported c
+                }
+            }
+        }
+    }
+}
+def coreInstOutAt[t: HType](inst: String, port: String): TExpr t = eInstOut inst port
+
+def coreCtlInstFind(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Option[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => None
+    case lcons(ci, t) => match str_eq(ci._1, name) {
+        case true => Some ci
+        case false => coreCtlInstFind(t, name)
+    }
+}
+
+def coreCtlConnExists(conns: List[CoreConn], port: String): Boolean = match conns {
+    case lnil => false
+    case lcons(c, t) => match str_eq(c.port, port) {
+        case true => true
+        case false => coreCtlConnExists(t, port)
+    }
+}
+
+def coreCtlInstSetConns(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String, conns: List[CoreConn]): List[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => lnil
+    case lcons(ci, t) => match str_eq(ci._1, name) {
+        case true => lcons(Tuple3.mk(ci._1, ci._2, conns)) t
+        case false => lcons ci (coreCtlInstSetConns(t, name, conns))
+    }
+}
+
+/// Record `inst.port := rhs` as a CoreConn (only outside when; each input once).
+def coreRecordConn(c: CoreCtl, inst: String, port: String, rhs: Expr): CoreCtl = match c.frames {
+    case lcons(_, _) => coreUnsupported c
+    case lnil => match coreCtlInstFind(c.insts, inst) {
+        case None => coreUnsupported c
+        case Some(ci) => match coreSigFind(ci._2.sigs, port) {
+            case None => coreUnsupported c
+            case Some(csig) => match csig.dir {
+                case dIn => match coreCtlConnExists(ci._3, port) {
+                    case true => coreUnsupported c
+                    case false => match toCore[csig.ty] rhs {
+                        case None => coreUnsupported c
+                        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, c.frames, coreCtlInstSetConns(c.insts, inst, lcons(CoreConn.mk(port, corePack[csig.ty] x)) ci._3))
+                    }
+                }
+                case dOut => coreUnsupported c
+                case dInOut => coreUnsupported c
+                case dInternal => coreUnsupported c
+            }
+        }
+    }
+}
+
+/// When toCore fails on a normal assignment RHS, accept a direct child-output subSignal.
+def coreSubSignalOut[t: HType](c: CoreCtl, rhs: Expr): Option[TExpr t] = match rhs {
+    case subSignal(inst, port) => match coreCtlInstFind(c.insts, inst) {
+        case None => None
+        case Some(ci) => match coreSigFind(ci._2.sigs, port) {
+            case None => None
+            case Some(csig) => match csig.dir {
+                case dOut => match hTypeDecEq csig.ty t {
+                    case yes(h) => Some (castTExpr[csig.ty, t] h (coreInstOutAt[csig.ty] inst port))
+                    case no(_) => None
+                }
+                case dIn => None
+                case dInOut => None
+                case dInternal => None
+            }
+        }
+    }
+    case _ => None
+}
+/// Record one statement/declaration into the typed core state. Bool declarations
+/// and width-carrying declarations are both registered through the single
+/// declaration funnel coreAddSig (port-after-wire shadowing included) —
+/// unsigned-width leaves are raw hBits w (legacy Expr cannot distinguish Bits
+/// from UInt), SInt leaves keep hSInt w. Assignments look up the declared signal
+/// type and convert the RHS at that expected HType. Anything outside the slice
+/// flips supported=false (sticky). Pure expression nodes are ignored.
+def coreRecordStmt(c: CoreCtl, e: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match coreSigOfBoolDecl e {
+        case Some(sig) => coreAddSig c sig.name sig.ty sig.dir
+        case None => match e {
+            case assign(lhs, rhs) => match lhs {
+                case subSignal(inst, port) => coreRecordConn c inst port rhs
+                case _ => match coreAssignLhsName lhs {
+                    case None => coreUnsupported c
+                    case Some(n) => match coreSigAssignable c.sigs n {
+                        case None => coreUnsupported c
+                        case Some(sig) => match toCore[sig.ty] rhs {
+                            case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
+                            case None => match coreSubSignalOut[sig.ty] c rhs {
+                                case None => coreUnsupported c
+                                case Some(x) => CoreCtl.mk(true, c.sigs, coreBindSet c.cur n sig.ty x, c.frames, c.insts)
+                            }
+                        }
+                    }
+                }
+            }
+            case nop => c
+            // Width-carrying declarations: the legacy Expr leaf carries kind only
+            // as signed/unsigned-width, and Bits/UInt share create*Width. In this
+            // slice they are registered as raw hBits w (bit-transparent for mux/
+            // wiring); SInt keeps hSInt w. Typed UInt arithmetic needs the factory
+            // kind channel, added when numeric operators are migrated.
+            case createWidth(n, w) => coreAddSig c n (hBits w) dInternal
+            case createInWidth(n, w) => coreAddSig c n (hBits w) dIn
+            case createOutWidth(n, w) => coreAddSig c n (hBits w) dOut
+            case createSIntWidth(n, w) => coreAddSig c n (hSInt w) dInternal
+            case createSIntInWidth(n, w) => coreAddSig c n (hSInt w) dIn
+            case createSIntOutWidth(n, w) => coreAddSig c n (hSInt w) dOut
+            // Declaration-only inout ports: they join the sig list with dInOut
+            // and must never be a def target (checked in coreDefsWellFormed and
+            // kept out of the assignment path by coreSigAssignable).
+            case createInOut(n) => coreAddSig c n hBool dInOut
+            case createInOutWidth(n, w) => coreAddSig c n (hBits w) dInOut
+            case createSIntInOutWidth(n, w) => coreAddSig c n (hSInt w) dInOut
+            // pure expressions may reach createSignalExpr's early-return arms
+            case literal(_) => c
+            case sizedLiteral(_, _) => c
+            case mux(_, _, _) => c
+            case bitsel(_, _) => c
+            case partsel(_, _, _) => c
+            case memRead(_, _) => c
+            case subSignal(_, _) => c
+            case _ => coreUnsupported c
+        }
+    }
+}
+
+/// Typed declaration funnel (same precedence rule as coreAddSig): the ONE place
+/// a declaration enters the typed core, so shadowing cannot be modelled twice.
+def coreCtlDeclare(c: CoreCtl, ty: HType, name: String, dir: SigDir): CoreCtl = coreAddSig c name ty dir
+
+/// Register a typed declaration from a factory that knows the kind (reserved
+/// for the UInt-arithmetic slice; coreRecordStmt currently uses raw hBits).
+def coreDeclareTyped(ty: HType, name: String, dir: SigDir): Unit =
+    updateCoreCtl(c => coreCtlDeclare c ty name dir)
+def coreRecord(e: Expr): Unit = updateCoreCtl(c => coreRecordStmt c e)
+
+/// Enter a when branch: push a frame whose base is the current map.
+def coreWhenBegin(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match tboolOf cond {
+        case None => coreUnsupported c
+        case Some(x) => CoreCtl.mk(true, c.sigs, c.cur, lcons (CoreFrame.mk(c.cur, lnil, x, false)) c.frames, c.insts)
+    }
+}
+
+def coreWhenElse(c: CoreCtl, cond: Expr): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => coreUnsupported c
+        case lcons(f, rest) => match tboolOf cond {
+            case None => coreUnsupported c
+            case Some(x) => CoreCtl.mk(true, c.sigs, f.base,
+                lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, x, false)) rest, c.insts)
+        }
+    }
+}
+
+def coreWhenOtherwise(c: CoreCtl): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => coreUnsupported c
+        case lcons(f, rest) => CoreCtl.mk(true, c.sigs, f.base,
+            lcons (CoreFrame.mk(f.base, lcons (CoreBranch.mk(f.cond, c.cur)) f.done, f.cond, true)) rest, c.insts)
+    }
+}
+
+/// Close the innermost when chain: merge branches into nested eMux (RAW branch
+/// conditions; nesting supplies negation). Without otherwise the base map is
+/// the implicit else branch (an unset target stays absent -> lowering rejects).
+def coreCloseWhenBranch(c: CoreCtl, f: CoreFrame, rest: List[CoreFrame]): CoreCtl = match f.isDefault {
+    case true => CoreCtl.mk(true, c.sigs, coreFoldBranches f.done c.cur, rest, c.insts)
+    case false => CoreCtl.mk(true, c.sigs,
+        coreFoldBranches f.done (coreMergeMaps f.cond c.cur f.base), rest, c.insts)
+}
+
+def coreWhenEnd(c: CoreCtl): CoreCtl = match c.supported {
+    case false => c
+    case true => match c.frames {
+        case lnil => c
+        case lcons(f, rest) => coreCloseWhenBranch c f rest
+    }
+}
+
+def coreWhenBeginHook(cond: Expr): Unit = updateCoreCtl(c => coreWhenBegin c cond)
+def coreWhenElseHook(cond: Expr): Unit = updateCoreCtl(c => coreWhenElse c cond)
+def coreWhenOtherwiseHook(): Unit = updateCoreCtl(c => coreWhenOtherwise c)
+def coreWhenEndHook(): Unit = updateCoreCtl(c => coreWhenEnd c)
+// ---------- When context tracking ----------
+// Each assignment inside a when/elsewhen/otherwise scope is wrapped with a
+// when(cond, e, None) node whose cond is the assignment's FULL enable
+// condition:
+//   - nesting   : conditions from ALL active levels are AND-ed together
+//                 (`when a { when b { x := v } }`  →  cond = a && b)
+//   - elsewhen  : the branch condition is negated against all earlier
+//                 branches of the same chain
+//                 (`when c1 {...} elsewhen c2 {...}` → c2 && !c1)
+//   - otherwise : the negation of all branches of the chain
+//                 (when c1 {...} otherwise {...} → !c1)
+// Because every assignment carries its complete enable condition, the
+// generator emits independent `if (cond)` statements — no else-if chain
+// reconstruction, no source-order heuristics. The `when`-node body is always
+// a single assignment (createSignalExpr wraps one statement at a time).
+//
+// Per level, `notPrev` is the accumulated negation of all earlier branches
+// of the chain at that level (identity literal(1) when there are none).
+
+/// One active when-scope level. `whenActive(cond, notPrev)` holds the branch condition
+/// plus the accumulated negation of the chain's earlier branches (`literal(1)` when there
+/// are none); `whenOtherwise(notAll)` holds the negation of ALL branches of the chain.
+/// `levelCond` turns either into the level's effective enable.
+enum WhenState {
+    /// One open when level: its condition plus the negation of all outer conditions.
+    whenActive(cond: Expr, notPrev: Expr)
+    /// The trailing otherwise level: the negation of every when condition on the stack.
+    whenOtherwise(notAll: Expr)
+}
+
+/// The when-scope stack as a cons list: `whenStackPush(top, rest)` keeps the INNERMOST
+/// level at the head (whenBegin pushes, whenEnd pops). `wrapLevels` folds the whole stack
+/// into one enable condition, so a nested assignment carries its complete condition.
+enum WhenStack {
+    /// Base case: no when level is open.
+    whenStackEmpty
+    /// Stack cons: one open level on top of the remaining stack.
+    whenStackPush(top: WhenState, rest: WhenStack)
+}
+
+/// Simplify `cond && extra` — literal 1 is the boolean identity, so a bare
+/// first branch keeps a clean condition instead of `(c && 1)`.
+def andCond(cond: Expr, extra: Expr): Expr = match extra {
+    case literal(v) => match v {
+        case succ(zero) => cond
+        case _ => binary(cond, "&&", extra)
+    }
+    case _ => binary(cond, "&&", extra)
+}
+
+/// `notPrev && !prev` — the accumulated negation of branches (literal-1
+/// identity kept out of the emitted condition).
+def negatePrev(prev: Expr, notPrev: Expr): Expr = match notPrev {
+    case literal(v) => match v {
+        case succ(zero) => unary("!", prev)
+        case _ => binary(notPrev, "&&", unary("!", prev))
+    }
+    case _ => binary(notPrev, "&&", unary("!", prev))
+}
+
+/// Creates the `WhenStack` mutable global seeded with `whenStackEmpty`, so a later
+/// `get_global` cannot panic. DEAD CODE: nothing in src/, examples/ or tests/ calls it —
+/// the module/blackbox macro prologues do their own `create_global("WhenStack", ...)`.
+def initWhenStack(): Unit =
+    let dummy = create_global("WhenStack", whenStackEmpty);
+    unit
+
+/// Enters a `when` branch: pushes `whenActive(cond, literal(1))`, where `literal(1)` means
+/// "no earlier branch negated yet" and is the identity that `andCond`/`negatePrev` drop.
+/// Paired with `whenEnd`; called by the `when`/`switch` macro arms and by the `when*`
+/// helpers throughout the HDL prelude.
+def whenBegin(cond: Expr): Unit =
+    let _ = coreWhenBeginHook(cond);
+    let state = whenActive(cond, literal(1));
+    let dummy = change_mutable_default("WhenStack", x => whenStackPush(state, x), whenStackPush(state, whenStackEmpty));
+    unit
+
+/// Pops the innermost level, or leaves an empty stack alone — one pop per when-chain,
+/// after the last branch. `dummy` is unused: the argument exists only to sequence the call
+/// inside the generated let chain.
+def whenEnd(dummy: Unit): Unit =
+    let _ = coreWhenEndHook();
+    let d = dummy;
+    let d2 = change_mutable("WhenStack", x => match x {
+        case whenStackEmpty => x
+        case whenStackPush(_, rest) => rest
+    });
+    unit
+
+/// Enters an `elsewhen` branch: replaces the level's top with `whenActive(cond,
+/// negatePrev(prev, notPrev))`, folding the previous branch's condition into `notPrev`, so
+/// the effective enable becomes `cond && !prev && !prev2 ...`. On an empty stack it pushes
+/// a fresh level; on top of a `whenOtherwise` level it restarts `notPrev` at `literal(1)`.
+def whenElseBegin(cond: Expr): Unit =
+    let _ = coreWhenElseHook(cond);
+    let d2 = change_mutable("WhenStack", x => match x {
+        case whenStackEmpty => whenStackPush(whenActive(cond, literal(1)), whenStackEmpty)
+        case whenStackPush(top, rest) => match top {
+            case whenActive(prev, notPrev) =>
+                whenStackPush(whenActive(cond, negatePrev(prev, notPrev)), rest)
+            case whenOtherwise(_) =>
+                whenStackPush(whenActive(cond, literal(1)), rest)
+        }
+    });
+    unit
+
+/// Enters an `otherwise` branch: replaces the level's top with
+/// `whenOtherwise(negatePrev(prev, notPrev))`, i.e. the negation of every earlier branch.
+/// On an empty stack it pushes `whenOtherwise(literal(1))` (an unconditional else), and if
+/// the top already is `whenOtherwise` the stack is left untouched. `dummy` is unused.
+def whenOtherwiseBegin(dummy: Unit): Unit =
+    let _ = coreWhenOtherwiseHook();
+    let d = dummy;
+    let d2 = change_mutable("WhenStack", x => match x {
+        case whenStackEmpty => whenStackPush(whenOtherwise(literal(1)), whenStackEmpty)
+        case whenStackPush(top, rest) => match top {
+            case whenActive(prev, notPrev) =>
+                whenStackPush(whenOtherwise(negatePrev(prev, notPrev)), rest)
+            case whenOtherwise(_) => x
+        }
+    });
+    unit
+
+// The effective enable condition of one stack level.
+/// Effective enable of one stack level: `andCond(cond, notPrev)` for a `whenActive` level
+/// (folds in the accumulated branch negation, dropping the literal-1 identity) and `notAll`
+/// verbatim for a `whenOtherwise` level.
+def levelCond(state: WhenState): Expr = match state {
+    case whenActive(cond, notPrev) => andCond(cond, notPrev)
+    case whenOtherwise(notAll) => notAll
+}
+
+// AND together the effective conditions of ALL active levels (outer→inner).
+/// Folds `levelCond` over every active level into one `Option[Expr]`, starting from `acc`
+/// (callers pass `None`) and ANDing each level with `andCond`. The stack head is the
+/// INNERMOST level, so the fold visits innermost first and the emitted conjunction reads
+/// `inner && ... && outer`; it returns `None` only for an empty stack.
+def wrapLevels(stack: WhenStack, acc: Option[Expr]): Option[Expr] = match stack {
+    case whenStackEmpty => acc
+    case whenStackPush(state, rest) =>
+        let c = levelCond(state);
+        let newAcc = match acc {
+            case None => Some(c)
+            case Some(a) => Some(andCond(a, c))
+        };
+        wrapLevels(rest, newAcc)
+}
+
+/// Wraps `e` in `when(cond, e, None)` with the single folded condition from `wrapLevels`
+/// when the stack is non-empty; an empty stack (or a `None` fold) returns `e` unchanged.
+/// Each wrapped body is exactly one statement, so codegen never reconstructs else-if chains.
+def wrapWithWhenContext(stack: WhenStack, e: Expr): Expr = match stack {
+    case whenStackEmpty => e
+    case whenStackPush(_, _) => match wrapLevels(stack, None) {
+        case None => e
+        case Some(c) => when(c, e, None)
+    }
+}
+
+/// Reads the `WhenStack` global after an ensure-exists `change_mutable_default` (`get_global`
+/// panics on a missing key) and wraps `e` with the current when context. Used by
+/// `createSignalExpr`'s default arm and by `addSignalAssignment`.
+def addWhenContext(e: Expr): Expr =
+    let ws_init = change_mutable_default("WhenStack", x => x, whenStackEmpty);
+    let ws = get_global("WhenStack");
+    wrapWithWhenContext(ws, e)
+
+// Helper used by signal creation and assignment to insert expr into module.
+// Signal declarations (create/createIn/createOut) are added directly without when context.
+// Only assignments (assign) are conditionally wrapped via addWhenContext.
+/// The funnel through which elaboration records an `Expr` in the `ModuleTree`; `name` is
+/// the signal name (normally `loopName(bn.name)`). The declaration arms (`create*`,
+/// `create*Width`, the SInt and `createReg*`/`createOutReg*` families, `createMem`) append
+/// the node directly with no when context; `instance`/`instanceWithPorts` append it under
+/// the name `""`; `literal`, `sizedLiteral`, `mux`, `bitsel`, `partsel`, `subSignal` and
+/// `memRead` are pure expressions and are NOT recorded at all.
+/// Every remaining node — assignments, `when`/`switch`/`block`/`nop`, `memWrite`,
+/// `assertExpr(Cd)`, `bbMarkerExpr` and the four `*Cd` register-declaration variants, which
+/// have no explicit arm — falls into the default arm and is wrapped by `addWhenContext`
+/// before being appended.
+def createSignalExpr(name: String, e: Expr): Expr =
+    let _ = coreRecord(e);
+    match e {
+        case create(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createIn(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createOut(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createInOut(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createInWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createOutWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createInOutWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createReg(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createRegWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createRegWidthInit(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createOutReg(_) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createOutRegWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createOutRegWidthInit(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntOutRegWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntOutRegWidthInit(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntInWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntOutWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntInOutWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntRegWidth(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case createSIntRegWidthInit(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case literal(_) =>
+            e
+        case sizedLiteral(_, _) =>
+            e
+        case mux(_, _, _) =>
+            e
+        case bitsel(_, _) =>
+            e
+        case partsel(_, _, _) =>
+            e
+        case instance(_, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, "", e));
+            e
+        case instanceWithPorts(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, "", e));
+            e
+        case subSignal(_, _) =>
+            e
+        case createMem(_, _, _) =>
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, e));
+            e
+        case memRead(_, _) =>
+            e
+        case _ =>
+            let wrapped = addWhenContext(e);
+            let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, name, wrapped));
+            e
+    }
+
+// Check if an Expr tree contains any regAssign (for proper when/clocked codegen)
+/// True when a statement has to go into a clocked `always` block: `regAssign`/`regAssignCd`
+/// and `memWrite` are true, `when` recurses into body then else-body, and `block` into head
+/// then tail. The walk is deliberately shallow — `mux`, `bitsel`, `partsel`, `createMem` and
+/// `memRead` return false without recursing and every other constructor falls through to
+/// false. hdl-verilog uses it to route a statement to the clocked always vs a plain assign.
+def hasRegAssign(e: Expr): Boolean = match e {
+    case regAssign(_, _) => true
+    case regAssignCd(_, _, _) => true
+    case when(_, body, elseBody) =>
+        let b = hasRegAssign(body);
+        match b {
+            case true => true
+            case false => match elseBody {
+                case None => false
+                case Some(eb) => hasRegAssign(eb)
+            }
+        }
+    case block(head, tail) =>
+        let h = hasRegAssign(head);
+        match h {
+            case true => true
+            case false => hasRegAssign(tail)
+        }
+    case bitsel(_, _) => false
+    case partsel(_, _, _) => false
+    case instance(_, _) => false
+    case subSignal(_, _) => false
+    case mux(_, _, _) => false
+    case createMem(_, _, _) => false
+    case memRead(_, _) => false
+    case memWrite(_, _, _, _) => true
+    case _ => false
+}
+
+// ---------- Reset value tracking (embedded in Expr via create*RegWidthInit variants) ----------
+// Reset init values are stored directly in Expr variants (createRegWidthInit,
+// createSIntRegWidthInit). This avoids global state pattern-matching issues.
+// The following functions query a module's expressions for regs-with-reset:
+
+/// True iff the module's `expr` vector holds any register declaration carrying a reset
+/// value (`createRegWidthInit`, `createRegWidthInitCd`, `createSIntRegWidthInit`,
+/// `createOutRegWidthInit`, `createSIntOutRegWidthInit`); recursion consumes the Vec tail.
+/// DEAD CODE: no caller in src/ — hdl-verilog uses `collectInitLinesCd` instead. It also
+/// omits `createSIntRegWidthInitCd`, which `collectInitLines` below does handle.
+def hasInitRegs[ne: Nat](es: Vec[Expr] ne): Boolean = match es {
+    case nil => false
+    case cons(e, tail) => match e {
+        case createRegWidthInit(_, _, _) => true
+        case createRegWidthInitCd(_, _, _, _) => true
+        case createSIntRegWidthInit(_, _, _) => true
+        case createOutRegWidthInit(_, _, _) => true
+        case createSIntOutRegWidthInit(_, _, _) => true
+        case _ => hasInitRegs tail
+    }
+}
+
+/// Convert reset init value to Verilog literal string.
+/// Only literal(Nat) is supported; all other values default to "0".
+/// Uses the Rust builtin nat_to_dec directly (the natToDec wrapper is in hdl-verilog.typort)
+def verilogLiteral(e: Expr): String = match e {
+    case literal(v) => nat_to_dec(v)
+    case _ => "0"
+}
+
+/// Reset-branch body lines for the module's registers that carry a reset value, in Vec
+/// order: `    <name> <= <verilogLiteral(initVal)>;` for each of the six `*Init` variants
+/// (including `createSIntRegWidthInitCd`); non-init nodes are skipped and the recursion
+/// consumes the Vec tail. DEAD CODE: no caller in src/ — hdl-verilog's `collectInitLinesCd`
+/// supersedes it.
+def collectInitLines[ne: Nat](es: Vec[Expr] ne): List[String] = match es {
+    case nil => lnil
+    case cons(e, tail) => match e {
+        case createRegWidthInit(name, _, initVal) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case createRegWidthInitCd(name, _, initVal, _) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case createSIntRegWidthInitCd(name, _, initVal, _) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case createSIntRegWidthInit(name, _, initVal) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case createOutRegWidthInit(name, _, initVal) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case createSIntOutRegWidthInit(name, _, initVal) =>
+            lcons ("    " + name + " <= " + verilogLiteral(initVal) + ";") (collectInitLines tail)
+        case _ => collectInitLines tail
+    }
+}
+
+/// Add a signal assignment to the module.
+/// Creates assign(lhs, rhs) and appends to the module global via addWhenContext.
+def addSignalAssignment(lhs: Expr, rhs: Expr): Unit =
+    let assignment = assign(lhs, rhs);
+    let wrapped = addWhenContext(assignment);
+    let d = change_mutable("ModuleTree", x => addExprToModuleHelper(x.num, x.data, "", wrapped));
+    unit
+
+/// Create a sub-module instance in the current module.
+/// Called at the call-site of a sub-module mk() function.
+def mkInstance(instName: String, moduleName: String): Unit =
+    let dummy = createSignalExpr("", instance(instName, moduleName));
+    unit
+
+// ── Stack-style module scaffolding ──
+// Replace the module macro's six hand-written bindings
+// (_init/_ws/_prev/_creat/module_result/_restore) with named helpers.
+// Semantics preserved from the old scaffold:
+//   - ALL module-body side effects stay inside ONE class field's let chain
+//     (check-time evaluation evaluates let-bound values ~3x; concentrating the
+//     chain in a single field plus push/pop restore keeps the global tree
+//     clean — see docs/module-redesign-analysis.md §2).
+//   - The macro saves the pre-push tree (`_prev`), and restores it after the
+//     body (idempotent pair: check-time evaluations cancel out).
+//   - WhenStack is reset per module, like the old `_ws` binding.
+// NOTE: tree reads happen inside change_mutable lambdas — the lambda
+// parameter's type normalizes on field access, so `x.data` works there,
+// while a `get_global` result read directly would not type-check (its
+// inferred type stays `string_to_global_type "ModuleTree"`).
+// NOTE: the ModuleDef push (old `_creat` binding) is emitted INLINE by the
+// macro with constant `0 + 1` / `nil` — never re-derive it from the lambda
+// parameter (`x.num + 1` / `:: x.data`). GADT-indexed fields keep the
+// parameter reference STUCK in the tree's type indices, so every later
+// field access forces the growing stuck chain: O(n²) (measured 2s → 187s
+// on 02-arithmetic; see docs/module-redesign-analysis.md §perf).
+
+/// Record a sub-module instance in the PARENT module, but only when one
+/// exists (the tree after the module body's restore holds the parent's
+/// ModuleDefs). Top-level creates (no parent) drop the instance — a bare
+/// `M.create` at top level must not leave a phantom instance line in the
+/// global tree.
+def addInstanceIfParent[num: Nat](data: Vec[ModuleDef] num, instName: String, moduleName: String): ModuleTree = match data {
+    case nil => ModuleTree.mk(num, nil)
+    case cons(_, _) => addExprToModuleHelper(num, data, "", instance(instName, moduleName))
+}
+
+/// Records the instance in the PARENT module by reading the current `ModuleTree` global
+/// (`x.data`) inside `change_mutable`, so it must run after the child module restored the
+/// parent tree; at top level that vector is empty and `addInstanceIfParent` drops the
+/// instance. Called by the module/blackbox macros at the end of a nested `create`.
+def mkInstanceIfParent(instName: String, moduleName: String): Unit =
+    let d = change_mutable("ModuleTree", x => addInstanceIfParent(x.data, instName, moduleName));
+    unit
+
+/// Create a sub-module instance with explicit port connections.
+/// ports format: ".portA(signalA), .portB(signalB)"
+def mkInstancePorts(instName: String, moduleName: String, ports: String): Unit =
+    let dummy = createSignalExpr("", instanceWithPorts(instName, moduleName, ports));
+    unit
+
+// Extract the first ModuleDef from a module struct
+/// The head (current) ModuleDef of a tree's def vector; for an empty vector it returns the
+/// sentinel `ModuleDef.mk("", defaultClockDomain, 0, nil)`, whose empty name is what
+/// `registerModuleTree` and hdl-check use to skip empty trees.
+def headModuleDef[v: Nat](data: Vec[ModuleDef] v): ModuleDef = match data {
+    case nil => ModuleDef.mk("", defaultClockDomain, 0, nil, emptyCoreCtl)
+    case cons(first, _) => first
+}
+
+/// The register declarations of the module currently under construction — the
+/// `ModuleTree` head. Read-only on purpose (`get_global_default`, NOT the
+/// ensure-exists `change_mutable_default` form): `pickAssign`'s arm lets are
+/// evaluated at declaration-check time, and a write there would corrupt the
+/// design-level ModuleTree. With no module in progress the tree is empty and no
+/// name is found.
+def currentModuleRegNames(): List[String] =
+    let t = get_global_default("ModuleTree", ModuleTree.mk(0, nil));
+    let md = headModuleDef(t.data);
+    regDeclNames md.expr
+
+/// Is the Expr a register target?  Declaration shapes answer syntactically
+/// (`isRegDeclLeaf`); a typed-core LVALUE shape (`r.slice[3,0]`, `r[0]`,
+/// `r.asSInt`) recovers its BASE signal name (`tExprBaseName`) and asks whether
+/// the current module declared it as a register. That is what keeps `r.slice[3,0]
+/// := x` a REGISTER LOAD instead of a continuous `assign` to a reg (illegal
+/// Verilog; IEEE 1364 allows only nets on a continuous-assign LHS). Called at
+/// elaboration time (`pickAssign` / `driveExpr`), so the ModuleTree head IS the
+/// module being built; hdl-verilog's codegen uses `isRegExprIn` with the printed
+/// def's own list instead (`tExprViewName` renders lvalues, `tExprBaseName`
+/// classifies them).
+def isRegExpr(e: Expr): Boolean = match e {
+    case tcore(box) => match coreBoxBaseName box {
+        case Some(n) => strInList(n, currentModuleRegNames())
+        case None => false
+    }
+    case bitsel(x, _) => isRegExpr(x)
+    case partsel(x, _, _) => isRegExpr(x)
+    case _ => isRegDeclLeaf e
+}
+
+// ---------- Design-wide module registry ----------
+// Every completed module body registers its head ModuleDef here (hooked in
+// registerModuleTree, called by checkModuleTreeAll at create-side pop),
+// deduped by name — first registration wins. A single ModuleTree does NOT
+// carry submodule definitions (each
+// module builds its own tree under the stack-style global; the manual
+// multi-module workaround is buildMultiTree in examples/hdl/09-hierarchy.typort),
+// so tools walk this registry to emit a self-contained design: designVL in
+// hdl-verilog.typort starts from a top tree and pulls transitively
+// instantiated defs from here. Known limitation: two instantiations of one
+// parametric module with different arguments (myAdder[8] / myAdder[16])
+// collide on the module name; the first registration is kept.
+
+/// The design-wide module table: completed module defs deduped by name with FIRST-WINS
+/// (`registerModuleTree`). A single ModuleTree does not carry submodule defs, so consumers
+/// such as hdl-verilog's `designVL` walk this registry to emit a self-contained design.
+struct ModuleRegistry {
+    /// Number of entries in the registry.
+    num: Nat
+    /// One body per instantiated module, parallel to the instance list.
+    defs: Vec[ModuleDef] num
+}
+
+/// Linear membership test over the registry's def list, comparing `md.name` with `str_eq`;
+/// recursion consumes the list tail and returns false at `nil`. Used by `registerModuleTree`
+/// to keep first-wins dedup.
+def registryContains[n: Nat](defs: Vec[ModuleDef] n, name: String): Boolean = match defs {
+    case nil => false
+    case cons(md, rest) => match str_eq(md.name, name) {
+        case true => true
+        case false => registryContains(rest, name)
+    }
+}
+
+// Register a completed module tree's head def (no-op for empty trees).
+/// Registers a completed tree's head def in the `ModuleRegistry` global: a no-op when the
+/// head name is `""` (empty tree) or when the name is already present (first registration
+/// wins), otherwise it prepends with `succ(x.num)`. Called by `checkModuleTreeAll` after the
+/// module check, so only checked defs enter the registry.
+def registerModuleTree(t: ModuleTree): Unit =
+    let md = headModuleDef(t.data);
+    match str_eq(md.name, "") {
+        case true => unit
+        case false =>
+            let _ = change_mutable_default("ModuleRegistry",
+                x => match registryContains(x.defs, md.name) {
+                    case true => x
+                    case false => ModuleRegistry.mk(succ(x.num), md :: x.defs)
+                },
+                ModuleRegistry.mk(succ(zero), md :: nil));
+            unit
+    }
+
+// ---------- BlackBox registry (docs/hdl-blackbox-sim-design.md §4) ----------
+// A vendor blackbox is declared with the `blackbox` macro (hdl-macros.typort):
+//   blackbox SyncRam[depth: Nat, w: Nat]
+//       generic WIDTH = w
+//       input clk = Bool
+//       output dout = UInt[w]
+//   { }
+// The expansion is the module macro's plain arm (same port factories, same
+// ModuleTree sandwich, same ModuleRegistry/self-check registration) plus two
+// blackbox-only side effects:
+//   1. each `generic K = v` line appends (K, v) to the mutable global
+//      "BlackBoxCtx" (CompatCD pattern: prologue reset, record-time read);
+//   2. before checkModuleTreeAll runs, bbRegisterLast upserts (name -> generics)
+//      into the mutable global "BlackBoxRegistry" (design-record use only —
+//      see the DEVIATION below; the actual blackbox dispatches read the
+//      DEDICATED bbMarkerExpr parameter markers, hdl-verilog/hdl-check):
+//      - hdl-check's runChecks gates the body rules via the pure marker
+//        predicate chkBbDefIsBlackBox (a blackbox has no body: HDL001/002/
+//        003/010-013/023 would all be false positives),
+//      - hdl-verilog emits the `ifndef-guarded empty stub and injects
+//        `#(.K(v))` at instantiation sites from the same markers.
+//
+// DEVIATION from §4.2 (fallback sanctioned by the design/task): ModuleDef does
+// NOT carry a `bb: Option[BlackBoxInfo]` field. That plan requires updating all
+// 7 ModuleDef.mk call sites, three of which sit inside the `module` macro arms
+// of hdl-macros.typort — a region whose ownership is restricted in this batch
+// (parallel module-macro prologue workstream). With the parallel registry the
+// ModuleDef arity stays untouched and every consumer reads the marker nodes or
+// the registry via the same ensure-exists + get_global pattern designVL
+// already uses for "ModuleRegistry".
+//
+// REGISTRATION SEMANTICS: LAST-WINS (hdl-macros.typort bbRegisterLast — same-
+// name entry dropped then re-prepended), NOT the FIRST-wins of
+// registerModuleTree. The class body is evaluated ~3x during the two-phase
+// check plus once more at create; check-round evaluations see NEUTRAL class
+// parameters, so first-wins would freeze the neutral generic values — last-
+// wins lets the final evaluation (the create, params ground) overwrite. Two
+// parameterizations of one blackbox name still collide on that entry (known
+// limitation, same as myAdder[8]/myAdder[16]; workaround = one declaration per
+// parameterization, setDefinitionName remains future work).
+//
+// HISTORY (P3 cleanup, 2026-09-27): the hdl-core-side registry writers/readers
+// (bbRegister, blackboxCtxTake, isBlackBoxName, bbGenericsOfName + their
+// helpers bbEntryIn/bbGensHelp) had NO remaining callers and were removed —
+// hdl-macros owns the registry writes (bbRegisterLast / bbCtxTakeGround, with
+// GROUND seeds: a polymorphic lnil in the global seed stalls List matches in
+// class-body evaluation contexts and poisons the mutable_map drain, lvl2ix),
+// and the check-side gate reads the bbMarkerExpr markers instead of the
+// registry (a get_global_default query is non-reducible in the class-body
+// check-evaluation context — it once silently skipped the five body rules for
+// ALL modules; docs/l13-typeclass-instance-nat-param-bug.md).
+
+/// A blackbox `generic K = v` value: `bbGenNat` for a Nat expression (the only form the
+/// macro exposes) or `bbGenStr` for a String literal, which has no macro syntax yet and is
+/// reachable only by calling `bbGenericAddStr` from a def directly.
+enum BbGenVal {
+    /// A generic parameter carrying a Nat value.
+    bbGenNat(v: Nat)
+    /// A generic parameter carrying a String value.
+    bbGenStr(s: String)
+}
+
+/// One recorded blackbox generic: the parameter key plus its `BbGenVal`. The key is what
+/// `bbGenKeyIn` dedups on, so a repeated `generic K` line keeps the first recorded value.
+struct BbGeneric {
+    /// Canonical key used to match a supplied generic against this one.
+    key: String
+    /// The generic value (a Nat or a String), per bbGenNat / bbGenStr.
+    val: BbGenVal
+}
+
+/// The generics of one blackbox declaration as a `List[BbGeneric]`. Built by the macro from
+/// `bbCtxTakeGround` and stored via `bbRegisterLast` — design-record use only, since codegen
+/// and the checker read the `bbMarkerExpr` nodes instead.
+struct BlackBoxInfo {
+    /// Generics declared by the blackbox, in declaration order.
+    generics: List[BbGeneric]
+}
+
+/// A `BlackBoxRegistry` row: the blackbox name paired with its `BlackBoxInfo`.
+struct BlackBoxEntry {
+    /// Generic parameter name as written in the blackbox header.
+    /// Blackbox module name.
+    name: String
+    /// Nested info for a sub-blackbox, when the entry instantiates one.
+    info: BlackBoxInfo
+}
+
+/// The design-wide blackbox table, written by hdl-macros' `bbRegisterLast` with LAST-WINS
+/// semantics (the same name is dropped then re-prepended), so the final create-time
+/// evaluation with ground parameters overwrites the neutral check-round values. No prelude
+/// reader remains (see the HISTORY note above); the name lives on for tools/tests.
+struct BlackBoxRegistry {
+    /// Instantiation entries recorded for this blackbox.
+    entries: List[BlackBoxEntry]
+}
+
+/// Per-create scratch cell for the generic statements of one blackbox body
+/// (the macro resets it in its prologue, CompatCD-style).
+struct BlackBoxCtx {
+    /// Generic values actually supplied by the instantiating site.
+    gens: List[BbGeneric]
+}
+
+/// Membership test of a generic key in the per-create list, compared with `str_eq`; the
+/// recursion consumes the list and returns false at `lnil`. Used by `bbCtxAdd` to keep the
+/// first value of a repeated key.
+def bbGenKeyIn(gs: List[BbGeneric], key: String): Boolean = match gs {
+    case lnil => false
+    case lcons(g, t) => match str_eq(g.key, key) {
+        case true => true
+        case false => bbGenKeyIn(t, key)
+    }
+}
+
+/// Records one generic in the `BlackBoxCtx` global after an ensure-exists seed, but only
+/// when the key is not already present (`bbGenKeyIn`), so the first `generic K = ...` wins;
+/// the new entry is prepended to `gens`. The blackbox macro resets the cell in its prologue.
+def bbCtxAdd(key: String, v: BbGenVal): Unit =
+    let _ = change_mutable_default("BlackBoxCtx", x => x, BlackBoxCtx.mk(lnil));
+    let _ = change_mutable("BlackBoxCtx", x => match bbGenKeyIn(x.gens, key) {
+        case true => x
+        case false => BlackBoxCtx.mk(lcons (BbGeneric.mk(key, v)) (x.gens))
+    });
+    unit
+
+/// The macro-facing entry point for `generic K = <Nat expr>`; delegates to `bbCtxAdd` with
+/// `bbGenNat v`. Emitted once per generic line by the `blackbox` macro expansion.
+def bbGenericAddNat(key: String, v: Nat): Unit = bbCtxAdd(key, bbGenNat(v))
+
+/// String-generic counterpart of `bbGenericAddNat`. DEAD CODE today: the blackbox macro
+/// only emits `bbGenericAddNat` (String generics have no macro syntax yet), so nothing in
+/// src/, examples/ or tests/ calls this.
+def bbGenericAddStr(key: String, s: String): Unit = bbCtxAdd(key, bbGenStr(s))
+
+// (blackboxCtxTake — read-and-clear the per-create generic list — was removed
+// as dead code: hdl-macros' ground-seed bbCtxTakeGround is the one the
+// blackbox macro uses, see the HISTORY note above.)
+
+// ---------- Verilog-compat: combinational-always context ----------
+// `always @(*)` in a Verilog-compat module wraps its statements in
+// combBegin()/combEnd() (a depth counter in a mutable global, WhenStack
+// style). While the depth is nonzero, `:=` on a REG picks a plain assign
+// instead of a clocked regAssign (pickAssign below) — Verilog's
+// "reg driven combinationally" idiom. Outside a compat module the global
+// never exists and combDepth() reads as zero, so behavior is unchanged.
+// NOTE: a mutable global's name must be an existing TYPE name
+// (string_to_global_type resolves it by name), hence the wrapper structs;
+// and change_mutable_default returns Unit — reads go through get_global
+// after an ensure-exists call.
+// Lives in hdl-core (the first HDL prelude file) because hdl-types' `:=`
+// implementations call pickAssign.
+
+/// The `always @(*)` nesting depth counter. It is a struct because a mutable global's name
+/// must be an existing type name; zero means "not inside always @(*)" and `pickAssign`
+/// reads it through `combDepth`.
+struct CombCtx {
+    /// Instantiation nesting depth, used to keep generated names unique.
+    depth: Nat
+}
+
+/// Current `always @(*)` nesting depth, read after an ensure-exists so a missing global
+/// reads as zero instead of panicking (`get_global` panics on a missing key). `pickAssign`
+/// treats a nonzero depth as "drive the reg combinationally".
+/// (The explicit `Unit` parameter is deliberate: the L13a engine caches parameterless
+/// defs as eager values, so a mutating helper must be a real function and called as
+/// `combDepth(unit)` / `combBegin(unit)` / `combEnd(unit)`.)
+def combDepth(_u: Unit): Nat =
+    let _ = change_mutable_default("CombCtx", x => x, CombCtx.mk(zero));
+    (get_global("CombCtx")).depth
+
+/// Increments the `always @(*)` depth. The Verilog-compat macro calls it around the body of
+/// `always @(*)` / `always @*`; while the depth is nonzero a reg `:=` becomes a plain assign
+/// plus an HDV002 check issue.
+def combBegin(_u: Unit): Unit =
+    let _ = change_mutable("CombCtx", x => CombCtx.mk(succ(x.depth)));
+    unit
+
+/// Decrements the `always @(*)` depth, saturating at zero (`zero` stays `zero`), so an
+/// unbalanced extra call cannot underflow the Nat. Closes the region opened by `combBegin`.
+def combEnd(_u: Unit): Unit =
+    let _ = change_mutable("CombCtx", x => match x.depth {
+        case zero => CombCtx.mk(zero)
+        case succ(n) => CombCtx.mk(n)
+    });
+    unit
+
+/// `:=` dispatch shared by every Data implementation: a reg LHS becomes a
+/// clocked regAssign — EXCEPT inside an always @(*) context (Verilog compat),
+/// where the reg is driven combinationally and an HDV002 check issue is
+/// reported. Non-reg LHS is always a plain assign.
+def pickAssign(lhs: Expr, rhs: Expr): Expr = match isRegExpr(lhs) {
+    case true => match combDepth(unit) {
+        case zero => regAssign(lhs, rhs)
+        case succ(_) =>
+            // Pure read with fallback: declaration-time check evaluates this
+            // arm's lets for their types, and `change_mutable_default` here
+            // would WRITE the design-level ModuleTree global during the
+            // prelude load (L13's match/let check evaluates let values),
+            // corrupting every later module chain's _prev/_res.  The
+            // read-only variant degrades to the empty tree (module name "")
+            // when no module is in progress, exactly like the old comment said.
+            let mname = headModuleDef((get_global_default("ModuleTree", ModuleTree.mk(0, nil))).data).name;
+            let _ = report_check_issue("HDV002", mname, "reg", "reg assigned inside always @(*) - driven combinationally (Verilog-compat)");
+            assign(lhs, rhs)
+    }
+    case false => assign(lhs, rhs)
+}
+
+// ============================================================
+//  Area — SpinalHDL 语义：逻辑分组，不产生额外层次。
+//  模块内用于组织代码（信号声明/赋值），不影响 Verilog 结构。
+// ============================================================
+
+/// Runs `body` immediately with `unit` and returns its result: a pure grouping construct
+/// that adds no hierarchy, mirroring SpinalHDL's `Area`. Because it is a plain function,
+/// everything the body elaborates lands in the enclosing module — the L13 legacy test
+/// `test_hdl_area` asserts the assign appears and no `module Area` is emitted.
+def Area[T: Type 0](body: Unit -> T): T = body(unit)
+
+// ============================================================
+//  HDL for 循环（编译期展开，方案 A）
+//  for i in 0 until 4 { ... }  →  rangeFor(0 until 4, i => { ... })，
+//  在 module 实例化（elaboration）时逐迭代调用 body；i 是具体 Nat 值，
+//  可驱动位宽参数化（UInt[i + 1]）与静态索引。
+// ============================================================
+
+/// `0 until 4` 的产物：半开区间 [lo, hi)。
+struct Range {
+    /// Inclusive lower bound of the range.
+    lo: Nat
+    /// Exclusive upper bound of the range (`0 until 4` is lo=0, hi=4).
+    hi: Nat
+}
+
+/// `lo until hi` sugar: the `impl ... for Nat` builds `Range.mk(this, hi)`, a half-open
+/// interval. Its consumer is the `for i in a until b { ... }` macro arm, which expands to
+/// `rangeFor(a until b, i => ...)` (also used directly in examples/hdl/08-control-flow).
+trait RangeSyntax {
+    /// Build the half-open range [lo, hi) for an HDL for-loop.
+    def until(hi: Nat): Range
+}
+
+impl RangeSyntax for Nat {
+    def until(hi: Nat): Range = Range.mk(this, hi)
+}
+
+// ---------- 循环索引栈（全局，支持嵌套） ----------
+// 每迭代 push 当前索引、迭代尾 pop；loopName 用栈内索引拼 `x_i_j` 后缀
+// （嵌套时外层在前、内层在后）。全局单元格类型取自键名对应的 decl
+// （string_to_global_type），所以必须是一个真实类型（enum/struct）。
+// 注：这里用 create_global 兜底初始化 —— get_global 缺键会 panic。
+
+/// The loop-index stack behind the global `HdlLoopIdx`, a cons list with the INNERMOST loop
+/// index at the head: `genFrom` pushes its index per iteration and pops it at the iteration
+/// tail, so nested loops accumulate one frame per level.
+enum HdlLoopIdx {
+    /// Base case: no loop index is being carried.
+    hdlLoopIdxEmpty
+    /// Stack cons: the current loop index on top of the enclosing ones.
+    hdlLoopIdxCons(idx: Nat, rest: HdlLoopIdx)
+}
+
+/// Drops the head frame, returning `hdlLoopIdxEmpty` for an empty stack; `genFrom` calls it
+/// to pop the index it pushed for the current iteration.
+def loopStackTail(xs: HdlLoopIdx): HdlLoopIdx = match xs {
+    case hdlLoopIdxEmpty => hdlLoopIdxEmpty
+    case hdlLoopIdxCons(_, t) => t
+}
+
+/// Tail-recursive reverse of the index stack, driven by `xs` (the list) with the reversed
+/// prefix accumulated in `acc`. `loopName` calls it so the emitted suffix is outermost-first
+/// (`x_i_j`) even though the stack head is the innermost index.
+def loopStackReverse(xs: HdlLoopIdx, acc: HdlLoopIdx): HdlLoopIdx = match xs {
+    case hdlLoopIdxEmpty => acc
+    case hdlLoopIdxCons(n, rest) => loopStackReverse(rest, hdlLoopIdxCons(n, acc))
+}
+
+/// Renders a stack head-first: `nat_to_dec(n)` for a single frame, else `n_<rest>` with the
+/// indices joined by `_`. On the raw stack that is innermost-first; `loopName` reverses
+/// first to get the outer-first suffix.
+def loopStackName(xs: HdlLoopIdx): String = match xs {
+    case hdlLoopIdxEmpty => ""
+    case hdlLoopIdxCons(n, hdlLoopIdxEmpty) => nat_to_dec(n)
+    case hdlLoopIdxCons(n, rest) => string_concat(nat_to_dec(n), string_concat("_", loopStackName(rest)))
+}
+
+// 循环索引全局键的加载期建立（hdl-core 早于 hdl-signals/hdl-check 加载，
+// 而 def 检查会求值应用 → 本 def 在 prelude 加载时即完成 create_global
+// 副作用）。loopName 因此可以纯读，不必兜底写全局（见其注释）。
+/// A load-time side effect rather than a callable function: the def's body calls
+/// `create_global("HdlLoopIdx", hdlLoopIdxEmpty)`, and since def bodies are evaluated at
+/// declaration, the key exists as soon as hdl-core is loaded. lib.rs clears the mutable map
+/// afterwards, which is why `loopName` still carries its own ensure-exists fallback.
+def hdlLoopIdxGlobalInit = create_global("HdlLoopIdx", hdlLoopIdxEmpty)
+
+/// Names a loop-suffixed signal: returns `name` unchanged when the index stack is empty,
+/// otherwise `name_<outer>_<inner>` by reversing the stack and calling `loopStackName`.
+/// Starts with an ensure-exists fallback (`change_mutable_default`) because lib.rs clears
+/// the mutable map after the prelude load and `get_global` would panic on the missing key.
+def loopName(name: String): String =
+    // 纯读为主：键由 hdlLoopIdxGlobalInit 在加载期建立，module 宏 prologue
+    // 也会重置。但 lib.rs 在 prelude 加载后清空 mutable_map，普通 def 的
+    // 检查期求值（def 体在声明时就被求值）会走到这里——缺键时 get_global
+    // 会 panic。change_mutable_default 兜底：缺键则置空栈（与 prologue
+    // 语义一致），有键则原样保留；genFrom 的 succ 分支体在 prelude 加载
+    // 期类型检查中就被求值，留下 Rigid 索引的脏栈帧——nat_to_dec 把
+    // Rigid 渲染成 0，旧版「读前先 create_global 清空」只是恰好掩盖了这一点。
+    let _ = change_mutable_default("HdlLoopIdx", xs => xs, hdlLoopIdxEmpty);
+    let xs = get_global("HdlLoopIdx");
+    match xs {
+        case hdlLoopIdxEmpty => name
+        case hdlLoopIdxCons(_, _) => string_concat(name, string_concat("_", loopStackName(loopStackReverse(xs, hdlLoopIdxEmpty))))
+    }
+
+// 从 cur 起迭代 k 次（升序：f cur, f (cur+1), ..., f (cur+k-1)）。
+/// Iterates `k` times ascending from `cur` — `f cur`, `f (cur+1)`, ..., `f (cur+k-1)` — and
+/// is driven by `k`: each step matches `succ(m)` and recurses with `m` and
+/// `nat_add(cur, 1)`, so `zero` runs no iteration. Around each call it pushes `cur` on the
+/// `HdlLoopIdx` stack and pops it after, so `loopName` sees the full nesting.
+def genFrom(cur: Nat, k: Nat, f: Nat -> Unit): Unit = match k {
+    case zero => unit
+    case succ(m) =>
+        let _ = change_mutable_default("HdlLoopIdx", xs => hdlLoopIdxCons(cur, xs), hdlLoopIdxCons(cur, hdlLoopIdxEmpty));
+        let _ = f cur;
+        let _ = change_mutable_default("HdlLoopIdx", xs => loopStackTail(xs), hdlLoopIdxEmpty);
+        genFrom(nat_add(cur, 1), m, f)
+}
+
+/// `for i in lo until hi`: runs `genFrom(lo, nat_sub(hi, lo), f)`, so `hi` is exclusive and
+/// an empty or reversed interval runs zero iterations (`nat_sub` saturates at zero).
+def rangeFor2(lo: Nat, hi: Nat, f: Nat -> Unit): Unit =
+    genFrom(lo, nat_sub(hi, lo), f)
+
+/// `rangeFor` on a `Range` value: forwards `r.lo` and `nat_sub(r.hi, r.lo)` to `genFrom` —
+/// the form the `for ... until ...` macro arm expands to, with `hi` exclusive.
+def rangeFor(r: Range, f: Nat -> Unit): Unit =
+    genFrom(r.lo, nat_sub(r.hi, r.lo), f)

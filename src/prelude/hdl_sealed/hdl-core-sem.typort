@@ -1,0 +1,1359 @@
+// ============================================================
+// HDL typed core semantics (S2c): generic typed combinational modules
+// with structured when lowering, generic over HType.
+//
+// ModuleDef.core (hdl-core.typort) is populated by builder hooks:
+//   - declarations via createSignalExpr (Bool; signed width -> hSInt w;
+//     unsigned width -> raw hBits w because legacy Expr does not distinguish
+//     UInt from Bits; UInt-arithmetic kind tracking comes with typed operators);
+//   - assignments via coreRecordStmt: look up the declared signal's HType and
+//     convert the RHS with toCore[ty];
+//   - when begin/else/otherwise/end -> nested eMux merged branch maps using
+//     the RAW branch conditions.
+// Anything outside the slice flips sticky supported=false. lowerCombCore only
+// validates the resulting state and returns None unless it is a well-formed
+// acyclic combinational core with def types matching declared signal types.
+// ============================================================
+
+// ============================================================
+// S3-A contract layer: Satisfies/Verified over generic CombCore.
+// A spec is a predicate on a core and an arbitrary input environment;
+// Satisfies core spec quantifies over all environments, and Verified
+// packages a core with its proof. Verified's spec parameter is bracketed
+// (Type 1 spec; Verified[s] itself is Type 0 for a fixed s).
+// ============================================================
+
+/// Type-indexed input environment shared by denotation and contracts.
+def CoreEnv: Type 0 = (t: HType) -> String -> HVal t
+
+/// A contract is a predicate on a core and all possible input environments.
+def CoreSpec: Type 1 = CombCore -> CoreEnv -> Type 0
+
+/// A core satisfies a spec when the spec holds for every environment.
+def Satisfies(core: CombCore, spec: CoreSpec): Type 0 =
+    (env: CoreEnv) -> spec core env
+
+/// A core together with a proof that it satisfies a fixed specification.
+struct Verified[spec: CoreSpec] {
+    core: CombCore
+    proof: Satisfies core spec
+}
+def coreDefsOfMap(map: List[CoreBind]): List[CoreDef] = match map {
+    case lnil => lnil
+    case lcons(b, t) => lcons (CoreDef.mk(b.name, b.ty, b.value)) (coreDefsOfMap t)
+}
+
+def coreFindSig(sigs: List[CoreSig], name: String): Option[CoreSig] = match sigs {
+    case lnil => None
+    case lcons(s, t) => match str_eq(s.name, name) {
+        case true => Some s
+        case false => coreFindSig(t, name)
+    }
+}
+
+def coreFindDef(defs: List[CoreDef], name: String): Option[CoreDef] = match defs {
+    case lnil => None
+    case lcons(d, t) => match str_eq(d.target, name) {
+        case true => Some d
+        case false => coreFindDef(t, name)
+    }
+}
+
+/// List of instances in a core: (instance name, child core, input connections).
+def coreInstFind(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Option[Tuple3[String, CombCore, List[CoreConn]]] = match insts {
+    case lnil => None
+    case lcons(c, t) => match str_eq(c._1, name) {
+        case true => Some c
+        case false => coreInstFind(t, name)
+    }
+}
+
+def coreInstNameCount(insts: List[Tuple3[String, CombCore, List[CoreConn]]], name: String): Nat = match insts {
+    case lnil => zero
+    case lcons(c, t) => match str_eq(c._1, name) {
+        case true => succ (coreInstNameCount(t, name))
+        case false => coreInstNameCount(t, name)
+    }
+}
+
+def coreConnFind(conns: List[CoreConn], name: String): Option[CoreConn] = match conns {
+    case lnil => None
+    case lcons(c, t) => match str_eq(c.port, name) {
+        case true => Some c
+        case false => coreConnFind(t, name)
+    }
+}
+
+def coreConnCount(conns: List[CoreConn], name: String): Nat = match conns {
+    case lnil => zero
+    case lcons(c, t) => match str_eq(c.port, name) {
+        case true => succ (coreConnCount(t, name))
+        case false => coreConnCount(t, name)
+    }
+}
+
+/// Facts collected from one typed core expression (used by hierarchy validation).
+struct CoreExprFacts {
+    instOK: Boolean
+    hasInstOut: Boolean
+    instNames: List[String]
+    varNames: List[String]
+}
+
+def coreFactsMerge(a: CoreExprFacts, b: CoreExprFacts): CoreExprFacts =
+    CoreExprFacts.mk((a.instOK && b.instOK), (a.hasInstOut || b.hasInstOut), list_append(a.instNames, b.instNames), list_append(a.varNames, b.varNames))
+
+/// Walk an expression: validate `eInstOut` against `core.insts` (must name a
+/// dOut child port with matching HType), collect instance names and eVar names.
+def coreExprFacts[t: HType](core: CombCore, e: TExpr t): CoreExprFacts = match e {
+    case eBool(_) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eBitsLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eUIntLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eSIntLit(_, _) => CoreExprFacts.mk(true, false, lnil, lnil)
+    case eVar(name) => CoreExprFacts.mk(true, false, lnil, lcons(name, lnil))
+    case eNot(a) => coreExprFacts core a
+    case eAnd(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eOr(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eXor(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eEq(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eNeq(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eUNot(a) => coreExprFacts core a
+    case eUBin(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eUCmp(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eRed(_, a) => coreExprFacts core a
+    case eBitSel(a, _) => coreExprFacts core a
+    case eSlice(a, _, _) => coreExprFacts core a
+    case eWord1(a) => coreExprFacts core a
+    case eConcat(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eResize(a, _) => coreExprFacts core a
+    case eShl(a, _) => coreExprFacts core a
+    case eShr(a, _) => coreExprFacts core a
+    case eShlVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eShrVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eSIntShl(a, _) => coreExprFacts core a
+    case eSIntShr(a, _) => coreExprFacts core a
+    case eSIntShlVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eSIntShrVar(a, amount) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core amount)
+    case eSIntNot(a) => coreExprFacts core a
+    case eSIntNeg(a) => coreExprFacts core a
+    case eSIntBin(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eSIntCmp(_, a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eSIntResize(a, _) => coreExprFacts core a
+    case eBitsToSInt(a) => coreExprFacts core a
+    case eSIntToBits(a) => coreExprFacts core a
+    case eUDiv(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eURem(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eSIntDiv(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eSIntRem(a, b) => coreFactsMerge (coreExprFacts core a) (coreExprFacts core b)
+    case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
+        case None => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+        case Some(ci) => match coreFindSig(ci._2.sigs, port) {
+            case None => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+            case Some(sig) => match sig.dir {
+                case dOut => match hTypeDecEq sig.ty t {
+                    case yes(_) => CoreExprFacts.mk(true, true, lcons(inst, lnil), lnil)
+                    case no(_) => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                }
+                case dIn => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                case dInOut => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+                case dInternal => CoreExprFacts.mk(false, true, lcons(inst, lnil), lnil)
+            }
+        }
+    }
+    case eMux(c, a, b) => coreFactsMerge (coreFactsMerge (coreExprFacts core c) (coreExprFacts core a)) (coreExprFacts core b)
+}
+
+def coreConnReads(conns: List[CoreConn]): List[String] = match conns {
+    case lnil => lnil
+    case lcons(c, t) => list_append(cirReads(c.value.expr, lnil), coreConnReads(t))
+}
+
+def coreInstNamesReads(core: CombCore, names: List[String]): List[String] = match names {
+    case lnil => lnil
+    case lcons(inst, rest) => match coreInstFind(core.insts, inst) {
+        case None => coreInstNamesReads(core, rest)
+        case Some(ci) => list_append(coreConnReads(ci._3), coreInstNamesReads(core, rest))
+    }
+}
+
+def corePendingOf[t: HType](core: CombCore, e: TExpr t): List[String] =
+    let f = coreExprFacts core e;
+    list_append(f.varNames, coreInstNamesReads(core, f.instNames))
+def coreCountDefs(defs: List[CoreDef], name: String): Nat = match defs {
+    case lnil => zero
+    case lcons(d, t) => match str_eq(d.target, name) {
+        case true => succ (coreCountDefs(t, name))
+        case false => coreCountDefs(t, name)
+    }
+}
+
+/// Every input has no def; every internal/output signal has exactly one def.
+def coreSigsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match sigs {
+    case lnil => true
+    case lcons(s, t) => match s.dir {
+        case dIn => match coreCountDefs(defs, s.name) {
+            case zero => coreSigsWellFormed(t, defs)
+            case succ(_) => false
+        }
+        // Declaration-only inout: a bidirectional port is driven from outside
+        // the module (or not at all), so it carries no core def.
+        case dInOut => match coreCountDefs(defs, s.name) {
+            case zero => coreSigsWellFormed(t, defs)
+            case succ(_) => false
+        }
+        case _ => match coreCountDefs(defs, s.name) {
+            case zero => false
+            case succ(zero) => coreSigsWellFormed(t, defs)
+            case succ(succ(_)) => false
+        }
+    }
+}
+
+/// Every def targets a declared, non-input signal.
+def coreDefsWellFormed(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreFindSig(sigs, d.target) {
+        case None => false
+        case Some(s) => match s.dir {
+            case dIn => false
+            case dInOut => false
+            case _ => coreDefsWellFormed(sigs, t)
+        }
+    }
+}
+
+/// Every def's type equals its target signal's declared type.
+def coreDefsTyped(sigs: List[CoreSig], defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreFindSig(sigs, d.target) {
+        case None => false
+        case Some(s) => match hTypeDecEq d.ty s.ty {
+            case yes(_) => coreDefsTyped(sigs, t)
+            case no(_) => false
+        }
+    }
+}
+
+def coreDefCount(defs: List[CoreDef]): Nat = match defs {
+    case lnil => zero
+    case lcons(_, t) => succ (coreDefCount t)
+}
+
+/// Does the RHS-reference closure of `pending` reach `target` within `fuel` steps?
+def coreReaches(defs: List[CoreDef], pending: List[String], target: String, fuel: Nat): Boolean = match fuel {
+    case zero => false
+    case succ(k) => match pending {
+        case lnil => false
+        case lcons(n, rest) => match str_eq(n, target) {
+            case true => true
+            case false => match coreFindDef(defs, n) {
+                case None => coreReaches(defs, rest, target, k)
+                case Some(d) => coreReaches(defs, list_append(cirReads(d.rhs, lnil), rest), target, k)
+            }
+        }
+    }
+}
+
+/// No signal def reaches itself through its RHS references (combinational DAG).
+def coreAcyclic(defs: List[CoreDef], fuel: Nat): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) => match coreReaches(defs, cirReads(d.rhs, lnil), d.target, fuel) {
+        case true => false
+        case false => coreAcyclic(t, fuel)
+    }
+}
+
+def coreNameDeclared(sigs: List[CoreSig], defs: List[CoreDef], name: String): Boolean =
+    match coreFindSig(sigs, name) {
+        case Some(_) => true
+        case None => match coreFindDef(defs, name) {
+            case Some(_) => true
+            case None => false
+        }
+    }
+
+def coreNamesDeclared(sigs: List[CoreSig], defs: List[CoreDef], names: List[String]): Boolean = match names {
+    case lnil => true
+    case lcons(n, rest) => match coreNameDeclared(sigs, defs, n) {
+        case true => coreNamesDeclared(sigs, defs, rest)
+        case false => false
+    }
+}
+
+/// Every eVar read in a def must be a declared signal or another def target.
+def coreDefsRefsDeclared(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let f = coreExprFacts core d.rhs;
+        match coreNamesDeclared(core.sigs, core.defs, f.varNames) {
+            case true => coreDefsRefsDeclared(core, t)
+            case false => false
+        }
+}
+
+def coreDefsInstOK(core: CombCore, defs: List[CoreDef]): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let f = coreExprFacts core d.rhs;
+        match f.instOK {
+            case true => coreDefsInstOK(core, t)
+            case false => false
+        }
+}
+
+def coreNameIn(xs: List[String], n: String): Boolean = match xs {
+    case lnil => false
+    case lcons(x, t) => match str_eq(x, n) {
+        case true => true
+        case false => coreNameIn t n
+    }
+}
+
+def coreExpandNames(core: CombCore, defs: List[CoreDef], names: List[String]): List[String] = match names {
+    case lnil => lnil
+    case lcons(n, rest) => match coreFindDef(defs, n) {
+        case None => coreExpandNames core defs rest
+        case Some(d) => list_append (corePendingOf core d.rhs) (coreExpandNames core defs rest)
+    }
+}
+
+/// One round expands every currently known name through its def (if any).
+def coreReachClosure(core: CombCore, defs: List[CoreDef], names: List[String], fuel: Nat): List[String] = match fuel {
+    case zero => names
+    case succ(k) =>
+        let more = coreExpandNames core defs names;
+        coreReachClosure core defs (list_append names more) k
+}
+
+/// Acyclic iff no def's target is reachable from that def's pending reads. Reachability
+/// is a bounded closure: with fuel = succ (#defs), every simple cycle (length <= #defs)
+/// is found by the last round; the previous per-name fuel debit missed instance cycles
+/// whose pending set had several input names before the target.
+def coreAcyclicC(core: CombCore, defs: List[CoreDef], fuel: Nat): Boolean = match defs {
+    case lnil => true
+    case lcons(d, t) =>
+        let reach = coreReachClosure core defs (corePendingOf core d.rhs) fuel;
+        match coreNameIn reach d.target {
+            case true => false
+            case false => coreAcyclicC core t fuel
+        }
+}
+def coreConnValueOK(core: CombCore, conn: CoreConn, sig: CoreSig): Boolean =
+    match hTypeDecEq conn.value.ty sig.ty {
+        case yes(_) =>
+            let f = coreExprFacts core conn.value.expr;
+            match f.hasInstOut {
+                case true => false
+                case false => coreNamesDeclared(core.sigs, core.defs, f.varNames)
+            }
+        case no(_) => false
+    }
+
+def coreSigConnOK(core: CombCore, sig: CoreSig, conns: List[CoreConn]): Boolean = match sig.dir {
+    case dIn => match coreConnCount(conns, sig.name) {
+        case succ(zero) => match coreConnFind(conns, sig.name) {
+            case None => false
+            case Some(conn) => coreConnValueOK(core, conn, sig)
+        }
+        case _ => false
+    }
+    // A child inout port cannot be connection-printed by this slice, so an
+    // instantiated child carrying one is not a valid core.
+    case dInOut => false
+    case dOut => true
+    case dInternal => true
+}
+
+def coreSigsConnsOK(core: CombCore, sigs: List[CoreSig], conns: List[CoreConn]): Boolean = match sigs {
+    case lnil => true
+    case lcons(s, t) => match coreSigConnOK(core, s, conns) {
+        case true => coreSigsConnsOK(core, t, conns)
+        case false => false
+    }
+}
+
+def coreConnTargetOK(sigs: List[CoreSig], conn: CoreConn): Boolean = match coreFindSig(sigs, conn.port) {
+    case None => false
+    case Some(sig) => match sig.dir {
+        case dIn => true
+        case dOut => false
+        case dInOut => false
+        case dInternal => false
+    }
+}
+
+def coreConnsTargetOK(sigs: List[CoreSig], conns: List[CoreConn]): Boolean = match conns {
+    case lnil => true
+    case lcons(c, t) => match coreConnTargetOK(sigs, c) {
+        case true => coreConnsTargetOK(sigs, t)
+        case false => false
+    }
+}
+
+def coreChildBasicOK(child: CombCore): Boolean = match coreSigsWellFormed(child.sigs, child.defs) {
+    case true => match coreDefsWellFormed(child.sigs, child.defs) {
+        case true => coreDefsTyped(child.sigs, child.defs)
+        case false => false
+    }
+    case false => false
+}
+
+def coreInstEntriesOK(core: CombCore, insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Boolean = match insts {
+    case lnil => true
+    case lcons(entry, rest) => match coreInstNameCount(core.insts, entry._1) {
+        case succ(zero) => match coreChildBasicOK entry._2 {
+            case true => match coreSigsConnsOK(core, entry._2.sigs, entry._3) {
+                case true => match coreConnsTargetOK(entry._2.sigs, entry._3) {
+                    case true => coreInstEntriesOK(core, rest)
+                    case false => false
+                }
+                case false => false
+            }
+            case false => false
+        }
+        case _ => false
+    }
+}
+
+def coreInstsWellFormed(core: CombCore): Boolean = coreInstEntriesOK(core, core.insts)
+
+/// Validate a prospective core (sigs/defs/insts) and return CombCore or None.
+def lowerValidatedCore(name: String, sigs: List[CoreSig], defs: List[CoreDef], insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Option[CombCore] =
+    let candidate: CombCore = CombCore.mk(name, sigs, defs, insts);
+    match coreSigsWellFormed sigs defs {
+        case true => match coreDefsWellFormed sigs defs {
+            case true => match coreDefsTyped sigs defs {
+                case true => match coreDefsRefsDeclared candidate defs {
+                    case true => match coreDefsInstOK candidate defs {
+                        case true => match coreInstsWellFormed candidate {
+                            case true => match coreAcyclicC(candidate, defs, succ (coreDefCount defs)) {
+                                case true => Some candidate
+                                case false => None
+                            }
+                            case false => None
+                        }
+                        case false => None
+                    }
+                    case false => None
+                }
+                case false => None
+            }
+            case false => None
+        }
+        case false => None
+    }
+
+def coreVecInstanceCount[n: Nat](es: Vec[Expr] n): Nat = match es {
+    case nil => zero
+    case cons(e, rest) => match e {
+        case instance(_, _) => succ (coreVecInstanceCount rest)
+        case _ => coreVecInstanceCount rest
+    }
+}
+
+def coreInstListLen(insts: List[Tuple3[String, CombCore, List[CoreConn]]]): Nat = match insts {
+    case lnil => zero
+    case lcons(_, t) => succ (coreInstListLen t)
+}
+
+def coreInstCountMatches(md: ModuleDef): Boolean =
+    match natDecEq (coreVecInstanceCount md.expr) (coreInstListLen md.core.insts) {
+        case yes(_) => true
+        case no(_) => false
+    }
+/// Validate the builder's core state and expose it as CombCore. Unsupported
+/// modules (sticky supported=false), unbalanced when frames, missing/duplicate
+/// drivers, input drivers, type mismatches, undeclared reads, bad instance
+/// connections and cycles (including instance dependency) all return None.
+def lowerCombCore(md: ModuleDef): Option[CombCore] = match md.core.supported {
+    case false => None
+    case true => match md.core.frames {
+        case lcons(_, _) => None
+        case lnil => match coreInstCountMatches md {
+            case true => lowerValidatedCore md.name md.core.sigs (coreDefsOfMap md.core.cur) md.core.insts
+            case false => None
+        }
+    }
+}
+/// Lower the head (current/top) module of a ModuleTree snapshot.
+def lowerTopTree(t: ModuleTree): Option[CombCore] = lowerCombCore (headModuleDef t.data)
+
+/// Normal module-macro hook: same instance node as mkInstanceIfParent, plus the
+/// child's validated CombCore snapshot taken from its own create-time _res tree.
+/// (The design-wide ModuleRegistry cannot be read here: after prelude load it
+/// carries a declaration-time entry whose name is an open level-0 value.)
+def mkInstanceIfParentCore(instName: String, moduleName: String, t: ModuleTree): Unit =
+    let d = change_mutable("ModuleTree", x => addInstanceIfParent(x.data, instName, moduleName));
+    match lowerTopTree t {
+        case None => updateCoreCtl(c => coreUnsupported c)
+        case Some(child) => updateCoreCtl(c => match coreInstFind(c.insts, instName) {
+            case Some(_) => coreUnsupported c
+            case None => CoreCtl.mk(c.supported, c.sigs, c.cur, c.frames, list_append(c.insts, lcons(Tuple3.mk(instName, child, lnil), lnil)))
+        })
+    }
+
+// ---------- denotation ----------
+
+// ---------- hierarchy query / helper types ----------
+
+enum CoreQuery(t: HType) {
+    qExpr[t: HType](e: TExpr t) -> CoreQuery t
+    qOut[t: HType](name: String) -> CoreQuery t
+}
+
+/// Callback used by coreInstEnvWith: evaluate an expression in a parent core/env.
+def CoreExprEval: Type 0 = (t: HType) -> CombCore -> CoreEnv -> TExpr t -> HVal t
+
+/// Evaluate one connection expression in the parent core/env at expected type t.
+def coreConnEval[t: HType](parent: CombCore, env: CoreEnv, conn: CoreConn, evalFn: CoreExprEval): HVal t =
+    match coreBoxAt[t] conn.value {
+        case Some(e) => evalFn t parent env e
+        case None => zeroVal t
+    }
+
+/// Build the child environment from parent env + child input connections.
+/// Connection expressions are evaluated in the parent (no eInstOut allowed there).
+def coreInstEnvWith(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, List[CoreConn]], evalFn: CoreExprEval): CoreEnv =
+    t => name => match coreFindSig(ci._2.sigs, name) {
+        case None => env t name
+        case Some(sig) => match sig.dir {
+            case dIn => match coreConnFind(ci._3, name) {
+                case None => zeroVal t
+                case Some(conn) => match hTypeDecEq sig.ty t {
+                    case yes(h) => castHVal[sig.ty, t] h (coreConnEval[sig.ty] parent env conn evalFn)
+                    case no(_) => zeroVal t
+                }
+            }
+            case dOut => env t name
+            case dInOut => env t name
+            case dInternal => env t name
+        }
+    }
+
+/// Generic evaluator with hierarchical eInstOut support. eVar first resolves an
+/// internal/def signal by recursively evaluating its equation; otherwise reads env.
+//#[trusted] recursion follows core defs and instance graph; lowerValidatedCore rejects cycles
+def coreEvalQuery[t: HType](core: CombCore, env: CoreEnv, q: CoreQuery t): HVal t =
+    match q {
+        case qExpr(e) =>
+    match e {
+        case eBool(b) => vBool b
+        case eBitsLit(w, bits) => vBits(w, bits)
+        case eUIntLit(w, bits) => vUInt(w, bits)
+        case eSIntLit(w, bits) => vSInt(w, bits)
+        case eVar(name) => match coreFindDef(core.defs, name) {
+            case None => env t name
+            case Some(d) => match hTypeDecEq d.ty t {
+                case yes(h) => castHVal[d.ty, t] h (coreEvalQuery core env (qExpr d.rhs))
+                case no(_) => env t name
+            }
+        }
+        case eNot(a) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => vBool x.not
+        }
+        case eAnd(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
+                case vBool(y) => vBool(x && y)
+            }
+        }
+        case eOr(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
+                case vBool(y) => vBool(x || y)
+            }
+        }
+        case eXor(a, b) => match coreEvalQuery core env (qExpr a) {
+            case vBool(x) => match coreEvalQuery core env (qExpr b) {
+                case vBool(y) => vBool(x ^ y)
+            }
+        }
+        case eEq(a, b) => vBool (hvalEq (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eNeq(a, b) => vBool ((hvalEq (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))).not)
+        case eUNot(a) => unotVal (coreEvalQuery core env (qExpr a))
+        case eUBin(op, a, b) => ubinVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eUCmp(op, a, b) => vBool (ucmpVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eRed(op, a) => redVal op (coreEvalQuery core env (qExpr a))
+        case eBitSel(a, idx) => match coreEvalQuery core env (qExpr a) {
+            case vBits(_, bits) => vBool (bitsBitAt bits idx)
+        }
+        case eSlice(a, hi, lo) => match coreEvalQuery core env (qExpr a) {
+            case vBits(_, bits) => vBits(((hi - lo) + 1), bitsSlice bits hi lo)
+        }
+        case eWord1(a) => word1Val (coreEvalQuery core env (qExpr a))
+        case eConcat(a, b) => concatVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eResize(a, w2) => match coreEvalQuery core env (qExpr a) {
+            case vBits(_, bits) => vBits(w2, resizeUBits bits w2)
+        }
+        case eShl(a, n) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => vBits(wa, shiftLeftBits bits n)
+        }
+        case eShr(a, n) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => vBits(wa, shiftRightBits bits n)
+        }
+        case eShlVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => match coreEvalQuery core env (qExpr amount) {
+                case vBits(_, abits) => vBits(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eShrVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vBits(wa, bits) => match coreEvalQuery core env (qExpr amount) {
+                case vBits(_, abits) => vBits(wa, shiftRightBitsVar bits abits)
+            }
+        }
+        case eSIntShl(a, n) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => vSInt(wa, shiftLeftBits bits n)
+        }
+        case eSIntShr(a, n) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => vSInt(wa, shiftRightArithBits bits n)
+        }
+        case eSIntShlVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => match coreEvalQuery core env (qExpr amount) {
+                case vBits(_, abits) => vSInt(wa, shiftLeftBitsVar bits abits)
+            }
+        }
+        case eSIntShrVar(a, amount) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => match coreEvalQuery core env (qExpr amount) {
+                case vBits(_, abits) => vSInt(wa, shiftRightArithBitsVar bits abits)
+            }
+        }
+        case eSIntNot(a) => match coreEvalQuery core env (qExpr a) {
+            case vSInt(wa, bits) => vSInt(wa, bitsNot bits)
+        }
+        case eSIntNeg(a) => snegVal (coreEvalQuery core env (qExpr a))
+        case eSIntBin(op, a, b) => sbinVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eSIntCmp(op, a, b) => vBool (scmpVal op (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b)))
+        case eSIntResize(a, w2) => sresizeVal (coreEvalQuery core env (qExpr a)) w2
+        case eBitsToSInt(a) => bitsToSIntVal (coreEvalQuery core env (qExpr a))
+        case eSIntToBits(a) => sIntToBitsVal (coreEvalQuery core env (qExpr a))
+        case eUDiv(a, b) => udivVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eURem(a, b) => uremVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eSIntDiv(a, b) => sdivVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eSIntRem(a, b) => sremVal (coreEvalQuery core env (qExpr a)) (coreEvalQuery core env (qExpr b))
+        case eInstOut(inst, port) => match coreInstFind(core.insts, inst) {
+            case None => zeroVal t
+            case Some(ci) => coreEvalQuery ci._2 (coreInstEnvWith core env ci (tt => cc => ee0 => ex => coreEvalQuery cc ee0 (qExpr ex))) (qOut port)
+        }
+        case eMux(c, a, b) => match coreEvalQuery core env (qExpr c) {
+            case vBool(cc) => match cc {
+                case true => coreEvalQuery core env (qExpr a)
+                case false => coreEvalQuery core env (qExpr b)
+            }
+        }
+    }
+
+        case qOut(name) => match coreFindDef(core.defs, name) {
+            case None => zeroVal t
+            case Some(d) => match hTypeDecEq d.ty t {
+                case yes(h) => castHVal[d.ty, t] h (coreEvalQuery core env (qExpr d.rhs))
+                case no(_) => zeroVal t
+            }
+        }
+    }
+
+/// Non-instance evaluator wrapper (hierarchical roots use coreOut/coreInstOut).
+def coreEvalExpr[t: HType](core: CombCore, e: TExpr t, ext: CoreEnv): HVal t =
+    coreEvalQuery core ext (qExpr e)
+
+/// Typed output value of a core at expected type t (None when absent/wrong type).
+def coreOut[t: HType](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Option[HVal t] =
+    match coreFindDef(core.defs, name) {
+        case None => None
+        case Some(d) => match hTypeDecEq d.ty t {
+            case yes(h) => Some (castHVal[d.ty, t] h (coreEvalExpr core d.rhs env))
+            case no(_) => None
+        }
+    }
+
+/// Public child environment from a tuple returned by coreInstFind (for contract composition).
+/// NOTE (2026-12-22): this is an inlined copy of `coreInstEnvWith ... evalFn`: the Reference
+/// engine (L13_namespace) stack-overflows checking the 4-argument lambda against
+/// `CoreExprEval`, while `coreEvalQuery`'s same lambda and this 2-arg lambda form are fine.
+/// The branches below are byte-for-byte the dIn logic of coreInstEnvWith (evalFn inlined
+/// to coreEvalQuery); semantics identical, only the presentation changed.
+def coreInstEnv(parent: CombCore, env: CoreEnv, ci: Tuple3[String, CombCore, List[CoreConn]]): CoreEnv =
+    t => name => match coreFindSig(ci._2.sigs, name) {
+        case None => env t name
+        case Some(sig) => match sig.dir {
+            case dIn => match coreConnFind(ci._3, name) {
+                case None => zeroVal t
+                case Some(conn) => match hTypeDecEq sig.ty t {
+                    case yes(h) => castHVal[sig.ty, t] h (match coreBoxAt[sig.ty] conn.value {
+                        case Some(e) => coreEvalQuery parent env (qExpr e)
+                        case None => zeroVal sig.ty
+                    })
+                    case no(_) => zeroVal t
+                }
+            }
+            case dOut => env t name
+            case dInOut => env t name
+            case dInternal => env t name
+        }
+    }
+
+def coreInstEnvByName(parent: CombCore, env: CoreEnv, inst: String): CoreEnv =
+    match coreInstFind(parent.insts, inst) {
+        case Some(ci) => coreInstEnv parent env ci
+        case None => env
+    }
+
+/// Hierarchical child output value (zeroVal only on invalid/unvalidated cores).
+def coreInstOut[t: HType](parent: CombCore, env: CoreEnv, inst: String, port: String): HVal t =
+    match coreInstFind(parent.insts, inst) {
+        case None => zeroVal t
+        case Some(ci) => match coreOut[t] ci._2 (coreInstEnv parent env ci) port {
+            case Some(v) => v
+            case None => zeroVal t
+        }
+    }
+/// Bool output value (validated cores define every output; false fallback is
+/// unreachable for Some lower results).
+def coreOutBool(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Boolean =
+    match coreOut[hBool] core env name {
+        case None => false
+        case Some(v) => match v {
+            case vBool(b) => b
+        }
+    }
+
+/// Generic width-w output bits helper.
+def coreOutBits[w: Nat](core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] w =
+    match coreOut[hBits w] core env name {
+        case None => zeros[w]
+        case Some(v) => match v {
+            case vBits(_, bits) => bits
+        }
+    }
+/// Bits[8] output bits helper (for the raw-Bits mux2 proof).
+def coreOutBits8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match coreOut[hBits 8] core env name {
+        case None => zeros[8]
+        case Some(v) => match v {
+            case vBits(w, bits) => bits
+        }
+    }
+/// UInt[8] output bits helper (for the mux2 proof).
+def coreOutUInt8(core: CombCore, env: (t: HType) -> String -> HVal t, name: String): Vec[Boolean] 8 =
+    match coreOut[hUInt 8] core env name {
+        case None => zeros[8]
+        case Some(v) => match v {
+            case vUInt(w, bits) => bits
+        }
+    }
+
+// ============================================================
+// Core -> Verilog printer (slice 1: Bool, hBits, SInt; ANF; no hierarchy)
+//
+// 每个复合节点先落一条与其类型同宽的临时 wire，再把该节点打印成一条
+// assign。这样每行的表达式宽度恒等于目标宽度，Verilog 的 context-
+// determined width 无从改写语义（文档 §2.2.1 的 ANF 不变量）。
+// 字面量一律带宽度；eResize 显式补零/截断，不依赖赋值上下文。
+// 未覆盖的构造子返回 None，由调用方回退到 legacy 打印（绝不猜）。
+// ============================================================
+
+// Reference 不能在 prelude 定义里解析 String 的 `+` 重载（L13a 可以），
+// 所以字符串拼接一律走显式 helper（展开成 string_concat 链）。
+def cvCat2(a: String, b: String): String = string_concat a b
+/// List-flavoured concatenation: `cvCatL(lcons("a", lcons(x, lnil)))`. Arity-free,
+/// so long right-hand sides cannot drift out of sync with cvCatN's arity.
+def cvCatL(xs: List[String]): String = match xs {
+    case lnil => ""
+    case lcons(x, t) => string_concat x (cvCatL t)
+}
+def cvCat3(a: String, b: String, c: String): String = string_concat a (cvCat2 b c)
+def cvCat4(a: String, b: String, c: String, d: String): String = string_concat a (cvCat3 b c d)
+def cvCat5(a: String, b: String, c: String, d: String, e: String): String = string_concat a (cvCat4 b c d e)
+def cvCat6(a: String, b: String, c: String, d: String, e: String, f: String): String = string_concat a (cvCat5 b c d e f)
+def cvCat7(a: String, b: String, c: String, d: String, e: String, f: String, g: String): String = string_concat a (cvCat6 b c d e f g)
+def cvCat8(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String): String = string_concat a (cvCat7 b c d e f g h)
+def cvCat9(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: String): String = string_concat a (cvCat8 b c d e f g h i)
+def cvCat10(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String, i: String, j: String): String = string_concat a (cvCat9 b c d e f g h i j)
+
+def coreVBoolLit(b: Boolean): String = match b {
+    case true => "1'b1"
+    case false => "1'b0"
+}
+
+def coreVWidth(t: HType): Nat = match t {
+    case hBool => 1
+    case hBits(w) => w
+    case hUInt(w) => w
+    case hSInt(w) => w
+}
+
+/// Decimal `w`-bit literal: the bit pattern is what the core carries, so an
+/// unsigned sized decimal is exact for every kind (no signed literal needed).
+def coreVLit(w: Nat, v: Nat): String = cvCat3(nat_to_dec w, "'d", nat_to_dec v)
+
+/// Width of the scrutinee's core type, recovered from the expression so the
+/// arms do not have to name the implicit index variable directly.
+def coreVWOf[t: HType](e: TExpr t): Nat = coreVWidth t
+
+def coreVRange(w: Nat): String = cvCat3("[", nat_to_dec (w - 1), ":0]")
+
+/// `wire`/port declaration text for one signal or temporary.
+def coreVDeclWire(nm: String, t: HType): String = match t {
+    case hBool => cvCat3("  wire ", nm, ";\n")
+    case hSInt(w) => cvCat5("  wire signed ", (coreVRange w), " ", nm, ";\n")
+    case hBits(w) => cvCat5("  wire ", (coreVRange w), " ", nm, ";\n")
+    case hUInt(w) => cvCat5("  wire ", (coreVRange w), " ", nm, ";\n")
+}
+
+def coreVPortDir(d: SigDir): String = match d {
+    case dIn => "  input wire "
+    case dOut => "  output wire "
+    case dInOut => "  inout wire "
+    case dInternal => "  wire "
+}
+
+def coreVDeclSig(s: CoreSig): String = match s.ty {
+    case hBool => cvCat3((coreVPortDir s.dir), s.name, "")
+    case hSInt(w) => cvCat6((coreVPortDir s.dir), "signed ", (coreVRange w), " ", s.name, "")
+    case hBits(w) => cvCat5((coreVPortDir s.dir), (coreVRange w), " ", s.name, "")
+    case hUInt(w) => cvCat5((coreVPortDir s.dir), (coreVRange w), " ", s.name, "")
+}
+
+def coreVUBinOp(op: UBinOp): String = match op {
+    case ubAdd => "+"
+    case ubSub => "-"
+    case ubMul => "*"
+    case ubAnd => "&"
+    case ubOr => "|"
+    case ubXor => "^"
+}
+
+def coreVUCmpOp(op: UCmpOp): String = match op {
+    case ucLt => "<"
+    case ucLe => "<="
+    case ucGt => ">"
+    case ucGe => ">="
+}
+
+def coreVSBinOp(op: SBinOp): String = match op {
+    case sbAdd => "+"
+    case sbSub => "-"
+    case sbMul => "*"
+    case sbAnd => "&"
+    case sbOr => "|"
+    case sbXor => "^"
+}
+
+def coreVSCmpOp(op: SCmpOp): String = match op {
+    case scLt => "<"
+    case scLe => "<="
+    case scGt => ">"
+    case scGe => ">="
+}
+
+def coreVRedOp(op: RedOp): String = match op {
+    case rAnd => "&"
+    case rOr => "|"
+    case rXor => "^"
+}
+
+/// Emit one temporary wire for an already-rendered right-hand side.
+def coreVTemp(acc: String, k: Nat, t: HType, rhs: String): Tuple3[String, String, Nat] =
+    let nm = cvCat2("cv", nat_to_dec k);
+    let acc2 = cvCat7(acc, (coreVDeclWire nm t), "  assign ", nm, " = ", rhs, ";\n");
+    Tuple3.mk(acc2, nm, succ k)
+
+/// x <= y on ground-ish Nats (nat_sub saturates, so x - y == 0 iff x <= y).
+def coreVNLe(x: Nat, y: Nat): Boolean = match nat_sub(x, y) {
+    case zero => true
+    case succ(_) => false
+}
+
+def coreVZeroLit(w: Nat): String = cvCatL(lcons(nat_to_dec w, lcons("'d0", lnil)))
+
+/// Guarded division/remainder text: the core defines divisor 0 as 0 for all
+/// four operators while Verilog yields x, so each division is predicated on a
+/// nonzero divisor. Unsigned operands are `$unsigned`-pinned; signed ones use
+/// the declared signed wires (Verilog `/` and `%` then follow the signed rules
+/// the core's sdiv/srem model).
+def coreVDivExpr(w: Nat, aOp: String, bOp: String, op: String, signed: Boolean): String = match signed {
+    case false => cvCatL(lcons("(($unsigned(", lcons(bOp, lcons(") == ", lcons(coreVZeroLit w, lcons(") ? ", lcons(coreVZeroLit w, lcons(" : ($unsigned(", lcons(aOp, lcons(") ", lcons(op, lcons(" $unsigned(", lcons(bOp, lcons(")))", lnil))))))))))))))
+    case true => cvCatL(lcons("((", lcons(bOp, lcons(" == ", lcons(coreVZeroLit w, lcons(") ? ", lcons(coreVZeroLit w, lcons(" : (", lcons(aOp, lcons(" ", lcons(op, lcons(" ", lcons(bOp, lcons("))", lnil))))))))))))))
+}
+/// ANF rendering of one typed expression: returns (lines, operand, next temp).
+/// `None` = outside the slice-1 subset (caller falls back to the legacy printer).
+def coreVAnf[t: HType](e: TExpr t, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] =
+    match e {
+        case eBool(b) => Some (Tuple3.mk(acc, (coreVBoolLit b), k))
+        case eBitsLit(w, bits) => Some (Tuple3.mk(acc, (coreVLit w (bitsToNat bits)), k))
+        case eVar(name) => Some (Tuple3.mk(acc, name, k))
+        case eNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat3("(!", r._2, ")")))
+        }
+        case eAnd(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " && ", q._2, ")")))
+            }
+        }
+        case eOr(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " || ", q._2, ")")))
+            }
+        }
+        case eXor(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("(", r._2, " ^ ", q._2, ")")))
+            }
+        }
+        case eMux(c, a, b) => match coreVAnf c acc k {
+            case None => None
+            case Some(rc) => match coreVAnf a (rc._1) (rc._3) {
+                case None => None
+                case Some(ra) => match coreVAnf b (ra._1) (ra._3) {
+                    case None => None
+                    case Some(rb) => Some (coreVTemp rb._1 rb._3 t (cvCat7("(", rc._2, " ? ", ra._2, " : ", rb._2, ")")))
+                }
+            }
+        }
+        case eUNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat3("(~", r._2, ")")))
+        }
+        case eUBin(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat7("($unsigned(", r._2, ") ", (coreVUBinOp op), " $unsigned(", q._2, "))")))
+            }
+        }
+        case eUCmp(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat7("($unsigned(", r._2, ") ", (coreVUCmpOp op), " $unsigned(", q._2, "))")))
+            }
+        }
+        // Unary reduction: the operand's ANF temp is an explicitly-widthed wire,
+        // so printing the Verilog reduction over that atom is width-exact; the
+        // hBool result lands in its own 1-bit temp (`wire cvN;`).
+        case eRed(op, a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat4("(", (coreVRedOp op), r._2, ")")))
+        }
+        case eEq(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("($unsigned(", r._2, ") == $unsigned(", q._2, "))")))
+            }
+        }
+        case eNeq(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 hBool (cvCat5("($unsigned(", r._2, ") != $unsigned(", q._2, "))")))
+            }
+        }
+        case eBitSel(a, idx) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 hBool (cvCat5("(", r._2, "[", nat_to_dec idx, "])")))
+        }
+        case eSlice(a, hi, lo) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat7("(", r._2, "[", nat_to_dec hi, ":", nat_to_dec lo, "])")))
+        }
+        case eWord1(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat3("(", r._2, ")")))
+        }
+        case eConcat(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("{", r._2, ", ", q._2, "}")))
+            }
+        }
+        case eResize(a, w2) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVNLe w2 (coreVWOf a) {
+                case true => Some (coreVTemp r._1 r._3 t (cvCat5("(", r._2, "[", nat_to_dec (w2 - 1), ":0])")))
+                case false => Some (coreVTemp r._1 r._3 t (cvCat5("{{", nat_to_dec (w2 - (coreVWOf a)), "{1'b0}}, ", r._2, "}")))
+            }
+        }
+        case eShl(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat5("($unsigned(", r._2, ") << ", nat_to_dec n, ")")))
+        }
+        case eShr(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCat5("($unsigned(", r._2, ") >> ", nat_to_dec n, ")")))
+        }
+        case eShlVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("($unsigned(", r._2, ") << $unsigned(", q._2, "))")))
+            }
+        }
+        case eShrVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCat5("($unsigned(", r._2, ") >> $unsigned(", q._2, "))")))
+            }
+        }
+        case eSIntLit(w, bits) => Some (Tuple3.mk(acc, (coreVLit w (bitsToNat bits)), k))
+        case eBitsToSInt(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (r._2))
+        }
+        case eSIntToBits(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("$unsigned(", lcons(r._2, lcons(")", lnil))))))
+        }
+        case eSIntNot(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(~", lcons(r._2, lcons(")", lnil))))))
+        }
+        case eSIntNeg(a) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("((-", lcons(r._2, lcons("))", lnil))))))
+        }
+        case eSIntShl(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" << ", lcons((nat_to_dec n), lcons(")", lnil))))))))
+        }
+        case eSIntShr(a, n) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" >>> ", lcons((nat_to_dec n), lcons(")", lnil))))))))
+        }
+        case eSIntBin(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" ", lcons((coreVSBinOp op), lcons(" ", lcons(q._2, lcons(")", lnil))))))))))
+            }
+        }
+        case eSIntCmp(op, a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" ", lcons((coreVSCmpOp op), lcons(" ", lcons(q._2, lcons(")", lnil))))))))))
+            }
+        }
+        case eSIntShlVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" << $unsigned(", lcons(q._2, lcons("))", lnil))))))))
+            }
+        }
+        case eSIntShrVar(a, amount) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf amount (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (cvCatL(lcons("(", lcons(r._2, lcons(" >>> $unsigned(", lcons(q._2, lcons("))", lnil))))))))
+            }
+        }
+        case eSIntResize(a, w2) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVNLe w2 (coreVWOf a) {
+                case true => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("(", lcons(r._2, lcons("[", lcons((nat_to_dec (w2 - 1)), lcons(":0])", lnil))))))))
+                case false => Some (coreVTemp r._1 r._3 t (cvCatL(lcons("{{", lcons((nat_to_dec (w2 - (coreVWOf a))), lcons("{", lcons(r._2, lcons("[", lcons((nat_to_dec ((coreVWOf a) - 1)), lcons("]}, ", lcons(r._2, lcons("}}", lnil))))))))))))
+            }
+        }
+        case eInstOut(inst, port) => Some (Tuple3.mk(acc, (cvCat3(inst, "_", port)), k))
+        case eUDiv(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "/" false))
+            }
+        }
+        case eURem(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "%" false))
+            }
+        }
+        case eSIntDiv(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "/" true))
+            }
+        }
+        case eSIntRem(a, b) => match coreVAnf a acc k {
+            case None => None
+            case Some(r) => match coreVAnf b (r._1) (r._3) {
+                case None => None
+                case Some(q) => Some (coreVTemp q._1 q._3 t (coreVDivExpr (coreVWOf a) r._2 q._2 "%" true))
+            }
+        }
+        case _ => None
+    }
+
+/// Emit every signal equation of a core, threading the temp counter.
+def coreVDefs(defs: List[CoreDef], acc: String, k: Nat): Option[Tuple2[String, Nat]] = match defs {
+    case lnil => Some (Tuple2.mk(acc, k))
+    case lcons(d, rest) => match coreVAnf d.rhs acc k {
+        case None => None
+        case Some(r) => coreVDefs rest (cvCat6(r._1, "  assign ", d.target, " = ", r._2, ";\n")) (r._3)
+    }
+}
+
+def coreVPortSep(first: Boolean): String = match first {
+    case true => ""
+    case false => ",\n"
+}
+
+def coreVPorts(sigs: List[CoreSig], first: Boolean, acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(s, t) => match s.dir {
+        case dInternal => coreVPorts t first acc
+        case _ => coreVPorts t false (cvCat3(acc, (coreVPortSep first), (coreVDeclSig s)))
+    }
+}
+
+def coreVInners(sigs: List[CoreSig], acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(s, t) => match s.dir {
+        case dInternal => coreVInners t (cvCat3(acc, (coreVDeclSig s), ";\n"))
+        // Ports (including inout) are declared in the header, never as an
+        // internal wire.
+        case dInOut => coreVInners t acc
+        case _ => coreVInners t acc
+    }
+}
+
+/// Verilog text for one validated combinational core (hierarchy not yet in the slice).
+// ---- slice 2b: one level of hierarchy; instance inputs may be expressions ----
+//
+// An instance input connection is no longer restricted to a bare wire name:
+// its value is a parent-side `CoreBox`, recovered at the port's HType
+// (`coreBoxAt`) and rendered through the parent's ANF (`coreVAnf`). The temp
+// wires it needs are printed right before the instance line, and the parent's
+// temp counter is threaded through all instances so names stay unique. An
+// expression outside the ANF subset still makes the WHOLE design return None
+// (fall back to the legacy printer, never guess).
+// Output connections stay name-only: `.port(...)` on an output is a Verilog
+// lvalue, so an expression there would be illegal.
+
+def coreVConnOperand[t: HType](x: TExpr t): Option[String] = match x {
+    case eVar(n) => Some n
+    case eInstOut(i, p) => Some (cvCat3(i, "_", p))
+    case _ => None
+}
+
+def coreVConnSep(first: Boolean): String = match first {
+    case true => ""
+    case false => ", "
+}
+
+def coreVConnArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, operand: String, first: Boolean): String =
+    cvCatL(lcons((coreVConnSep first), lcons(".", lcons(sg.name, lcons("(", lcons(cvCatL(lcons(operand, lcons(")", lnil))), lnil))))))
+
+/// One `.port(operand)` argument plus the parent-side ANF lines its operand
+/// needed: (ANF lines, argument text, next temp). An output port is driven into
+/// the parent-side `<inst>_<port>` wire unless an explicit connection names
+/// another net; an input port is skipped when unconnected (as the legacy
+/// printer does). Any operand outside the ANF subset makes the whole design
+/// return None.
+def coreVOneArg(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sg: CoreSig, first: Boolean, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] = match sg.dir {
+    case dInternal => Some (Tuple3.mk(acc, "", k))
+    // Instantiated child inout ports have no supported connection text in this
+    // slice: fall back to legacy rather than print a guessed direction.
+    case dInOut => None
+    case dOut => match coreConnFind(ci._3, sg.name) {
+        case None => Some (Tuple3.mk(acc, (coreVConnArg inst ci sg (cvCat3(inst, "_", sg.name)) first), k))
+        case Some(conn) => match coreBoxAt[sg.ty] conn.value {
+            case None => None
+            case Some(x) => match coreVConnOperand[sg.ty] x {
+                case None => None
+                case Some(o) => Some (Tuple3.mk(acc, (coreVConnArg inst ci sg o first), k))
+            }
+        }
+    }
+    case dIn => match coreConnFind(ci._3, sg.name) {
+        case None => Some (Tuple3.mk(acc, "", k))
+        case Some(conn) => match coreBoxAt[sg.ty] conn.value {
+            case None => None
+            case Some(x) => match coreVAnf[sg.ty] x acc k {
+                case None => None
+                case Some(r) => Some (Tuple3.mk(r._1, (coreVConnArg inst ci sg r._2 first), r._3))
+            }
+        }
+    }
+}
+
+/// `.port(...)` argument list of one instance, threading the parent ANF
+/// accumulator and temp counter: (ANF lines, argument text, next temp).
+def coreVArgs(inst: String, ci: Tuple3[String, CombCore, List[CoreConn]], sigs: List[CoreSig], first: Boolean, acc: String, k: Nat): Option[Tuple3[String, String, Nat]] = match sigs {
+    case lnil => Some (Tuple3.mk(acc, "", k))
+    case lcons(sg, rest) => match coreVOneArg inst ci sg first acc k {
+        case None => None
+        case Some(a) => match str_eq(a._2, "") {
+            case true => coreVArgs inst ci rest first a._1 a._3
+            case false => match coreVArgs inst ci rest false a._1 a._3 {
+                case None => None
+                case Some(t) => Some (Tuple3.mk(t._1, (cvCatL(lcons(a._2, lcons(t._2, lnil)))), t._3))
+            }
+        }
+    }
+}
+
+/// Parent-side wires for child outputs that are not explicitly connected.
+def coreVInstWires(inst: String, conns: List[CoreConn], sigs: List[CoreSig], acc: String): String = match sigs {
+    case lnil => acc
+    case lcons(sg, t) => match sg.dir {
+        case dOut => match coreConnFind(conns, sg.name) {
+            case None => coreVInstWires inst conns t (cvCatL(lcons(acc, lcons((coreVDeclWire (cvCat3(inst, "_", sg.name)) sg.ty), lnil))))
+            case Some(_) => coreVInstWires inst conns t acc
+        }
+        case _ => coreVInstWires inst conns t acc
+    }
+}
+
+def coreVInstWiresAll(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String): String = match insts {
+    case lnil => acc
+    case lcons(ci, rest) => coreVInstWiresAll rest (coreVInstWires ci._1 ci._3 ci._2.sigs acc)
+}
+
+/// Instance lines plus the parent-side ANF lines that render their input
+/// operands: (ANF lines, instance lines, next temp). The temp counter is
+/// threaded through every instance so the temp names stay unique.
+def coreVInstLines(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: String, lines: String, k: Nat): Option[Tuple3[String, String, Nat]] = match insts {
+    case lnil => Some (Tuple3.mk(acc, lines, k))
+    case lcons(ci, rest) => match coreVArgs ci._1 ci ci._2.sigs true acc k {
+        case None => None
+        case Some(args) =>
+            let head = cvCat3("  ", ci._2.name, cvCat3(" ", ci._1, " ("));
+            let txt = cvCat2(head, cvCat2(args._2, ");\n"));
+            coreVInstLines rest args._1 (cvCat2 lines txt) args._3
+    }
+}
+
+/// Parent module text for one validated combinational core (instances included).
+/// Parent-side assigns (including the ANF lines for instance-input operands) are
+/// emitted before the instance lines, so every temporary is introduced right
+/// before the text that uses it.
+def coreVL(core: CombCore): Option[String] = match coreVDefs core.defs "" zero {
+    case None => None
+    case Some(r) => match coreVInstLines core.insts "" "" (r._2) {
+        case None => None
+        case Some(il) =>
+            let ports = cvCat2(coreVPorts core.sigs true "", "\n);\n");
+            let body = cvCatL(lcons(coreVInners core.sigs "", lcons(coreVInstWiresAll core.insts "", lcons(r._1, lcons(il._1, lcons(il._2, lcons("endmodule\n", lnil)))))));
+            Some (cvCat4("module ", core.name, " (\n", cvCat2(ports, body)))
+    }
+}
+
+def coreVDirEq(a: SigDir, b: SigDir): Boolean = match a {
+    case dIn => match b {
+        case dIn => true
+        case dOut => false
+        case dInOut => false
+        case dInternal => false
+    }
+    case dOut => match b {
+        case dIn => false
+        case dOut => true
+        case dInOut => false
+        case dInternal => false
+    }
+    case dInOut => match b {
+        case dIn => false
+        case dOut => false
+        case dInOut => true
+        case dInternal => false
+    }
+    case dInternal => match b {
+        case dIn => false
+        case dOut => false
+        case dInOut => false
+        case dInternal => true
+    }
+}
+
+def coreVTyEq(a: HType, b: HType): Boolean = match hTypeDecEq a b {
+    case yes(_) => true
+    case no(_) => false
+}
+
+def coreVSigEq(a: CoreSig, b: CoreSig): Boolean = match str_eq(a.name, b.name) {
+    case false => false
+    case true => match coreVDirEq a.dir b.dir {
+        case false => false
+        case true => coreVTyEq a.ty b.ty
+    }
+}
+
+/// Structural port-list equality. Used to decide whether a repeated module name
+/// really is the same module: two parameterizations of one name bake different
+/// port widths, and printing just the first would silently emit wrong Verilog.
+def coreVSigListEq(xs: List[CoreSig], ys: List[CoreSig]): Boolean = match xs {
+    case lnil => match ys {
+        case lnil => true
+        case lcons(_, _) => false
+    }
+    case lcons(a, at) => match ys {
+        case lnil => false
+        case lcons(b, bt) => match coreVSigEq a b {
+            case true => coreVSigListEq at bt
+            case false => false
+        }
+    }
+}
+
+/// Already-emitted module's port list, by module name.
+def coreVSeenSigs(name: String, seen: List[Tuple2[String, List[CoreSig]]]): Option[List[CoreSig]] = match seen {
+    case lnil => None
+    case lcons(e, t) => match str_eq(e._1, name) {
+        case true => Some e._2
+        case false => coreVSeenSigs name t
+    }
+}
+/// Instance list -> worklist entries (name, child core).
+def coreVQueueOf(insts: List[Tuple3[String, CombCore, List[CoreConn]]], acc: List[Tuple2[String, CombCore]]): List[Tuple2[String, CombCore]] = match insts {
+    case lnil => acc
+    case lcons(ci, rest) => coreVQueueOf rest (lcons(Tuple2.mk(ci._2.name, ci._2), acc))
+}
+
+/// Append `extra` to `base` (order preserved; `base` is the pending worklist).
+def coreVQueueAppend(extra: List[Tuple2[String, CombCore]], base: List[Tuple2[String, CombCore]]): List[Tuple2[String, CombCore]] = match extra {
+    case lnil => base
+    case lcons(q, rest) => coreVQueueAppend rest (lcons(q, base))
+}
+
+/// Emit every transitively instantiated module, breadth-first over the worklist.
+/// The worklist recursion is structural (termination checker friendly); module
+/// names are deduped, so a repeated instantiation prints only the first module.
+/// A repeated name whose PORT LIST differs (two parameterizations of one name)
+/// is NOT the same module: the walk returns `None` so the whole design falls back
+/// to the legacy printer instead of silently emitting one width for both.
+//#[trusted] instance-graph worklist: names are emitted once (dedup) and lowerValidatedCore
+// rejects cyclic instance graphs, so the walk terminates (same trust as coreEvalQuery).
+def coreVChildMods(queue: List[Tuple2[String, CombCore]], seen: List[Tuple2[String, List[CoreSig]]], acc: String): Option[String] = match queue {
+    case lnil => Some acc
+    case lcons(q, rest) => match coreVSeenSigs q._1 seen {
+        case Some(old) => match coreVSigListEq old q._2.sigs {
+            case true => coreVChildMods rest seen acc
+            case false => None
+        }
+        case None => match coreVL q._2 {
+            case None => None
+            case Some(m) => coreVChildMods (coreVQueueAppend (coreVQueueOf q._2.insts lnil) rest) (lcons(Tuple2.mk(q._1, q._2.sigs), seen)) (cvCat2(acc, m))
+        }
+    }
+}
+
+def moduleTreeVLFromCore(t: ModuleTree): String = match lowerCombCore (headModuleDef t.data) {
+    case None => moduleTreeVL t
+    case Some(c) => match coreVChildMods (coreVQueueOf c.insts lnil) lnil "" {
+        case None => moduleTreeVL t
+        case Some(children) => match coreVL c {
+            case None => moduleTreeVL t
+            case Some(m) => cvCatL(lcons(children, lcons(m, lnil)))
+        }
+    }
+}

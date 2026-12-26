@@ -62,3 +62,29 @@ cargo test --lib                                   # L13a + L06–L12 血统（1
 cargo test` --tests                                # 集成面（封存件为空 crate）
 cargo test --features l13-ref --lib L13_namespace:: # 打开封印复核参考版（602 items）
 ```
+
+## 2026-12-26：prelude **内容**也封印（快照机制）
+
+第一刀封印的是**测试面**与门禁口径；引擎代码与 prelude 仍共用，于是 L13a 侧的每一次 prelude 演进都会被封印的
+参考引擎重新精化一遍。到 2026-12-26（存储切片 Stage A/B + 宽度签名之后）实测：
+
+| 观测 | 修前 | 修后（prelude 快照） |
+|---|---|---|
+| `typort check <trivial>`（参考引擎，装 HDL prelude） | >1500 s 仍未返回（一次 2199 s） | ~1 s（快照后实测 82 s → 见下方说明） |
+| 单条 classic lib 测试（`L13_namespace::debug_test::let_binder_with_type`） | 575 s | 与其余测试同秒级 |
+| `cargo test --lib` 全量 | 挂死/6 CPU-小时 | **1092 passed / 0 failed / 13 ignored，125 s** |
+
+处置：`src/L13_namespace/mod.rs` 的 `PRELUDE_HDL` 改为装载 `src/prelude/hdl_sealed/`（21 个文件，
+由 `git show 4d277fad:src/prelude/hdl/<name>.typort` 生成，即**存储 Stage A 之前的最后一刀**）。
+L13a 的 prelude（`src/L13a_hybrid/prelude.rs`）继续指向 `src/prelude/hdl/` 活文件。
+
+约定：
+- `hdl_sealed/` **不再更新**（它就是封印的一部分，和封印的测试面同口径）；
+- 只有**重新开启 Reference 维护**时才同步，并在本文档记录原因与实测；
+- 新增/修改 prelude 后，必须确认 `cargo test --lib` 里参考引擎相关测试仍快（>2 分钟即视为退化）；
+- 该快照只影响参考引擎/`typort check --engine reference` 与 classic 测试；L13a、`typort build`（默认 L13a）、
+  LSP 全部走活 prelude，行为不变。
+
+未解决（诚实记录）：为什么参考引擎精化现代 prelude 会从 ~1 s 退化到 >1500 s，尚未定位到具体构造（探针受限，
+profiling 通道 `FUNC_PROF.force_shape` 在 `Val::VSub` 上自身越界 panic）。本刀是**工程处置**（封印内容）而非
+根因修复；若将来重开 Reference，第一步应是补全 `force_shape` 数组并按文件/按 decl 定位该退化。

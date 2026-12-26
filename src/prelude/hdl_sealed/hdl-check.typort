@@ -1,0 +1,1266 @@
+//! HDL design self-check rules and diagnostics.
+// ============================================================
+// HDL Self-Check: tyck-stage lint pass (name-level, phase 1)
+// ============================================================
+// Design doc: docs/hdl-selfcheck-design.md
+//
+// The module macro's CREATE side calls checkModuleTreeAll
+// (hdl-check-graph.typort) at the `_res` point (after the body, before the
+// _prev restore), so every module is checked WHILE its declaration is being
+// type-checked — Phase A of class elaboration evaluates the sandwich fields,
+// replays included (~3x, idempotent: the push at sandwich start replaces the
+// def, replays rebuild it). The tree side (`def tree`) is deliberately
+// NOT hooked: it re-runs on every `.tree` access and phase-2 println
+// normalization would re-trigger reports nobody drains.
+//
+// ENTRY INVERSION: the live entry point is checkModuleTreeAll in
+// hdl-check-graph.typort, which calls runChecks (this file, phase 1) and then
+// the phase 2-4 graph analyses. checkModuleTree below is the phase-1-only
+// entry, kept only as the documented roll-back path — nothing calls it.
+//
+// Reports flow through the Rust builtin report_check_issue into the
+// mutable global "CheckIssues" (one "code|module|signal|message" line
+// per issue, line-level dedup). lib.rs drains it after each decl's
+// infer (with a per-file seen-set, so replays and child-constructor
+// re-runs during parent elaboration don't duplicate or misattribute
+// diagnostics) and turns lines into WARNING diagnostics.
+//
+// Declaration vs reference is structural: top-level create* nodes in the
+// def's Vec[Expr] are declarations; create* nodes nested inside
+// assignment/condition trees are reads (createSignalExpr's append
+// discipline guarantees this).
+//
+// The rule set is NAME-level by default (phase 1), with two deliberate
+// value-level exceptions: ruleDrivers consumes the phase-3 bit-range list
+// `rangeSafe`, produced by hdl-check-graph.typort's rangeSafeOf and handed
+// in by checkModuleTreeAll; and HDL004 keys on nat_is_ground, a value-level
+// predicate. Bit-level granularity beyond that and source locations
+// (implicit Loc params) remain later work.
+
+// ---------- small utilities ----------
+
+/// Boolean negation written out as a two-case match (true => false, false => true): this prelude has no `!` operator.
+/// Inverts rule verdicts — `ok` in ruleDanglingRead (HDL001), `read` in ruleUnusedDecl (HDL002), `driven` in ruleOutUndriven (HDL003), `isInout` in ruleConnDir.
+def chkBnot(a: Boolean): Boolean = match a {
+    case true => false
+    case false => true
+}
+
+/// Conjunction that yields `b` when `a` is true and false when `a` is false; the prelude has no `&&`, so rule guards compose with this.
+/// Used for every two-part verdict: `chkBand(isOut, chkBnot(driven))` (HDL003), `chkBand(checkable, chkBnot(read))` (HDL002), `badDrive`/`badRead` (HDL020/021) and the HDL011/012/013 predicates.
+def chkBand(a: Boolean, b: Boolean): Boolean = match a {
+    case true => b
+    case false => false
+}
+
+/// Disjunction: true when `a` is true, otherwise `b`; the prelude's substitute for `||`.
+/// ORs the acceptable-kind alternatives — the five-way `ok` guard of ruleDanglingRead and the `known` (in/out/inout) test of ruleConnDir.
+def chkBor(a: Boolean, b: Boolean): Boolean = match a {
+    case true => true
+    case false => b
+}
+
+/// Membership test over List[String]: true iff some element is `str_eq` to `s`; false at lnil (empty list answers "not present").
+/// Drives the replay dedup in scanAll (`acc.seen`), HDL002's read test, the rangeSafe test in ruleDrivers (HDL010/011 suppression), and the port-name tests in ruleConnDir.
+def chkStrIn(s: String, ls: List[String]): Boolean = match ls {
+    case lnil => false
+    case lcons(h, t) => match str_eq(h, s) {
+        case true => true
+        case false => chkStrIn(s, t)
+    }
+}
+
+/// Named wrapper around the builtin `str_eq`: exact string equality, no case folding or trimming.
+/// Its only caller is ruleUnusedDecl, which uses it to recognise the module's clock and reset names so HDL002 never reports them.
+def chkStrEq(a: String, b: String): Boolean = str_eq(a, b)
+
+/// True iff `n` is `succ(_)` (strictly positive); false for `zero`.
+/// This is how the DriveFacts counters are tested: `multi` (HDL010), `mixed11` (HDL011), `anyComb`/`anyClk` (HDL012) and `multiCd` (HDL013).
+def chkNatNonZero(n: Nat): Boolean = match n {
+    case zero => false
+    case succ(_) => true
+}
+
+/// Local copy of cdEq (hdl-verilog.typort loads later; keep this file
+/// loadable right after hdl-core). Compares by (clockName, resetName).
+def chkCdEq(a: ClockDomain, b: ClockDomain): Boolean = match str_eq(a.clockName, b.clockName) {
+    case true => str_eq(a.resetName, b.resetName)
+    case false => false
+}
+
+// ---------- declaration kinds ----------
+
+/// The seven declaration kinds the checker distinguishes: kWire, kIn, kOut, kInOut, kReg, kOutReg, kMem.
+/// Produced by declOf from the `create*` node variant and compared through kindEq; the kind decides which rules (HDL001/002/003/020/021/022/023) consider a name at all.
+enum SigKind {
+    /// An internal wire (no register, no port direction).
+    kWire
+    /// An input port.
+    kIn
+    /// An output port.
+    kOut
+    /// An inout port.
+    kInOut
+    /// A register (state element).
+    kReg
+    /// An output register: driven inside, read outside.
+    kOutReg
+    /// A memory (array) declaration.
+    kMem
+}
+
+/// One declaration fact: the signal name plus its SigKind — no width, clock domain or source location (phase-1 name-level analysis).
+/// Built by declOf and accumulated into ModFacts.decls by mfAddDecl.
+struct SigDecl {
+    /// Declared signal name.
+    name: String
+    /// Signal kind (wire / port / register / memory).
+    kind: SigKind
+}
+
+/// Hand-written equality for SigKind: one outer branch per constructor; each nested match returns true only for that same constructor and false otherwise.
+/// The prelude has no derived equality for enums, so every "is this input/output/mem/reg" test routes through here (declIsKind, hasPortEntry, namesOfKind, ruleOutUndriven, ...).
+def kindEq(a: SigKind, b: SigKind): Boolean = match a {
+    case kWire => match b {
+        case kWire => true
+        case _ => false
+    }
+    case kIn => match b {
+        case kIn => true
+        case _ => false
+    }
+    case kOut => match b {
+        case kOut => true
+        case _ => false
+    }
+    case kInOut => match b {
+        case kInOut => true
+        case _ => false
+    }
+    case kReg => match b {
+        case kReg => true
+        case _ => false
+    }
+    case kOutReg => match b {
+        case kOutReg => true
+        case _ => false
+    }
+    case kMem => match b {
+        case kMem => true
+        case _ => false
+    }
+}
+
+// The signal name carried by a create or createMem node, "" otherwise.
+/// The signal name carried by a declaration-shaped node: every `create*` / `createSInt*` / `createMem` variant returns its name argument; any other Expr (literal, binary, subSignal, instance, ...) returns "".
+/// Enumerates the create variants explicitly instead of a catch-all, so a new variant silently returns "" (which means "not a name") until it is added here.
+def exprName(e: Expr): String = match e {
+    case create(n) => n
+    case createIn(n) => n
+    case createOut(n) => n
+    case createInOut(n) => n
+    case createWidth(n, _) => n
+    case createInWidth(n, _) => n
+    case createOutWidth(n, _) => n
+    case createInOutWidth(n, _) => n
+    case createReg(n) => n
+    case createRegWidth(n, _) => n
+    case createRegWidthInit(n, _, _) => n
+    case createRegWidthCd(n, _, _) => n
+    case createRegWidthInitCd(n, _, _, _) => n
+    case createSIntRegWidthCd(n, _, _) => n
+    case createSIntRegWidthInitCd(n, _, _, _) => n
+    case createOutReg(n) => n
+    case createOutRegWidth(n, _) => n
+    case createOutRegWidthInit(n, _, _) => n
+    case createSIntWidth(n, _) => n
+    case createSIntInWidth(n, _) => n
+    case createSIntOutWidth(n, _) => n
+    case createSIntInOutWidth(n, _) => n
+    case createSIntRegWidth(n, _) => n
+    case createSIntRegWidthInit(n, _, _) => n
+    case createSIntOutRegWidth(n, _) => n
+    case createSIntOutRegWidthInit(n, _, _) => n
+    case createMem(n, _, _) => n
+    case _ => ""
+}
+
+/// Statement-position declaration info, None for non-declaration nodes.
+def declOf(e: Expr): Option[SigDecl] = match e {
+    case create(n) => Some(SigDecl.mk(n, kWire))
+    case createWidth(n, _) => Some(SigDecl.mk(n, kWire))
+    case createSIntWidth(n, _) => Some(SigDecl.mk(n, kWire))
+    case createIn(n) => Some(SigDecl.mk(n, kIn))
+    case createInWidth(n, _) => Some(SigDecl.mk(n, kIn))
+    case createSIntInWidth(n, _) => Some(SigDecl.mk(n, kIn))
+    case createOut(n) => Some(SigDecl.mk(n, kOut))
+    case createOutWidth(n, _) => Some(SigDecl.mk(n, kOut))
+    case createSIntOutWidth(n, _) => Some(SigDecl.mk(n, kOut))
+    case createInOut(n) => Some(SigDecl.mk(n, kInOut))
+    case createInOutWidth(n, _) => Some(SigDecl.mk(n, kInOut))
+    case createSIntInOutWidth(n, _) => Some(SigDecl.mk(n, kInOut))
+    case createReg(n) => Some(SigDecl.mk(n, kReg))
+    case createRegWidth(n, _) => Some(SigDecl.mk(n, kReg))
+    case createRegWidthInit(n, _, _) => Some(SigDecl.mk(n, kReg))
+    case createRegWidthCd(n, _, _) => Some(SigDecl.mk(n, kReg))
+    case createRegWidthInitCd(n, _, _, _) => Some(SigDecl.mk(n, kReg))
+    case createSIntRegWidth(n, _) => Some(SigDecl.mk(n, kReg))
+    case createSIntRegWidthInit(n, _, _) => Some(SigDecl.mk(n, kReg))
+    case createSIntRegWidthCd(n, _, _) => Some(SigDecl.mk(n, kReg))
+    case createSIntRegWidthInitCd(n, _, _, _) => Some(SigDecl.mk(n, kReg))
+    case createOutReg(n) => Some(SigDecl.mk(n, kOutReg))
+    case createOutRegWidth(n, _) => Some(SigDecl.mk(n, kOutReg))
+    case createOutRegWidthInit(n, _, _) => Some(SigDecl.mk(n, kOutReg))
+    case createSIntOutRegWidth(n, _) => Some(SigDecl.mk(n, kOutReg))
+    case createSIntOutRegWidthInit(n, _, _) => Some(SigDecl.mk(n, kOutReg))
+    case createMem(n, _, _) => Some(SigDecl.mk(n, kMem))
+    case _ => None
+}
+
+// ---------- driver facts ----------
+
+/// Per-signal driver tally: combinational counts uncondComb/condComb and clocked counts uncondClk/condClk (cond = the assignment sits under a `when`), plus defClk = clocked assignments with NO explicit clock domain, and cds = the distinct explicit domains seen.
+/// ruleDrivers turns these counters into HDL010 (uncondComb >= 2), HDL011 (uncondComb > 0 && condComb > 0), HDL012 (comb > 0 && clk > 0) and HDL013 (two distinct cds, or defClk > 0 with at least one explicit cd).
+struct DriveFacts {
+    /// Driven signal name.
+    name: String
+    /// Unconditional combinational drives (multiple drivers are an HDL error).
+    uncondComb: Nat
+    /// Unconditional clocked drives; 1 is the healthy shape for a register.
+    uncondClk: Nat
+    /// Conditional combinational drives (guarded assigns).
+    condComb: Nat
+    /// Conditional clocked drives (inside a when).
+    condClk: Nat
+    /// Number of explicit clock-domain definitions seen on this signal.
+    defClk: Nat
+    /// Distinct clock domains driving this signal; more than one is a CDC issue.
+    cds: List[ClockDomain]
+}
+
+/// Membership of a clock domain in a list, compared with chkCdEq (the clockName/resetName pair); false on lnil.
+/// Used only by bumpCds, which is what makes the `twoCds` HDL013 test mean "two genuinely different domains".
+def chkCdInList(c: ClockDomain, ls: List[ClockDomain]): Boolean = match ls {
+    case lnil => false
+    case lcons(h, t) => match chkCdEq(h, c) {
+        case true => true
+        case false => chkCdInList(c, t)
+    }
+}
+
+/// Adds the drive's clock domain to the fact's distinct-domain list, prepending only when chkCdInList says it is new; None (no explicit cd) leaves the list untouched.
+/// So cds holds at most one entry per (clockName, resetName) pair, however many times that domain is used.
+def bumpCds(f: DriveFacts, cd: Option[ClockDomain]): List[ClockDomain] = match cd {
+    case None => f.cds
+    case Some(c) => match chkCdInList(c, f.cds) {
+        case true => f.cds
+        case false => lcons c f.cds
+    }
+}
+
+/// Increments defClk exactly when the clocked assignment carries NO explicit clock domain (cd = None); with Some(_) the count is unchanged.
+/// defClk separates implicit-cd registers from explicit ones, and ruleDrivers combines it with a non-empty cds to fire HDL013.
+def bumpDefClk(f: DriveFacts, cd: Option[ClockDomain]): Nat = match cd {
+    case None => succ(f.defClk)
+    case Some(_) => f.defClk
+}
+
+/// Pure update of one signal's tally for a single drive: comb=true bumps uncondComb (or condComb when cond is true), comb=false bumps uncondClk/condClk and additionally bumps defClk and cds.
+/// The (comb, cond) pair is the whole classification, so HDL010/011 read the comb side and HDL012 compares the comb side against the clocked side.
+def bumpFacts(f: DriveFacts, comb: Boolean, cond: Boolean, cd: Option[ClockDomain]): DriveFacts = match comb {
+    case true => match cond {
+        case true => DriveFacts.mk(f.name, f.uncondComb, f.uncondClk, succ(f.condComb), f.condClk, f.defClk, f.cds)
+        case false => DriveFacts.mk(f.name, succ(f.uncondComb), f.uncondClk, f.condComb, f.condClk, f.defClk, f.cds)
+    }
+    case false => match cond {
+        case true => DriveFacts.mk(f.name, f.uncondComb, f.uncondClk, f.condComb, succ(f.condClk), bumpDefClk(f, cd), bumpCds(f, cd))
+        case false => DriveFacts.mk(f.name, f.uncondComb, succ(f.uncondClk), f.condComb, f.condClk, bumpDefClk(f, cd), bumpCds(f, cd))
+    }
+}
+
+/// Seeds a zeroed DriveFacts for `name` (all four counters 0, defClk 0, cds lnil) and applies one bumpFacts for the given drive.
+/// Entry point used by updFacts when a signal name is seen for the first time.
+def mkFacts(name: String, comb: Boolean, cond: Boolean, cd: Option[ClockDomain]): DriveFacts =
+    bumpFacts(DriveFacts.mk(name, 0, 0, 0, 0, 0, lnil), comb, cond, cd)
+
+/// Folds one assignment into the DriveFacts list: appends a fresh record via mkFacts when `name` is absent, otherwise replaces that entry in place with bumpFacts applied to it.
+/// Name matching is plain str_eq, so two declaration entries that share a name share one fact record (the port/wire overlap is handled on the decls side by dropShadowedWires).
+def updFacts(facts: List[DriveFacts], name: String, comb: Boolean, cond: Boolean, cd: Option[ClockDomain]): List[DriveFacts] = match facts {
+    case lnil => lcons(mkFacts(name, comb, cond, cd), lnil)
+    case lcons(f, t) => match str_eq(f.name, name) {
+        case true => lcons(bumpFacts(f, comb, cond, cd), t)
+        case false => lcons(f, updFacts(t, name, comb, cond, cd))
+    }
+}
+
+/// Local severity key for assert nodes' dedup keys (AssertSeverity lives in
+/// hdl-core; keep this file loadable right after it).
+def chkSevKey(s: AssertSeverity): String = match s {
+    case AssertInfo => "I"
+    case AssertWarning => "W"
+    case AssertError => "E"
+    case AssertFatal => "F"
+}
+
+/// Structural serialization key of an Expr node. The create-side def
+/// accumulates REPLAYED statements: class fields are evaluated ~3x at
+/// check time and each evaluation re-appends its statement into the
+/// same def (the push only resets at whole-sandwich boundaries; codegen
+/// never sees this: it reads a tree from a single clean pass — the
+/// create-time `_res` capture, formerly the per-access .tree rebuild).
+/// The scanner dedups top-level statements by this key, collapsing
+/// replays. Two literally-identical user statements therefore count as
+/// one driver — an accepted blind spot (they are semantically the same
+/// driver).
+def exprKey(e: Expr): String = match e {
+    case create(n) => "c:" + n
+    case createIn(n) => "ci:" + n
+    case createOut(n) => "co:" + n
+    case createInOut(n) => "cio:" + n
+    case createWidth(n, w) => "cw:" + n + ":" + nat_to_dec(w)
+    case createInWidth(n, w) => "ciw:" + n + ":" + nat_to_dec(w)
+    case createOutWidth(n, w) => "cow:" + n + ":" + nat_to_dec(w)
+    case createInOutWidth(n, w) => "ciow:" + n + ":" + nat_to_dec(w)
+    case createReg(n) => "cr:" + n
+    case createRegWidth(n, w) => "crw:" + n + ":" + nat_to_dec(w)
+    case createRegWidthInit(n, w, i) => "crwi:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i)
+    case createRegWidthCd(n, w, cd) => "crwc:" + n + ":" + nat_to_dec(w) + ":" + cd.clockName + "/" + cd.resetName
+    case createRegWidthInitCd(n, w, i, cd) => "crwic:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i) + ":" + cd.clockName + "/" + cd.resetName
+    case createSIntRegWidthCd(n, w, cd) => "csrwc:" + n + ":" + nat_to_dec(w) + ":" + cd.clockName + "/" + cd.resetName
+    case createSIntRegWidthInitCd(n, w, i, cd) => "csrwic:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i) + ":" + cd.clockName + "/" + cd.resetName
+    case createOutReg(n) => "cor:" + n
+    case createOutRegWidth(n, w) => "corw:" + n + ":" + nat_to_dec(w)
+    case createOutRegWidthInit(n, w, i) => "corwi:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i)
+    case createSIntWidth(n, w) => "csw:" + n + ":" + nat_to_dec(w)
+    case createSIntInWidth(n, w) => "csiw:" + n + ":" + nat_to_dec(w)
+    case createSIntOutWidth(n, w) => "csow:" + n + ":" + nat_to_dec(w)
+    case createSIntInOutWidth(n, w) => "csiow:" + n + ":" + nat_to_dec(w)
+    case createSIntRegWidth(n, w) => "csrw:" + n + ":" + nat_to_dec(w)
+    case createSIntRegWidthInit(n, w, i) => "csrwi:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i)
+    case createSIntOutRegWidth(n, w) => "csorw:" + n + ":" + nat_to_dec(w)
+    case createSIntOutRegWidthInit(n, w, i) => "csorwi:" + n + ":" + nat_to_dec(w) + ":" + exprKey(i)
+    case literal(v) => "l:" + nat_to_dec(v)
+    case sizedLiteral(v, w) => "sl:" + nat_to_dec(v) + ":" + nat_to_dec(w)
+    case unary(op, x) => "u:" + op + "(" + exprKey(x) + ")"
+    case binary(l, op, r) => "b:" + op + "(" + exprKey(l) + "," + exprKey(r) + ")"
+    case assign(l, r) => "a:(" + exprKey(l) + "," + exprKey(r) + ")"
+    case regAssign(l, r) => "r:(" + exprKey(l) + "," + exprKey(r) + ")"
+    case regAssignCd(l, r, cd) => "rc:(" + exprKey(l) + "," + exprKey(r) + "," + cd.clockName + "/" + cd.resetName + ")"
+    case when(c, b, eb) => match eb {
+        case None => "w:(" + exprKey(c) + "," + exprKey(b) + ",N)"
+        case Some(x) => "w:(" + exprKey(c) + "," + exprKey(b) + ",S" + exprKey(x) + ")"
+    }
+    case tcore(box) => "tc:" + coreBoxKey(box)
+    case switch(v, cs) => "sw:(" + exprKey(v) + "," + exprKey(cs) + ")"
+    case block(h, t) => "k:(" + exprKey(h) + "," + exprKey(t) + ")"
+    case nop => "n"
+    case mux(c, tv, fv) => "m:(" + exprKey(c) + "," + exprKey(tv) + "," + exprKey(fv) + ")"
+    case bitsel(b, i) => "bs:(" + exprKey(b) + "," + exprKey(i) + ")"
+    case partsel(b, hi, lo) => "ps:(" + exprKey(b) + "," + exprKey(hi) + "," + exprKey(lo) + ")"
+    case instance(i, m) => "in:" + i + ":" + m
+    case instanceWithPorts(i, m, p) => "inw:" + i + ":" + m + ":" + p
+    case subSignal(i, s) => "ss:" + i + ":" + s
+    case createMem(n, wc, w) => "cm:" + n + ":" + nat_to_dec(wc) + ":" + nat_to_dec(w)
+    case memRead(m, a) => "mr:(" + exprKey(m) + "," + exprKey(a) + ")"
+    case memWrite(m, a, d, en) => "mw:(" + exprKey(m) + "," + exprKey(a) + "," + exprKey(d) + "," + exprKey(en) + ")"
+    case assertExpr(c, m, s) => "as:(" + exprKey(c) + "," + m + "," + chkSevKey(s) + ")"
+    case assertExprCd(c, m, s, cd) => "asc:(" + exprKey(c) + "," + m + "," + chkSevKey(s) + "," + cd.clockName + "/" + cd.resetName + ")"
+    // BlackBox parameter marker (hdl-core.typort bbMarkerExpr): S = SELF
+    // (isInst=false), I = INSTANCE (isInst=true)
+    case bbMarkerExpr(isInst, p) =>
+        match isInst {
+            case true => "bbm:(I," + p + ")"
+            case false => "bbm:(S," + p + ")"
+        }
+}
+
+// ---------- module facts accumulator ----------
+
+/// One hierarchical-port connection: the instance name, the port name, and isLhs = true when the port is on the LEFT of `:=` (parent drives child) versus false when it is read on the right (parent reads child).
+/// Consumed by ruleConnDir (HDL020/021/025) and by connCovers/ruleInstPorts (HDL022); scanExpr records the isLhs=false direction and scanLhsConn the isLhs=true one.
+struct ConnInfo {
+    /// Instance name on the connecting side.
+    inst: String
+    /// Port name on the instance.
+    port: String
+    /// True when the connection drives the instance port.
+    isLhs: Boolean
+}
+
+/// One sub-module instance: instance name, child module name, and raw = true for `instanceWithPorts` (opaque port string) versus false for the typed `instance` form.
+/// ruleInsts emits HDL024 for every raw instance and runs HDL022 only for non-raw ones; instModule resolves a connection's child module from this list.
+struct InstInfo {
+    /// Instance name as declared.
+    /// Instance name as declared.
+    inst: String
+    /// Instantiated module name.
+    mdl: String
+    /// True for an opaque string-port instantiation (no structured ports).
+    raw: Boolean
+}
+
+/// Accumulator for the whole-def statement scan: decls (List[SigDecl]), reads (names read in expression position), conns, insts, facts (per-signal DriveFacts) and seen (the exprKey set used to collapse replays).
+/// Filled by scanAll -> scanStmt -> scanExpr and consumed by ruleDanglingRead/UnusedDecl/OutUndriven/Drivers/OwnInputDriven; runChecks rewrites decls with dropShadowedWires before those rules run.
+struct ModFacts {
+    /// Signal declarations collected by the phase-1 scan.
+    decls: List[SigDecl]
+    /// Signals read in this module (for the undriven / unread checks).
+    reads: List[String]
+    /// Hierarchical connections touching this module.
+    conns: List[ConnInfo]
+    /// Sub-module instantiations inside this module.
+    insts: List[InstInfo]
+    /// Per-signal drive facts (uncond/cond, comb/clk, domains).
+    facts: List[DriveFacts]
+    /// Statement keys already scanned, so macro replay does not double count.
+    seen: List[String]
+}
+
+/// Prepends one name to ModFacts.reads, leaving every other field untouched.
+/// Called from scanExpr's fallback branch for every declaration node reached in expression position; the resulting list is what HDL001 iterates and HDL002 tests with chkStrIn.
+def mfAddRead(acc: ModFacts, nm: String): ModFacts =
+    ModFacts.mk(acc.decls, lcons nm acc.reads, acc.conns, acc.insts, acc.facts, acc.seen)
+
+/// Adds every signal read by a typed core expression to ModFacts.reads.
+def mfAddReads(names: List[String], acc: ModFacts): ModFacts = match names {
+    case lnil => acc
+    case lcons(n, t) => mfAddReads(t, mfAddRead(acc, n))
+}
+
+/// Prepends one SigDecl to ModFacts.decls.
+/// Called by scanStmt only for statement-position declaration nodes. The def's statement vec is itself newest-first (hdl-core's addExprToModuleHelper conses onto ModuleDef.expr), so walking it front-to-back and prepending here puts the list back into source order.
+def mfAddDecl(acc: ModFacts, d: SigDecl): ModFacts =
+    ModFacts.mk(lcons d acc.decls, acc.reads, acc.conns, acc.insts, acc.facts, acc.seen)
+
+/// Prepends one ConnInfo to ModFacts.conns.
+/// Called from scanExpr (RHS subSignal -> isLhs=false) and scanLhsConn (LHS subSignal -> isLhs=true).
+def mfAddConn(acc: ModFacts, c: ConnInfo): ModFacts =
+    ModFacts.mk(acc.decls, acc.reads, lcons c acc.conns, acc.insts, acc.facts, acc.seen)
+
+/// Prepends one InstInfo to ModFacts.insts.
+/// Called by scanStmt for both the `instance` and `instanceWithPorts` statement forms.
+def mfAddInst(acc: ModFacts, i: InstInfo): ModFacts =
+    ModFacts.mk(acc.decls, acc.reads, acc.conns, lcons i acc.insts, acc.facts, acc.seen)
+
+/// Records one drive on `nm` by folding it into ModFacts.facts through updFacts (comb/cond/cd forwarded unchanged).
+/// Called by scanStmt for assign (comb=true) and regAssign/regAssignCd (comb=false); every rule that reports a driver conflict reads the facts it produces.
+def mfAddDrive(acc: ModFacts, nm: String, comb: Boolean, cond: Boolean, cd: Option[ClockDomain]): ModFacts =
+    ModFacts.mk(acc.decls, acc.reads, acc.conns, acc.insts, updFacts(acc.facts, nm, comb, cond, cd), acc.seen)
+
+// ---------- scanners ----------
+// Dependency order is acyclic (typort defs elaborate in file order):
+// scanExpr -> {mfAddRead, mfAddConn, scanExpr}
+// scanLhsIdx -> scanExpr
+// scanStmt -> {scanExpr, scanLhsConn, scanLhsIdx, scanStmt, adders}
+// A when-node reached from scanExpr (defensive; generated trees put
+// when nodes at statement position only) scans its body with scanExpr,
+// which counts the assignment LHS root as a read — acceptable
+// imprecision for a shape that does not occur in generated trees.
+
+/// Expression-position scan: collects reads (create* names) and
+/// child-port reads (RHS subSignal -> connection with isLhs = false).
+def scanExpr(e: Expr, acc: ModFacts): ModFacts = match e {
+    case subSignal(inm, pnm) => mfAddConn(acc, ConnInfo.mk(inm, pnm, false))
+    case literal(_) => acc
+    case sizedLiteral(_, _) => acc
+    case nop => acc
+    case unary(_, x) => scanExpr(x, acc)
+    case binary(l, _, r) =>
+        let a1 = scanExpr(l, acc);
+        scanExpr(r, a1)
+    case mux(c, tv, fv) =>
+        let a1 = scanExpr(c, acc);
+        let a2 = scanExpr(tv, a1);
+        scanExpr(fv, a2)
+    case bitsel(b, i) =>
+        let a1 = scanExpr(b, acc);
+        scanExpr(i, a1)
+    case partsel(b, hi, lo) =>
+        let a1 = scanExpr(b, acc);
+        let a2 = scanExpr(hi, a1);
+        scanExpr(lo, a2)
+    case memRead(m, a) =>
+        let a1 = scanExpr(m, acc);
+        scanExpr(a, a1)
+    case memWrite(m, a, d, en) =>
+        let a1 = scanExpr(m, acc);
+        let a2 = scanExpr(a, a1);
+        let a3 = scanExpr(d, a2);
+        scanExpr(en, a3)
+    case when(c, b, eb) =>
+        let a1 = scanExpr(c, acc);
+        let a2 = scanExpr(b, a1);
+        match eb {
+            case None => a2
+            case Some(e2) => scanExpr(e2, a2)
+        }
+    case block(h, t) =>
+        let a1 = scanExpr(h, acc);
+        scanExpr(t, a1)
+    case assign(l, r) =>
+        let a1 = scanExpr(l, acc);
+        scanExpr(r, a1)
+    case regAssign(l, r) =>
+        let a1 = scanExpr(l, acc);
+        scanExpr(r, a1)
+    case regAssignCd(l, r, _) =>
+        let a1 = scanExpr(l, acc);
+        scanExpr(r, a1)
+    case instance(_, _) => acc
+    case instanceWithPorts(_, _, _) => acc
+    // blackbox parameter marker: pure emission-channel payload, zero reads
+    case bbMarkerExpr(_, _) => acc
+    // ORDER: coreBoxReads is SOURCE order (hdl-core's `cirReads` convention).
+    // mfAddReads walks it front-to-back and PREPENDS each name, exactly like the
+    // legacy arms above do through mfAddRead; the newest-first `reads`
+    // accumulator therefore reverses it within this statement. No list_reverse
+    // belongs here - the source-order convention lives in hdl-core only.
+    case tcore(box) => mfAddReads(coreBoxReads(box), acc)
+    case _ =>
+        let nm = exprName(e);
+        match str_eq(nm, "") {
+            case true => acc
+            case false => mfAddRead(acc, nm)
+        }
+}
+
+/// Root signal name of a typed-core LHS view: an `eVar`, or the bit-range /
+/// signedness wrappers S4 puts around it (`eSlice` for `.slice`, `eBitSel` for
+/// `a[i]`, the asBits/asSInt casts). "" for any other TExpr shape.
+def tExprLhsRoot[t: HType](e: TExpr t): String = match e {
+    case eVar(n) => n
+    case eSlice(a, _, _) => tExprLhsRoot a
+    case eBitSel(a, _) => tExprLhsRoot a
+    case eBitsToSInt(a) => tExprLhsRoot a
+    case eSIntToBits(a) => tExprLhsRoot a
+    case _ => ""
+}
+
+/// tExprLhsRoot for a packaged CoreBox: the box's HType index is existential,
+/// so coreBoxAt needs a concrete index - dispatch on box.ty (all four HType
+/// constructors) and recurse into the specialised TExpr.
+def coreBoxLhsRoot(box: CoreBox): String = match box.ty {
+    case hBool => match coreBoxAt[hBool] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hBits(w) => match coreBoxAt[hBits w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hUInt(w) => match coreBoxAt[hUInt w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+    case hSInt(w) => match coreBoxAt[hSInt w] box {
+        case Some(x) => tExprLhsRoot x
+        case None => ""
+    }
+}
+
+/// Root signal name of an assignment LHS (through bitsel/partsel bases);
+/// "" for subSignal LHS (recorded as a connection instead).
+/// A tcore LHS (post-S4 `.slice` / `[i]` / cast view) resolves through
+/// coreBoxLhsRoot, so slice writes still count as drives of the base signal.
+def lhsRoot(e: Expr): String = match e {
+    case bitsel(b, _) => lhsRoot(b)
+    case partsel(b, _, _) => lhsRoot(b)
+    case tcore(box) => coreBoxLhsRoot box
+    case _ => exprName(e)
+}
+
+/// LHS-side extra reads: dynamic index expressions of bitsel/partsel LHS
+/// (`t[i] := x` reads i). The base signal itself is a drive target, not
+/// a read, so only the index sub-expressions are scanned.
+def scanLhsIdx(e: Expr, acc: ModFacts): ModFacts = match e {
+    case bitsel(b, i) =>
+        let a1 = scanLhsIdx(b, acc);
+        scanExpr(i, a1)
+    case partsel(b, hi, lo) =>
+        let a1 = scanLhsIdx(b, acc);
+        let a2 = scanExpr(hi, a1);
+        scanExpr(lo, a2)
+    case _ => acc
+}
+
+/// LHS connection: `u.port := x` records parent-drives-child.
+def scanLhsConn(e: Expr, acc: ModFacts): ModFacts = match e {
+    case subSignal(inm, pnm) => mfAddConn(acc, ConnInfo.mk(inm, pnm, true))
+    case _ => acc
+}
+
+/// Statement-position scan. underWhen marks assignments inside a when
+/// (the tree records each such assignment as when(cond, assign, None)
+/// with its FULL flattened condition — nesting need not be counted).
+def scanStmt(e: Expr, underWhen: Boolean, acc: ModFacts): ModFacts = match e {
+    case assign(lhs, rhs) =>
+        let a1 = scanExpr(rhs, acc);
+        let a2 = scanLhsConn(lhs, a1);
+        let a3 = scanLhsIdx(lhs, a2);
+        let nm = lhsRoot(lhs);
+        match str_eq(nm, "") {
+            case true => a3
+            case false => mfAddDrive(a3, nm, true, underWhen, None)
+        }
+    case regAssign(lhs, rhs) =>
+        let a1 = scanExpr(rhs, acc);
+        let a2 = scanLhsConn(lhs, a1);
+        let a3 = scanLhsIdx(lhs, a2);
+        let nm = lhsRoot(lhs);
+        match str_eq(nm, "") {
+            case true => a3
+            case false => mfAddDrive(a3, nm, false, underWhen, None)
+        }
+    case regAssignCd(lhs, rhs, cd) =>
+        let a1 = scanExpr(rhs, acc);
+        let a2 = scanLhsConn(lhs, a1);
+        let a3 = scanLhsIdx(lhs, a2);
+        let nm = lhsRoot(lhs);
+        match str_eq(nm, "") {
+            case true => a3
+            case false => mfAddDrive(a3, nm, false, underWhen, Some(cd))
+        }
+    case when(cond, body, elseBody) =>
+        let a1 = scanExpr(cond, acc);
+        let a2 = scanStmt(body, true, a1);
+        match elseBody {
+            case None => a2
+            case Some(eb) => scanStmt(eb, true, a2)
+        }
+    case block(head, tail) =>
+        let a1 = scanStmt(head, underWhen, acc);
+        scanStmt(tail, underWhen, a1)
+    case instance(inm, mnm) => mfAddInst(acc, InstInfo.mk(inm, mnm, false))
+    case instanceWithPorts(inm, mnm, _) => mfAddInst(acc, InstInfo.mk(inm, mnm, true))
+    case memWrite(mem, addr, data, en) =>
+        let _ = mem;
+        let a1 = scanExpr(addr, acc);
+        let a2 = scanExpr(data, a1);
+        scanExpr(en, a2)
+    // assert 条件算一次"读取"、不是驱动（docs/hdl-blackbox-sim-design.md §3.4）：
+    // 只被断言读取的信号不触发 HDL002；条件信号进 reads；断言不进 DriveFacts，
+    // HDL010-013 不受影响。
+    case assertExpr(c, _, _) => scanExpr(c, acc)
+    case assertExprCd(c, _, _, _) => scanExpr(c, acc)
+    // blackbox parameter marker: zero reads, zero drives, not a declaration
+    // (the dedicated bbMarkerExpr variant ends the assertExpr aliasing — a
+    // user `assert(false.into, msg)` can no longer gate the body rules)
+    case bbMarkerExpr(_, _) => acc
+    case _ =>
+        let d = declOf(e);
+        match d {
+            case Some(sd) => mfAddDecl(acc, sd)
+            case None => scanExpr(e, acc)
+        }
+}
+
+/// Walks a module's top-level Vec[Expr], skipping any statement whose exprKey is already in acc.seen and scanning the rest with scanStmt(underWhen=false).
+/// This is the replay collapse: class-field evaluation re-appends the body statement several times, so a statement is only analysed on its first appearance. It also fixes `underWhen=false` for top-level statements (nesting is carried by the when case itself).
+def scanAll[ne: Nat](es: Vec[Expr] ne, acc: ModFacts): ModFacts = match es {
+    case nil => acc
+    case cons(h, t) =>
+        let k = exprKey(h);
+        let dup = chkStrIn(k, acc.seen);
+        let acc2 = match dup {
+            case true => acc
+            case false => scanStmt(h, false, ModFacts.mk(acc.decls, acc.reads, acc.conns, acc.insts, acc.facts, lcons k acc.seen))
+        };
+        scanAll(t, acc2)
+}
+
+// ---------- port table (global "ModulePortTable") ----------
+// Registered by every module's close-check (idempotent overwrite by
+// module name). Parent checks read it back: a child's constructor
+// re-runs during the parent's body elaboration, so the table is
+// rebuilt on demand even after mutable_map was cleared per file.
+
+/// The port signature of one module as registered in the global port table: module name plus the kIn / (kOut ++ kOutReg) / kInOut name lists.
+/// Built by registerPortTable from the normalized decls; read back by ruleConnDir (HDL020/021/025) and by ruleInsts to derive the ports HDL022 requires.
+struct PortEntry {
+    /// Module name the port belongs to.
+    mdl: String
+    /// Input port names.
+    ins: List[String]
+    /// Output port names.
+    outs: List[String]
+    /// Inout port names.
+    inouts: List[String]
+}
+
+/// Wrapper for the design-wide List[PortEntry] stored under the mutable global "ModulePortTable" (a global holds one value, so the list needs a struct around it).
+/// portTableAdd overwrites by module name, which is what lets every registration round self-heal the table without cache gating.
+struct ModulePortTable {
+    /// Nested port entries for sub-blackbox instantiations.
+    entries: List[PortEntry]
+}
+
+/// All declared names whose SigKind is exactly `k`, in declaration-list order.
+/// registerPortTable calls it four times (kIn, kOut, kOutReg, kInOut) to build a PortEntry; note a name with several entries contributes one occurrence per matching entry.
+def namesOfKind(ds: List[SigDecl], k: SigKind): List[String] = match ds {
+    case lnil => lnil
+    case lcons(d, t) => match kindEq(d.kind, k) {
+        case true => lcons(d.name, namesOfKind(t, k))
+        case false => namesOfKind(t, k)
+    }
+}
+
+/// Drops every entry registered for module `mdl`, keeping the others in order.
+/// Used by portTableAdd to implement last-registration-wins overwrite by module name.
+def portEntryFilter(es: List[PortEntry], mdl: String): List[PortEntry] = match es {
+    case lnil => lnil
+    case lcons(e, t) => match str_eq(e.mdl, mdl) {
+        case true => portEntryFilter(t, mdl)
+        case false => lcons(e, portEntryFilter(t, mdl))
+    }
+}
+
+/// Registers `e` at the head of the table after removing any earlier entry for the same module name — idempotent overwrite, never cache-gated.
+/// Called only from registerPortTable via change_mutable_default on the "ModulePortTable" global.
+def portTableAdd(tbl: ModulePortTable, e: PortEntry): ModulePortTable =
+    ModulePortTable.mk(lcons(e, portEntryFilter(tbl.entries, e.mdl)))
+
+/// The registered port entry for module `mdl`, or None when that module has no entry at all (never closed, or its registration round has not run yet).
+/// ruleConnDir and ruleInsts treat None as "child unknown" and stay silent, so a missing entry silently disables the parent-side port rules for that instance.
+def findPorts(es: List[PortEntry], mdl: String): Option[PortEntry] = match es {
+    case lnil => None
+    case lcons(e, t) => match str_eq(e.mdl, mdl) {
+        case true => Some(e)
+        case false => findPorts(t, mdl)
+    }
+}
+
+// A signal name may carry SEVERAL decl entries: bundle factories first
+// create plain wires (TypeName.create), then .asMaster/.asSlave rebuild
+// directed ports with the same names — the Verilog generator drops the
+// shadowed wires ("ports take precedence over same-named wires"). The
+// checker must apply the same precedence or port-kind lookups hit the
+// leftover wire entries.
+
+/// True iff some entry named `nm` has a port kind (kIn, kOut, kInOut or kOutReg); plain wires and kReg entries do not count.
+/// Predicate behind dropShadowedWires' precedence rule (a port beats a same-named wire).
+def hasPortEntry(ds: List[SigDecl], nm: String): Boolean = match ds {
+    case lnil => false
+    case lcons(d, t) => match str_eq(d.name, nm) {
+        case true => chkBor(chkBor(kindEq(d.kind, kIn), chkBor(kindEq(d.kind, kOut), chkBor(kindEq(d.kind, kInOut), kindEq(d.kind, kOutReg)))), hasPortEntry(t, nm))
+        case false => hasPortEntry(t, nm)
+    }
+}
+
+/// Removes each kWire entry whose name is also carried by a port-kind entry later in the list — i.e. the directed port rebuilt afterwards (.asMaster/.asSlave after TypeName.create), which is exactly the shadowing case.
+/// Mirrors the Verilog generator's "ports take precedence over same-named wires": without this the kind lookups of HDL001/002/003/023 would hit the leftover wire entries. Non-wire entries are never dropped. The list is in source order (see mfAddDecl), so "later in the list" means "later in the body".
+def dropShadowedWires(ds: List[SigDecl]): List[SigDecl] = match ds {
+    case lnil => lnil
+    case lcons(d, t) => match kindEq(d.kind, kWire) {
+        case true => match hasPortEntry(t, d.name) {
+            case true => dropShadowedWires(t)
+            case false => lcons(d, dropShadowedWires(t))
+        }
+        case false => lcons(d, dropShadowedWires(t))
+    }
+}
+
+// ---------- queries ----------
+
+/// The DriveFacts accumulated for `nm`, or None when the signal was never assigned anywhere in the def.
+/// The None/Some split is the "is it driven at all" test: HDL001 (a read with no fact is dangling unless it is an input/inout/mem/output) and HDL003/HDL023 (a port with no fact is undriven / a driven input is an error).
+def findFacts(facts: List[DriveFacts], nm: String): Option[DriveFacts] = match facts {
+    case lnil => None
+    case lcons(f, t) => match str_eq(f.name, nm) {
+        case true => Some(f)
+        case false => findFacts(t, nm)
+    }
+}
+
+/// OR-continue over same-name entries: a name may legitimately carry a
+/// wire entry AND a port entry (see dropShadowedWires) before normalize.
+def declIsKind(ds: List[SigDecl], nm: String, k: SigKind): Boolean = match ds {
+    case lnil => false
+    case lcons(d, t) => match str_eq(d.name, nm) {
+        case true => chkBor(kindEq(d.kind, k), declIsKind(t, nm, k))
+        case false => declIsKind(t, nm, k)
+    }
+}
+
+/// The child module name of instance `iname`, or None when no such instance was recorded by the scan.
+/// ruleConnDir resolves the child through this before looking its ports up in the global table; None suppresses HDL020/021/025 for that connection.
+def instModule(insts: List[InstInfo], iname: String): Option[String] = match insts {
+    case lnil => None
+    case lcons(i, t) => match str_eq(i.inst, iname) {
+        case true => Some(i.mdl)
+        case false => instModule(t, iname)
+    }
+}
+
+// ---------- rules ----------
+
+/// The single funnel for every diagnostic in this file: calls the Rust builtin report_check_issue(code, module, signal, message) and discards its result.
+/// The builtin appends one "code|module|signal|message" line to the mutable global "CheckIssues" with line-level dedup (src/L06_string/cxt.rs, src/L13_namespace/cxt.rs); lib.rs later drains those lines into WARNING diagnostics.
+def chkReport(code: String, mname: String, sig: String, msg: String): Unit =
+    let _ = report_check_issue(code, mname, sig, msg);
+    unit
+
+// HDL004: width is not a ground number. The width reached the module tree
+// frozen as an unevaluated elaboration-time variable (the visible symptom of
+// the typeclass instance Nat param bug on width-parameterized modules —
+// docs/l13-typeclass-instance-nat-param-bug.md: impl Nat parameters used at
+// runtime freeze as dangling level variables); the Verilog generator's
+// width_range then counts 0 and the signal silently degrades to 1 bit.
+// This rule makes the degradation visible instead of silent.
+//
+// GATING: the class two-phase elaboration ALSO builds a throwaway tree while
+// type-checking the fields (Phase A), where EVERY width — including the
+// macro-transcribed ports — is the class parameter as a Rigid variable, so
+// nothing is ground there. A round with zero ground widths is that Phase-A
+// artifact, not a real design: only report when the same module also has at
+// least one ground width (the runtime round's ports are always ground).
+/// If `e` is a width-carrying declaration node (every create*Width* / createSInt*Width* / createOutRegWidth* variant and createMem), returns (name, nat_is_ground(width)); any other Expr yields None.
+/// The Boolean is the HDL004 test: false means the width is still an unevaluated elaboration-time variable, which the Verilog generator's width_range reads as 0 and silently degrades the signal to 1 bit.
+def widthProbe(e: Expr): Option[Tuple2[String, Boolean]] = match e {
+    case createWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createInWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createOutWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createInOutWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntInWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntOutWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntInOutWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createRegWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createRegWidthInit(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createRegWidthCd(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createRegWidthInitCd(n, w, _, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntRegWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntRegWidthInit(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntRegWidthCd(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntRegWidthInitCd(n, w, _, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createOutRegWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createOutRegWidthInit(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntOutRegWidth(n, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createSIntOutRegWidthInit(n, w, _) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case createMem(n, _, w) => Some(Tuple2.mk(n, nat_is_ground(w)))
+    case _ => None
+}
+
+/// Running HDL004 tally over a def's top-level statements: groundCount = how many width-carrying declarations have a ground width, bad = the names whose width is not ground.
+/// ruleWidthGround only reports `bad` when groundCount is non-zero, because a Phase-A type-check tree has no ground widths at all.
+struct WidthScan {
+    /// How many widths were statically known (ground).
+    groundCount: Nat
+    /// Names whose width could not be resolved statically.
+    bad: List[String]
+}
+
+/// Folds one statement into the WidthScan: a ground width increments groundCount, a non-ground width prepends the name to bad, and a node that carries no width is ignored entirely.
+/// Composed by widthScanAll; names are prepended while the def's statement vec is walked newest-first, so `bad` ends up in source order.
+def widthScanStep(e: Expr, acc: WidthScan): WidthScan = match widthProbe(e) {
+    case None => acc
+    case Some(p) => match p._2 {
+        case true => WidthScan.mk(succ(acc.groundCount), acc.bad)
+        case false => WidthScan.mk(acc.groundCount, lcons(p._1, acc.bad))
+    }
+}
+
+/// Applies widthScanStep to every element of a whole Vec[Expr] and returns the accumulated WidthScan.
+/// Called once by ruleWidthGround with a fresh WidthScan.mk(0, lnil) over the module's top-level expressions.
+def widthScanAll[ne: Nat](es: Vec[Expr] ne, acc: WidthScan): WidthScan = match es {
+    case nil => acc
+    case cons(h, t) => widthScanAll(t, widthScanStep(h, acc))
+}
+
+// ── 出码前宽度守卫（2026-12-24）───────────────────────────────────────────
+// HDL004 只是**告警**，而且它按「同模块至少有一个 ground 宽度」门控（为了压掉
+// Phase-A 一次性树的误报）。但对**出码**来说，「端口宽度数不出来」就是错码：
+// `width_range` 会返回空串，端口静默降成 1 位（参数化 `module m[w: Nat]` 的
+// 声明期 rigid 被冻在端口 Expr 里，见 docs/l13-typeclass-instance-nat-param-bug.md）。
+// 这里把它变成**显式拒绝**：emit 打一行 designWidthGuard，结果不是 "OK" 就不写文件。
+
+/// 一个模块的宽度诊断行；有用 offender 时返回一行消息，否则返回 ""。
+def widthGuardMsg(modName: String, bad: List[String]): String = match bad {
+    case lnil => ""
+    case lcons(n, _) =>
+        let pre = string_concat("module ", modName);
+        let s1 = string_concat(pre, ": signal `");
+        let s2 = string_concat(s1, n);
+        let s3 = string_concat(s2, "` has a width that is not a ground Nat at emit time (it would be emitted as 1 bit). ");
+        string_concat(s3, "This is the parameterised-module width freeze - see docs/l13-typeclass-instance-nat-param-bug.md")
+}
+/// 逐个注册的 def 找第一个 offender（找到即返回，避免长消息）。
+def widthGuardDefs[n: Nat](defs: Vec[ModuleDef] n, acc: String): String = match defs {
+    case nil => acc
+    case cons(md, rest) => match str_eq(acc, "") {
+        case false => acc
+        case true => widthGuardDefs(rest,
+            widthGuardMsg(md.name, (widthScanAll(md.expr, WidthScan.mk(0, lnil))).bad))
+    }
+}
+
+/// ground 空注册表种子（不用多态 `nil`：全局/默认值必须是 ground 值）。
+def bareRegistry: ModuleRegistry =
+    let empty: Vec[ModuleDef] 0 = nil;
+    ModuleRegistry.mk(0, empty)
+
+/// emit 的宽度守卫："OK" 表示可以出码；其它内容是拒绝原因。
+def designWidthGuard(t: ModuleTree): String =
+    let top = headModuleDef(t.data);
+    match str_eq(top.name, "") {
+        case true => "OK"
+        case false =>
+            let reg: ModuleRegistry = get_global_default("ModuleRegistry", bareRegistry);
+            let selfMsg = widthGuardMsg(top.name, (widthScanAll(top.expr, WidthScan.mk(0, lnil))).bad);
+            let children = widthGuardDefs(reg.defs, "");
+            match str_eq(selfMsg, "") {
+                case false => selfMsg
+                case true => match str_eq(children, "") {
+                    case true => "OK"
+                    case false => children
+                }
+            }
+    }
+/// Emits one HDL004 diagnostic per non-ground width name via chkReport, recursing to lnil; the empty list is a no-op.
+/// The message names the module, the signal and the doc docs/l13-typeclass-instance-nat-param-bug.md, and only ruleWidthGround's gated branch ever calls it.
+def reportBadWidths(mname: String, bad: List[String]): Unit = match bad {
+    case lnil => unit
+    case lcons(n, t) =>
+        let _ = chkReport("HDL004", mname, n, "width is not a ground number — the signal degrades to 1 bit in the generated Verilog (frozen width, see docs/l13-typeclass-instance-nat-param-bug.md)");
+        reportBadWidths(mname, t)
+}
+
+/// HDL004 entry point: scans the def and reports every width-carrying declaration whose width is not ground — but only when the same def has at least one ground width.
+/// The gate is deliberate: the class two-phase elaboration also builds a throwaway tree in which every width (including the macro-transcribed ports) is a Rigid variable, so a round with zero ground widths is that Phase-A artifact and must stay silent. runChecks calls this unconditionally, blackboxes included.
+def ruleWidthGround[ne: Nat](mname: String, es: Vec[Expr] ne): Unit =
+    let scan = widthScanAll(es, WidthScan.mk(0, lnil));
+    let _ = match scan.groundCount {
+        case zero => unit
+        case succ(_) => reportBadWidths(mname, scan.bad)
+    };
+    unit
+
+/// HDL001: read but never driven (and not an input/inout port, mem, or
+/// output port — undriven outputs are HDL003's business).
+def ruleDanglingRead(mname: String, reads: List[String], mf: ModFacts): Unit = match reads {
+    case lnil => unit
+    case lcons(r, t) =>
+        let driven = match findFacts(mf.facts, r) {
+            case None => false
+            case Some(_) => true
+        };
+        let isPortIn = declIsKind(mf.decls, r, kIn);
+        let isPortInOut = declIsKind(mf.decls, r, kInOut);
+        let isMem = declIsKind(mf.decls, r, kMem);
+        let isPortOut = chkBor(declIsKind(mf.decls, r, kOut), declIsKind(mf.decls, r, kOutReg));
+        let ok = chkBor(driven, chkBor(isPortIn, chkBor(isPortInOut, chkBor(isMem, isPortOut))));
+        let _ = match chkBnot(ok) {
+            case true => chkReport("HDL001", mname, r, "read but never driven (and not an input port)")
+            case false => unit
+        };
+        ruleDanglingRead(mname, t, mf)
+}
+
+// HDL002: declared but never read (dead signal / unused input / dead mem).
+// The clock and reset ports are intentionally never read in RTL — skip them
+// (Verilog-compat folds `input clk` / `reset` / `rst_n` into real ports now,
+// so without this every module would report both).
+/// HDL002 ("declared but never read"): fires for each declaration that is not in mf.reads, restricted to the kinds kWire, kReg, kIn and kMem.
+/// Outputs and inouts are not covered by this rule, and any name equal to the module's clkName or rstName is skipped unconditionally — those ports are never read in RTL, so without the skip every module whose clk/reset became real ports would report twice.
+def ruleUnusedDecl(mname: String, clkName: String, rstName: String, ds: List[SigDecl], mf: ModFacts): Unit = match ds {
+    case lnil => unit
+    case lcons(d, t) =>
+        let read = chkStrIn(d.name, mf.reads);
+        let isClockOrReset = chkBor(chkStrEq(d.name, clkName), chkStrEq(d.name, rstName));
+        let checkable = chkBand(chkBnot(isClockOrReset), chkBor(kindEq(d.kind, kWire), chkBor(kindEq(d.kind, kReg), chkBor(kindEq(d.kind, kIn), kindEq(d.kind, kMem)))));
+        let _ = match chkBand(checkable, chkBnot(read)) {
+            case true => chkReport("HDL002", mname, d.name, "declared but never read")
+            case false => unit
+        };
+        ruleUnusedDecl(mname, clkName, rstName, t, mf)
+}
+
+// HDL003: output port never driven.
+/// HDL003 ("output port never driven"): fires for each kOut/kOutReg declaration for which findFacts finds no DriveFacts entry at all.
+/// A partly driven output does not report here — one assignment to any bit of the root name creates the fact, and the remaining conflict cases belong to HDL010-013.
+def ruleOutUndriven(mname: String, ds: List[SigDecl], mf: ModFacts): Unit = match ds {
+    case lnil => unit
+    case lcons(d, t) =>
+        let isOut = chkBor(kindEq(d.kind, kOut), kindEq(d.kind, kOutReg));
+        let driven = match findFacts(mf.facts, d.name) {
+            case None => false
+            case Some(_) => true
+        };
+        let _ = match chkBand(isOut, chkBnot(driven)) {
+            case true => chkReport("HDL003", mname, d.name, "output port never driven")
+            case false => unit
+        };
+        ruleOutUndriven(mname, t, mf)
+}
+
+// HDL010/011/012/013: per-signal driver conflicts.
+// rangeSafe (phase 3, hdl-check-graph.typort): roots whose comb drivers are
+// all partial bit-range writes with pairwise disjoint static ranges (or
+// mutually exclusive conditions). For those roots HDL010/011 are the
+// documented false positives of name-level conflict counting (a bit-sliced
+// bus is legally driven from several statements), so both are suppressed
+// here; HDL012/013 (comb/clk + multi-domain mixing) are NOT affected.
+//
+// HDL013 is an over-approximation by construction: ruleDrivers only sees the
+// signal's own DriveFacts and has no access to the module's own clock domain
+// `md.cd`. A register driven once by a plain default-domain assignment and
+// once by regAssignCd with the SAME module domain therefore has defClk > 0
+// and one explicit cd, and is reported as "driven from multiple clock
+// domains" although only one domain is involved. The predicate is exactly
+// the one specified in docs/hdl-selfcheck-design.md:91; no test pins it.
+/// HDL010/011/012/013 per DriveFacts: HDL010 when uncondComb >= 2, HDL011 when uncondComb > 0 and condComb > 0, HDL012 when any combinational count and any clocked count are both non-zero, HDL013 when the signal has two distinct explicit clock domains or defClk > 0 together with at least one explicit domain.
+/// rangeSafe (phase 3, hdl-check-graph.typort — the throwaway rangeSafeOf(drives) list) suppresses HDL010 and HDL011 for roots whose comb drivers are all partial static bit-range writes; those are the documented name-level false positives of a bit-sliced bus driven from several statements. HDL012/013 are never suppressed.
+def ruleDrivers(mname: String, facts: List[DriveFacts], rangeSafe: List[String]): Unit = match facts {
+    case lnil => unit
+    case lcons(f, t) =>
+        let safe = chkStrIn(f.name, rangeSafe);
+        let multi = match f.uncondComb {
+            case succ(succ(_)) => true
+            case _ => false
+        };
+        let mixed11 = chkBand(chkNatNonZero(f.uncondComb), chkNatNonZero(f.condComb));
+        let anyComb = chkBor(chkNatNonZero(f.uncondComb), chkNatNonZero(f.condComb));
+        let anyClk = chkBor(chkNatNonZero(f.uncondClk), chkNatNonZero(f.condClk));
+        let mixed12 = chkBand(anyComb, anyClk);
+        let twoCds = match f.cds {
+            case lcons(_, lcons(_, _)) => true
+            case _ => false
+        };
+        let hasExplicitCd = match f.cds {
+            case lnil => false
+            case lcons(_, _) => true
+        };
+        let multiCd = chkBor(twoCds, chkBand(chkNatNonZero(f.defClk), hasExplicitCd));
+        let _ = match multi {
+            case true => match safe {
+                case true => unit
+                case false => chkReport("HDL010", mname, f.name, "multiple unconditional assignments")
+            }
+            case false => unit
+        };
+        let _ = match mixed11 {
+            case true => match safe {
+                case true => unit
+                case false => chkReport("HDL011", mname, f.name, "unconditional and conditional assignments mixed (assign + always block conflict)")
+            }
+            case false => unit
+        };
+        let _ = match mixed12 {
+            case true => chkReport("HDL012", mname, f.name, "combinational and clocked assignments mixed on the same signal")
+            case false => unit
+        };
+        let _ = match multiCd {
+            case true => chkReport("HDL013", mname, f.name, "register driven from multiple clock domains")
+            case false => unit
+        };
+        ruleDrivers(mname, t, rangeSafe)
+}
+
+// HDL023: the module drives its own input port.
+/// HDL023 ("module drives its own input port"): fires for each kIn declaration that does have a DriveFacts entry, i.e. an assign/regAssign/LHS whose root name is that input port.
+/// It iterates declarations rather than facts, so the name must still be classified kIn in the normalized list (dropShadowedWires has already removed same-named wire leftovers).
+def ruleOwnInputDriven(mname: String, ds: List[SigDecl], mf: ModFacts): Unit = match ds {
+    case lnil => unit
+    case lcons(d, t) =>
+        let driven = match findFacts(mf.facts, d.name) {
+            case None => false
+            case Some(_) => true
+        };
+        let _ = match chkBand(kindEq(d.kind, kIn), driven) {
+            case true => chkReport("HDL023", mname, d.name, "module drives its own input port")
+            case false => unit
+        };
+        ruleOwnInputDriven(mname, t, mf)
+}
+
+// HDL020/021/025: parent-side port direction at each connection.
+/// Parent-side direction checks at every recorded connection: HDL020 when a LHS connection (`u.port := x`, isLhs=true) targets a port listed in the child's outs, HDL021 when a RHS read (isLhs=false) targets a child's ins, and HDL025 when the port name is in none of ins/outs/inouts.
+/// inout ports are exempt from both HDL020 and HDL021; a connection whose child module (instModule None) or port entry (findPorts None) cannot be resolved is skipped silently.
+def ruleConnDir(mname: String, conns: List[ConnInfo], insts: List[InstInfo], tbl: ModulePortTable): Unit = match conns {
+    case lnil => unit
+    case lcons(c, t) =>
+        let mnm = instModule(insts, c.inst);
+        let pe = match mnm {
+            case None => None
+            case Some(m) => findPorts(tbl.entries, m)
+        };
+        let _ = match pe {
+            case None => unit
+            case Some(e) =>
+                let isIn = chkStrIn(c.port, e.ins);
+                let isOut = chkStrIn(c.port, e.outs);
+                let isInout = chkStrIn(c.port, e.inouts);
+                let badDrive = chkBand(c.isLhs, chkBand(isOut, chkBnot(isInout)));
+                let badRead = chkBand(chkBnot(c.isLhs), chkBand(isIn, chkBnot(isInout)));
+                let known = chkBor(isIn, chkBor(isOut, isInout));
+                let _ = match badDrive {
+                    case true => chkReport("HDL020", mname, c.inst + "." + c.port, "parent drives child module's OUTPUT port")
+                    case false => unit
+                };
+                let _ = match badRead {
+                    case true => chkReport("HDL021", mname, c.inst + "." + c.port, "parent reads child module's INPUT port")
+                    case false => unit
+                };
+                let _ = match known {
+                    case true => unit
+                    case false => chkReport("HDL025", mname, c.inst + "." + c.port, "connected port does not exist on child module")
+                };
+                unit
+        };
+        ruleConnDir(mname, t, insts, tbl)
+}
+
+// HDL022's connection-membership test. ruleInsts is what owns the rule's
+// shape: it demands only ins ++ outs, so inout ports are never required to
+// be connected, and it skips raw instances entirely (their port string is
+// invisible to the checker).
+/// True iff a connection for (iname, port) was recorded at all — the membership test behind HDL022's "unconnected" verdict; false on lnil.
+/// It is deliberately direction-blind: a parent either drives or reads the port, and both count as connected.
+def connCovers(conns: List[ConnInfo], iname: String, port: String): Boolean = match conns {
+    case lnil => false
+    case lcons(c, t) => match str_eq(c.inst, iname) {
+        case true => match str_eq(c.port, port) {
+            case true => true
+            case false => connCovers(t, iname, port)
+        }
+        case false => connCovers(t, iname, port)
+    }
+}
+
+/// HDL022 ("instance port left unconnected"): for each required port name in `ports`, reports when connCovers finds no connection for (iname, port).
+/// Callers pass only ins ++ outs, so inout ports are never demanded here; and ruleInsts calls this only for non-raw instances.
+def ruleInstPorts(mname: String, ports: List[String], iname: String, conns: List[ConnInfo]): Unit = match ports {
+    case lnil => unit
+    case lcons(p, t) =>
+        let covered = connCovers(conns, iname, p);
+        let _ = match covered {
+            case false => chkReport("HDL022", mname, iname + "." + p, "instance port left unconnected")
+            case true => unit
+        };
+        ruleInstPorts(mname, t, iname, conns)
+}
+
+// HDL024: raw instance connections bypass all checking.
+/// HDL024 ("instanceWithPorts bypasses HDL checking"): emitted once for every raw instance (InstInfo.raw), after which that instance is not checked further.
+/// Non-raw instances resolve their module in the port table (None -> silently unchecked) and get HDL022 over that module's ins ++ outs.
+def ruleInsts(mname: String, insts: List[InstInfo], conns: List[ConnInfo], tbl: ModulePortTable): Unit = match insts {
+    case lnil => unit
+    case lcons(i, t) =>
+        let _ = match i.raw {
+            case true => chkReport("HDL024", mname, i.inst, "instanceWithPorts bypasses HDL checking (raw port string)")
+            case false => unit
+        };
+        let _ = match i.raw {
+            case true => unit
+            case false =>
+                let pe = findPorts(tbl.entries, i.mdl);
+                match pe {
+                    case None => unit
+                    case Some(e) => ruleInstPorts(mname, list_append(e.ins, e.outs), i.inst, conns)
+                }
+        };
+        ruleInsts(mname, t, conns, tbl)
+}
+
+// ---------- entry ----------
+
+/// BlackBox 判定（本文件纯谓词，P2 收口修正；R2 评审 P1 修复改判据）：黑盒宏在
+/// def 自身的 expr 里留下 SELF 标记 bbMarkerExpr(isInst=false, <参数串>)
+///（专用变体纯发射通道，见 hdl-macros 的黑盒宏头注释与
+/// docs/hdl-blackbox-sim-design.md §4.5-3；旧载体
+/// assertExpr(literal(zero), <参数串>, AssertError) 与用户常量 Bool 断言
+/// `assert(false.into, msg)` 逐字节同构，会把普通模块误判成黑盒、整模块体被
+/// stub 静默替换——专用变体终结混叠）。
+/// 这里按变体判定，**不读任何全局**：runChecks 运行在类体检查求值上下文，
+/// 任何可达全局 op 的 def 调用在该上下文不可归约（docs/l13-typeclass-instance-
+/// nat-param-bug.md 的 lvl2ix/毒化纪律），注册表查询会返回停滞值、match 两支
+/// 都不求值 —— 五条体规则会对**所有**模块静默跳过（HDL001/002/003/010-013
+/// 全局失效，assert/legacy 既有测试回归）。
+/// NOTE: 平面元素模式（cons 内不再嵌套解构）——嵌套模式编译出悬空级别模式引用
+/// （lvl2ix，实测），与 hdl-verilog 的 bbIsBlackBox 同纪律。
+def chkBbDefIsBlackBox[en: Nat](es: Vec[Expr] en): Boolean = match es {
+    case nil => false
+    case cons(e, tail) =>
+        match e {
+            case bbMarkerExpr(isInst, _) =>
+                match isInst {
+                    case true => chkBbDefIsBlackBox(tail)
+                    case false => true
+                }
+            case _ => chkBbDefIsBlackBox(tail)
+        }
+}
+
+/// Port-table registration hoisted (phase 2). The table self-heals by
+/// idempotent overwrite (portTableAdd drops any existing entry for the same
+/// module name), so registration is never gated by a cache — analysis is
+/// per-round and the per-module cache was cancelled
+/// (docs/hdl-selfcheck-phase234-design.md §11.4). runChecks calls this while
+/// hdl-check-graph.typort's checkModuleAll registers the same entry a few
+/// statements earlier, so the entry is written twice per round with
+/// equivalent content (declOf and gDeclOf are arm-for-arm identical); the
+/// runChecks write is the one that survives. Registration is deliberately
+/// unconditional: the table must be repopulated on every round because the
+/// global is cleared between files.
+def registerPortTable(mname: String, decls: List[SigDecl]): Unit =
+    let entry = PortEntry.mk(
+        mname,
+        namesOfKind(decls, kIn),
+        list_append(namesOfKind(decls, kOut), namesOfKind(decls, kOutReg)),
+        namesOfKind(decls, kInOut));
+    let _ = change_mutable_default("ModulePortTable", x => portTableAdd(x, entry), ModulePortTable.mk(lnil));
+    unit
+
+/// The full analysis of one completed module def: scanAll over md.expr, normalize decls with dropShadowedWires, register the port entry, read the global table back, then run the five body rules unless the def is a blackbox, and always run HDL004 plus the connection rules.
+/// Blackbox gate: chkBbDefIsBlackBox(md.expr) clears only the five body rules (HDL001/002/003/010-013/023), which would all be false positives on a body-less module; registerPortTable and ruleWidthGround (HDL004) stay unconditional, and HDL020/021/025 + HDL024 run for every def. Called by checkModuleTreeAll (hdl-check-graph.typort) with the phase-3 rangeSafe list.
+def runChecks(md: ModuleDef, rangeSafe: List[String]): Unit =
+    let mfRaw = scanAll(md.expr, ModFacts.mk(lnil, lnil, lnil, lnil, lnil, lnil));
+    let mf = ModFacts.mk(dropShadowedWires(mfRaw.decls), mfRaw.reads, mfRaw.conns, mfRaw.insts, mfRaw.facts, mfRaw.seen);
+    let _ = registerPortTable(md.name, mf.decls);
+    let tbl: ModulePortTable = get_global("ModulePortTable");
+    // BlackBox 本体门控（docs/hdl-blackbox-sim-design.md §4.4）：黑盒无体，
+    // 五条体规则会全误报（HDL003 每个输出端口都“无驱动”、HDL001/002 端口
+    // 读写缺失、HDL010-013/023 驱动规则对无体模块无意义）。判定用 def 自身的
+    // SELF 标记（chkBbDefIsBlackBox，按 bbMarkerExpr(isInst=false) 变体判定
+    // 的纯谓词），见上方注释：registry 查询在检查上下文不可归约（原 hdl-core
+    // isBlackBoxName 因此删除）。端口表注册（上方）与 ruleWidthGround
+    // （HDL004——黑盒宽度退化同样要报）无条件保留；
+    // HDL020/021/022/025 规则本体零改动，父级查的就是这张端口表，黑盒实例
+    // 自动覆盖。
+    let isBb = chkBbDefIsBlackBox(md.expr);
+    let _ = match isBb {
+        case true => unit
+        case false =>
+            let _ = ruleDanglingRead(md.name, mf.reads, mf);
+            let _ = ruleUnusedDecl(md.name, md.cd.clockName, md.cd.resetName, mf.decls, mf);
+            let _ = ruleOutUndriven(md.name, mf.decls, mf);
+            let _ = ruleDrivers(md.name, mf.facts, rangeSafe);
+            let _ = ruleOwnInputDriven(md.name, mf.decls, mf);
+            unit
+    };
+    let _ = ruleWidthGround(md.name, md.expr);
+    let _ = ruleConnDir(md.name, mf.conns, mf.insts, tbl);
+    let _ = ruleInsts(md.name, mf.insts, mf.conns, tbl);
+    unit
+
+/// Module-macro CREATE-side hook (phase 1 only): analyze the completed head
+/// def and return the tree unchanged (checks are pure diagnostics). The
+/// empty head (headModuleDef's fallback for an empty tree) is skipped.
+/// Also registers the def in the design-wide ModuleRegistry (see
+/// hdl-core.typort) via registerModuleTree.
+///
+/// PHASE 2-4 NOTE: the module/blackbox macros now call the graph file's
+/// checkModuleTreeAll instead (hdl-check-graph.typort, loaded after this
+/// file — a typort def cannot call later-loaded defs, hence the entry
+/// inversion). The roll-back path is to point the macros' four `_res` lines
+/// (hdl-macros.typort) back here and delete the prelude's hdl-check-graph
+/// entry; that path cannot reproduce the graph rules, since this def passes
+/// an empty rangeSafe, i.e. exactly the phase-1 behavior.
+def checkModuleTree(t: ModuleTree): ModuleTree =
+    let md = headModuleDef(t.data);
+    let skip = str_eq(md.name, "");
+    let _ = match skip {
+        case true => unit
+        case false => runChecks(md, lnil)
+    };
+    let _ = registerModuleTree(t);
+    t

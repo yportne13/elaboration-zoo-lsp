@@ -1,0 +1,643 @@
+//! Stream interfaces and flow-control helpers.
+// ============================================================
+//  HDL Stream / Flow / Fragment —— SpinalHDL lib/Stream.scala、
+//  lib/Flow.scala、lib/Fragment.scala 复刻（Wave 2）
+//
+//  覆盖：
+//    Stream 握手原语：combStage/halfPipe/m2sPipe/s2mPipe/
+//                     throwWhen/haltWhen/continueWhen/takeWhen/freeRun
+//    StreamFifo（RAM 指针式）
+//    StreamMux / StreamDemux
+//    StreamArbiter（lowerPriority / roundRobin）
+//    StreamFork（同步）
+//    Fragment（last）：StreamFragment 基础操作
+//    Flow：toFlow、FlowMux
+//
+//  语言限制：payload 泛型硬件方法不可用，故按 UInt/Bits/Bool 各写一份
+//  （UInt/Bits 逻辑相同，Bool 用无宽寄存器）。Stream[T] 结构保持泛型。
+// ============================================================
+
+// ============================================================
+//  Stream 通用（纯连接，可泛型）
+// ============================================================
+
+impl[T] Stream[T] {
+    // 注意：payload 泛型操作需要 Data[T] 约束（语言不可用），
+    // 这里只提供 valid/ready 层面的方法；payload 连接按类型在下方实现。
+    /// Force `this.ready := true` (this side never applies backpressure) and
+    /// return the stream.
+    def freeRun(): Stream[T] =
+        let _ = this.ready := Bool.mk(None, literal(1));
+        this
+    /// Is the stream free right now: `!valid || ready`.
+    def isFree: Bool = Bool.mk(None, binary(unary("!", this.valid.zz_expr), "||", this.ready.zz_expr))
+    /// Is the stream stalled right now: `valid && !ready`.
+    def isStall: Bool = Bool.mk(None, binary(this.valid.zz_expr, "&&", unary("!", this.ready.zz_expr)))
+}
+
+// 按类型连接：out << in
+/// Connect `out << input` for a UInt payload: `out.valid := input.valid`,
+/// `out.payload := input.payload`, `input.ready := out.ready`.  Pure wiring, no
+/// registers.
+def streamConnectUInt[w: Nat](out: Stream[UInt[w]], input: Stream[UInt[w]]): Unit =
+    let _ = out.valid := input.valid;
+    let _ = out.payload := input.payload;
+    let _ = input.ready := out.ready;
+    unit
+
+/// Bits-payload variant of `streamConnectUInt` (identical wiring).
+def streamConnectBits[w: Nat](out: Stream[Bits[w]], input: Stream[Bits[w]]): Unit =
+    let _ = out.valid := input.valid;
+    let _ = out.payload := input.payload;
+    let _ = input.ready := out.ready;
+    unit
+
+// ============================================================
+//  combStage —— 组合级（无寄存器，等价直接连接）
+// ============================================================
+
+/// Combinational stage for a UInt payload: no register at all — a fresh
+/// `<bn>_ready` wire is fed back as `input.ready`, and the output stream re-uses
+/// the input's valid/payload.  Verilog: one extra wire, no storage.
+def streamCombStageUInt[bn: BindingName][w: Nat](input: Stream[UInt[w]]): Stream[UInt[w]] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = input.ready := outReady;
+    Stream.mk(input.valid, outReady, input.payload)
+
+/// Bits-payload variant of `streamCombStageUInt`.
+def streamCombStageBits[bn: BindingName][w: Nat](input: Stream[Bits[w]]): Stream[Bits[w]] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = input.ready := outReady;
+    Stream.mk(input.valid, outReady, input.payload)
+
+/// Bool-payload (no width) variant of `streamCombStageUInt`.  NOTE: this is the
+/// only combStage variant with no call site anywhere in the repo (prelude,
+/// examples, tests) — pinned by `prelude_hdl_c_tests`.
+def streamCombStageBool[bn: BindingName](input: Stream[Bool]): Stream[Bool] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = input.ready := outReady;
+    Stream.mk(input.valid, outReady, input.payload)
+
+// ============================================================
+//  m2sPipe —— valid/payload 打一拍（collapsBubble 默认开）
+//  rValid = RegNextWhen(input.valid, input.ready) init False
+//  rData  = RegNextWhen(input.payload, input.ready)
+//  input.ready = out.ready || !rValid
+//  （Stream.scala:493-495：self.ready := m2sPipe.ready; setWhen(!m2sPipe.valid)
+//    —— 空时随时收，满时等下游；原 rValid || outReady 为满/空写反，F1 已修）
+// ============================================================
+
+/// Master-to-slave pipe (m2sPipe) for a UInt payload: valid and payload are
+/// registered one cycle (`rValid = RegNextWhen(input.valid, input.ready)` init 0,
+/// `rData = RegNextWhen(input.payload, input.ready)`), and
+/// `input.ready = out.ready || !rValid` — an empty pipe accepts immediately, a
+/// full one waits for the downstream (Stream.scala:493-495; the earlier
+/// `rValid || outReady` had full/empty swapped).  Output valid/payload come from
+/// the registers.  Verilog: two `reg`s written inside one
+/// `when (<bn>_ready || !<bn>_valid)` clocked block.
+def streamM2sPipeUInt[bn: BindingName][w: Nat](input: Stream[UInt[w]]): Stream[UInt[w]] =
+    let rValid = newBoolRegInitNatNamed(bn.name + "_valid", 0);
+    let rData = newUIntRegNamed(bn.name + "_data", w);
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = whenBegin(input.ready.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValid.zz_expr, input.valid.zz_expr));
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "||", unary("!", rValid.zz_expr)));
+    Stream.mk(Bool.mk(None, rValid.zz_expr), outReady, UInt.mk(None, rData.zz_expr))
+
+/// Bits-payload variant of `streamM2sPipeUInt`.
+def streamM2sPipeBits[bn: BindingName][w: Nat](input: Stream[Bits[w]]): Stream[Bits[w]] =
+    let rValid = newBoolRegInitNatNamed(bn.name + "_valid", 0);
+    let rData = newBitsRegNamed(bn.name + "_data", w);
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = whenBegin(input.ready.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValid.zz_expr, input.valid.zz_expr));
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "||", unary("!", rValid.zz_expr)));
+    Stream.mk(Bool.mk(None, rValid.zz_expr), outReady, Bits.mk(None, rData.zz_expr))
+
+/// Bool-payload (no width) variant of `streamM2sPipeUInt`.
+def streamM2sPipeBool[bn: BindingName](input: Stream[Bool]): Stream[Bool] =
+    let rValid = newBoolRegInitNatNamed(bn.name + "_valid", 0);
+    let rData = newBoolRegNamed(bn.name + "_data");
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = whenBegin(input.ready.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValid.zz_expr, input.valid.zz_expr));
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "||", unary("!", rValid.zz_expr)));
+    Stream.mk(Bool.mk(None, rValid.zz_expr), outReady, Bool.mk(None, rData.zz_expr))
+
+// ============================================================
+//  s2mPipe —— skid buffer（ready 路径切一拍，延迟 0）
+//  rValidN = RegInit(True)；input.valid 时清 0；out.ready 时置 1
+//            （Stream.scala:499 RegInit(True) clearWhen(self.valid) setWhen(s2mPipe.ready)）
+//  rData   = RegNextWhen(input.payload, input.ready)   —— input.ready = rValidN，
+//            恰在反压开始的那一拍把直通拍存入 skid 寄存器
+//  input.ready = rValidN            （组合直通 → 零延迟）
+//  out.valid   = input.valid || !rValidN
+//  out.payload = rValidN ? input.payload : rData
+//  （原实现只把 ready 打一拍、无 rValidN/rData/bypass，反压沿上会丢数据，F2 已修）
+// ============================================================
+
+/// Slave-to-master pipe (s2mPipe) = skid buffer with zero latency:
+/// `rValidN = RegInit(1)`, cleared while `input.valid`, set while `out.ready`;
+/// `input.ready = rValidN` (combinational passthrough); `out.valid =
+/// input.valid || !rValidN`; `out.payload = rValidN ? input.payload : rData` with
+/// `rData = RegNextWhen(input.payload, rValidN)` (Stream.scala:498-512).  The
+/// `rData` capture happens exactly on the cycle backpressure starts, so no data
+/// is lost on the backpressure edge (the earlier ready-only one-cycle version was
+/// the F2 defect).
+def streamS2mPipeUInt[bn: BindingName][w: Nat](input: Stream[UInt[w]]): Stream[UInt[w]] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let rValidN = newBoolRegInitNatNamed(bn.name + "_validN", 1);
+    let rData = newUIntRegNamed(bn.name + "_data", w);
+    let _ = whenBegin(input.valid.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(0)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(outReady.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(1)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(rValidN.zz_expr);
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, rValidN.zz_expr);
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "||", unary("!", rValidN.zz_expr))),
+              outReady,
+              UInt.mk(None, Expr.mux(rValidN.zz_expr, input.payload.zz_expr, rData.zz_expr)))
+
+/// Bits-payload variant of `streamS2mPipeUInt`.
+def streamS2mPipeBits[bn: BindingName][w: Nat](input: Stream[Bits[w]]): Stream[Bits[w]] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let rValidN = newBoolRegInitNatNamed(bn.name + "_validN", 1);
+    let rData = newBitsRegNamed(bn.name + "_data", w);
+    let _ = whenBegin(input.valid.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(0)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(outReady.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(1)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(rValidN.zz_expr);
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, rValidN.zz_expr);
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "||", unary("!", rValidN.zz_expr))),
+              outReady,
+              Bits.mk(None, Expr.mux(rValidN.zz_expr, input.payload.zz_expr, rData.zz_expr)))
+
+/// Bool-payload (no width) variant of `streamS2mPipeUInt`.
+def streamS2mPipeBool[bn: BindingName](input: Stream[Bool]): Stream[Bool] =
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let rValidN = newBoolRegInitNatNamed(bn.name + "_validN", 1);
+    let rData = newBoolRegNamed(bn.name + "_data");
+    let _ = whenBegin(input.valid.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(0)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(outReady.zz_expr);
+    let _ = createSignalExpr("", regAssign(rValidN.zz_expr, literal(1)));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(rValidN.zz_expr);
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, rValidN.zz_expr);
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "||", unary("!", rValidN.zz_expr))),
+              outReady,
+              Bool.mk(None, Expr.mux(rValidN.zz_expr, input.payload.zz_expr, rData.zz_expr)))
+
+// ============================================================
+//  halfPipe —— 半流水：valid 打一拍；空时提前接受
+// ============================================================
+
+/// Half pipe for a UInt payload: only valid/payload are registered, captured
+/// while `input.valid || out.ready` (an empty pipe accepts immediately);
+/// `input.ready = out.ready || !rValid`; output valid/payload come from the
+/// registers.
+def streamHalfPipeUInt[bn: BindingName][w: Nat](input: Stream[UInt[w]]): Stream[UInt[w]] =
+    let rValid = newBoolRegInitNatNamed(bn.name + "_valid", 0);
+    let rData = newUIntRegNamed(bn.name + "_data", w);
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = whenBegin(binary(input.valid.zz_expr, "||", outReady.zz_expr));
+    let _ = createSignalExpr("", regAssign(rValid.zz_expr, input.valid.zz_expr));
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "||", unary("!", rValid.zz_expr)));
+    Stream.mk(Bool.mk(None, rValid.zz_expr), outReady, UInt.mk(None, rData.zz_expr))
+
+/// Bits-payload variant of `streamHalfPipeUInt`.
+def streamHalfPipeBits[bn: BindingName][w: Nat](input: Stream[Bits[w]]): Stream[Bits[w]] =
+    let rValid = newBoolRegInitNatNamed(bn.name + "_valid", 0);
+    let rData = newBitsRegNamed(bn.name + "_data", w);
+    let outReady = newBoolNamed(bn.name + "_ready");
+    let _ = whenBegin(binary(input.valid.zz_expr, "||", outReady.zz_expr));
+    let _ = createSignalExpr("", regAssign(rValid.zz_expr, input.valid.zz_expr));
+    let _ = createSignalExpr("", regAssign(rData.zz_expr, input.payload.zz_expr));
+    let _ = whenEnd(unit);
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "||", unary("!", rValid.zz_expr)));
+    Stream.mk(Bool.mk(None, rValid.zz_expr), outReady, Bits.mk(None, rData.zz_expr))
+
+// ============================================================
+//  throwWhen / haltWhen / continueWhen / takeWhen（Stream.scala:553-600，全组合）
+//  throwWhen(cond)：丢弃拍必须强制消费 —— ready = cond || out.ready（F3 已修）
+//  continueWhen(cond)：next.valid = valid && cond；ready = out.ready && cond（F4 已修）
+//  haltWhen(cond) = continueWhen(!cond)；takeWhen(cond) = throwWhen(!cond)（F4 已修）
+// ============================================================
+
+/// `throwWhen(cond)` for a UInt payload: the current beat is dropped while
+/// `cond`, and the DROPPED beat must still be consumed —
+/// `input.ready = cond || out.ready` (F3), `out.valid = input.valid && !cond`,
+/// payload passes through combinationally.
+def streamThrowWhenUInt[w: Nat](input: Stream[UInt[w]], cond: Bool): Stream[UInt[w]] =
+    let outReady = newBoolNamed("tw_ready");
+    let _ = input.ready := Bool.mk(None, binary(cond.zz_expr, "||", outReady.zz_expr));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", unary("!", cond.zz_expr))), outReady, input.payload)
+
+/// Bits-payload variant of `streamThrowWhenUInt`.
+def streamThrowWhenBits[w: Nat](input: Stream[Bits[w]], cond: Bool): Stream[Bits[w]] =
+    let outReady = newBoolNamed("tw_ready");
+    let _ = input.ready := Bool.mk(None, binary(cond.zz_expr, "||", outReady.zz_expr));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", unary("!", cond.zz_expr))), outReady, input.payload)
+
+/// `haltWhen(cond)`: stall the whole stream while `cond` — `out.valid =
+/// input.valid && !cond` and `input.ready = out.ready && !cond` (equivalent to
+/// `continueWhen(!cond)`).
+def streamHaltWhenUInt[w: Nat](input: Stream[UInt[w]], cond: Bool): Stream[UInt[w]] =
+    let outReady = newBoolNamed("hw_ready");
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "&&", unary("!", cond.zz_expr)));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", unary("!", cond.zz_expr))), outReady, input.payload)
+
+/// Bits-payload variant of `streamHaltWhenUInt`.
+def streamHaltWhenBits[w: Nat](input: Stream[Bits[w]], cond: Bool): Stream[Bits[w]] =
+    let outReady = newBoolNamed("hw_ready");
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "&&", unary("!", cond.zz_expr)));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", unary("!", cond.zz_expr))), outReady, input.payload)
+
+/// `continueWhen(cond)`: positive gating — `out.valid = input.valid && cond`,
+/// `input.ready = out.ready && cond` (Stream.scala:553-560).
+def streamContinueWhenUInt[w: Nat](input: Stream[UInt[w]], cond: Bool): Stream[UInt[w]] =
+    let outReady = newBoolNamed("cw_ready");
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "&&", cond.zz_expr));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", cond.zz_expr)), outReady, input.payload)
+
+/// Bits-payload variant of `streamContinueWhenUInt`.
+def streamContinueWhenBits[w: Nat](input: Stream[Bits[w]], cond: Bool): Stream[Bits[w]] =
+    let outReady = newBoolNamed("cw_ready");
+    let _ = input.ready := Bool.mk(None, binary(outReady.zz_expr, "&&", cond.zz_expr));
+    Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", cond.zz_expr)), outReady, input.payload)
+
+/// `takeWhen(cond) = throwWhen(!cond)` (Stream.scala:600).
+def streamTakeWhenUInt[w: Nat](input: Stream[UInt[w]], cond: Bool): Stream[UInt[w]] =
+    streamThrowWhenUInt(input, Bool.mk(None, unary("!", cond.zz_expr)))
+
+/// Bits-payload variant of `streamTakeWhenUInt`.
+def streamTakeWhenBits[w: Nat](input: Stream[Bits[w]], cond: Bool): Stream[Bits[w]] =
+    streamThrowWhenBits(input, Bool.mk(None, unary("!", cond.zz_expr)))
+
+// ============================================================
+//  StreamFifo —— RAM 指针式同步 FIFO（SpinalHDL StreamFifo）
+//  输出：occupancy（log2Up(depth+1) 位）、full、empty
+//  用法：streamFifoConnect(bn)(depth, push, pop) 返回 occupancy
+// ============================================================
+
+/// The StreamFifo I/O bundle: push-side valid/ready/payload, pop-side
+/// valid/ready/payload, plus `occupancy` (width `ow`), `full` and `empty`.
+struct StreamFifoIO[w: Nat, ow: Nat] {
+    /// Push-side valid: the producer presents a word this cycle.
+    push_valid: Bool
+    /// Push-side ready: the FIFO can accept a word this cycle.
+    push_ready: Bool
+    /// The word being pushed.
+    push_payload: UInt[w]
+    /// Pop-side valid: the FIFO presents a word this cycle.
+    pop_valid: Bool
+    /// Pop-side ready: the consumer accepts the word this cycle.
+    pop_ready: Bool
+    /// The word being popped.
+    pop_payload: UInt[w]
+    /// Number of words currently held in the FIFO.
+    occupancy: UInt[ow]
+    /// 1 when the FIFO can accept no more words (push_ready is then 0).
+    full: Bool
+    /// 1 when the FIFO holds no words (pop_valid is then 0).
+    empty: Bool
+}
+
+// 指针宽度 = log2Up(depth)+1（高位置 1 区分满/空）。
+// pw/ow 由调用方按 depth 提供（语言对"刚性参数上的计算宽度"不可归约）。
+/// RAM-pointer synchronous FIFO, returning its `StreamFifoIO`.  `w` is the
+/// payload width, `pw` the pointer width (= log2Up(depth)+1, the top bit
+/// distinguishing full from empty) and `ow` the occupancy width — all supplied by
+/// the caller because the language cannot reduce a width computed from a rigid
+/// parameter.  `full = (ptrPush ^ ptrPop) == 1 << (pw-1)`, `empty = ptrPush ==
+/// ptrPop`, `occupancy = ptrPush - ptrPop`; each pointer advances on its own fire
+/// (pushReady = !full, popValid = !empty); the write is synchronous and the read
+/// combinational, addresses masked to the pointer's low bits.  Verilog: one
+/// `reg [w-1:0] <bn>_mem [0:depth-1]`, two pointer regs, one clocked write and a
+/// combinational read.
+def streamFifo[w: Nat, ow: Nat, pw: Nat][bn: BindingName](depth: Nat): StreamFifoIO[w, ow] =
+    let mem = createSignalExpr(bn.name + "_mem", createMem(bn.name + "_mem", depth, w));
+    let ptrPush = newUIntRegInitNatNamed(bn.name + "_ptrPush", pw, 0);
+    let ptrPop = newUIntRegInitNatNamed(bn.name + "_ptrPop", pw, 0);
+    let pushValid = newBoolNamed(bn.name + "_push_valid");
+    let pushReady = newBoolNamed(bn.name + "_push_ready");
+    let popValid = newBoolNamed(bn.name + "_pop_valid");
+    let popReady = newBoolNamed(bn.name + "_pop_ready");
+    let pushData = newUIntNamed(bn.name + "_push_payload", w);
+    let popData = newUIntNamed(bn.name + "_pop_payload", w);
+    // 满/空：ptrPush 与 ptrPop 高位不同 → 满
+    let full = binary(binary(ptrPush.zz_expr, "^", ptrPop.zz_expr), "==", literal((metaPow2 (pred pw))));
+    let empty = binary(ptrPush.zz_expr, "==", ptrPop.zz_expr);
+    let pushFire = binary(pushValid.zz_expr, "&&", pushReady.zz_expr);
+    let popFire = binary(popValid.zz_expr, "&&", popReady.zz_expr);
+    // 同步写 + 组合读；地址用指针低位（掩到 depth，去掉满/空标志位）
+    let pushAddr = binary(ptrPush.zz_expr, "&", literal((metaPow2 (pred pw)) - 1));
+    let popAddr = binary(ptrPop.zz_expr, "&", literal((metaPow2 (pred pw)) - 1));
+    let _ = createSignalExpr("", memWrite(mem, pushAddr, pushData.zz_expr, pushFire));
+    let _ = popData := UInt.mk(None, memRead(mem, popAddr));
+    // 指针推进
+    let _ = whenBegin(pushFire);
+    let _ = createSignalExpr("", regAssign(ptrPush.zz_expr, binary(ptrPush.zz_expr, "+", literal(1))));
+    let _ = whenEnd(unit);
+    let _ = whenBegin(popFire);
+    let _ = createSignalExpr("", regAssign(ptrPop.zz_expr, binary(ptrPop.zz_expr, "+", literal(1))));
+    let _ = whenEnd(unit);
+    let _ = pushReady := Bool.mk(None, unary("!", full));
+    let _ = popValid := Bool.mk(None, unary("!", empty));
+    let occ = binary(ptrPush.zz_expr, "-", ptrPop.zz_expr);
+    StreamFifoIO.mk[w, ow](pushValid, pushReady, pushData, popValid, popReady, popData,
+                           UInt.mk(None, occ), Bool.mk(None, full), Bool.mk(None, empty))
+
+// 简化接口：接 push/pop 两个 Stream
+/// Convenience wrapper: instantiate `streamFifo` and wire it to a push/pop
+/// `Stream[UInt[w]]` pair, returning the FIFO occupancy.  Call it as
+/// `streamFifoConnect[w][ow][pw]` with `(depth, push, pop)`.
+def streamFifoConnect[w: Nat, ow: Nat, pw: Nat][bn: BindingName](depth: Nat, push: Stream[UInt[w]], pop: Stream[UInt[w]]): UInt[ow] =
+    let fifo = streamFifo[w][ow][pw](depth);
+    let _ = fifo.push_valid := push.valid;
+    let _ = fifo.push_payload := push.payload;
+    let _ = push.ready := fifo.push_ready;
+    let _ = pop.valid := fifo.pop_valid;
+    let _ = pop.payload := fifo.pop_payload;
+    let _ = fifo.pop_ready := pop.ready;
+    fifo.occupancy
+
+// ============================================================
+//  StreamMux / StreamDemux
+// ============================================================
+
+// 选中输入的 valid（mux 树）
+/// The selected input's valid as a mux chain over `select == k` (false for an
+/// empty input Vec).
+def muxSelValid[sc: Nat, w: Nat, count: Nat](select: UInt[sc], inputs: Vec[Stream[UInt[w]]] count, k: Nat): Bool =
+    match inputs {
+        case nil => Bool.mk(None, literal(0))
+        case cons(h, t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            Bool.mk(None, Expr.mux(m, h.valid.zz_expr, (muxSelValid(select, t, k + 1)).zz_expr))
+    }
+
+/// The selected input's payload as a mux chain over `select == k` (0 for an
+/// empty input Vec).
+def muxSelPayload[sc: Nat, w: Nat, count: Nat](select: UInt[sc], inputs: Vec[Stream[UInt[w]]] count, k: Nat): UInt[w] =
+    match inputs {
+        case nil => UInt.mk(None, literal(0))
+        case cons(h, t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            UInt.mk(None, Expr.mux(m, h.payload.zz_expr, (muxSelPayload(select, t, k + 1)).zz_expr))
+    }
+
+// ready 扇出：input[k].ready = (select == k) && out.ready
+/// Fan the output ready back to every input:
+/// `inputs[k].ready = (select == k) && out.ready`.  Side-effecting, returns
+/// Unit.
+def muxSelReady[sc: Nat, w: Nat, count: Nat](k: Nat, select: UInt[sc], inputs: Vec[Stream[UInt[w]]] count, outReady: Bool): Unit =
+    match inputs {
+        case nil => unit
+        case cons(h, t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            let _ = h.ready := Bool.mk(None, binary(m, "&&", outReady.zz_expr));
+            muxSelReady(k + 1, select, t, outReady)
+    }
+
+// streamMuxUInt(select, inputs)：选中输入连到输出
+/// Stream mux: the valid/payload of the input selected by `select`, with the
+/// ready fanned back to that input.  An empty input Vec yields an all-zero
+/// stream.
+def streamMuxUInt[sc: Nat, w: Nat, count: Nat](select: UInt[sc], inputs: Vec[Stream[UInt[w]]] count): Stream[UInt[w]] =
+    match inputs {
+        case nil => Stream.mk(Bool.mk(None, literal(0)), Bool.mk(None, literal(0)), UInt.mk(None, literal(0)))
+        case cons(_, _) =>
+            let outValid = muxSelValid(select, inputs, 0);
+            let outPayload = muxSelPayload(select, inputs, 0);
+            let outReady = newBoolNamed("mux_ready");
+            let _ = muxSelReady(0, select, inputs, outReady);
+            Stream.mk(outValid, outReady, outPayload)
+    }
+
+/// Build `portCount` demux output ports (from index `k`): port k gets
+/// `valid = input.valid && (select == k)`, a fresh ready wire driven by
+/// `(select == k) && input.ready`, and the shared payload.  NOTE
+/// (direction, design decision): the branch readys are derived FROM
+/// `input.ready` (supplied by the caller) — the design doc's phase-1 decision
+/// (docs/hdl-stream-fsm-design.md §5.4), not Stream.scala's reverse direction.
+def streamDemuxBuild[w: Nat, sc: Nat](k: Nat, input: Stream[UInt[w]], select: UInt[sc], portCount: Nat): Vec[Stream[UInt[w]]] portCount =
+    match portCount {
+        case zero => nil
+        case succ(t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            let thisReady = newBoolNamed("demux_ready_" + nat_to_dec(k));
+            let thisOut = Stream.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", m)),
+                                    thisReady, input.payload);
+            let _ = thisReady := Bool.mk(None, binary(m, "&&", input.ready.zz_expr));
+            cons(thisOut, streamDemuxBuild(k + 1, input, select, t))
+    }
+
+// streamDemuxUInt(input, select, portCount)
+/// Stream demux: `portCount` output streams built by `streamDemuxBuild` from
+/// port 0.  `input.ready` is READ, not driven — the caller supplies it (see
+/// `streamDemuxBuild`).
+def streamDemuxUInt[w: Nat, sc: Nat](input: Stream[UInt[w]], select: UInt[sc], portCount: Nat): Vec[Stream[UInt[w]]] portCount =
+    streamDemuxBuild(0, input, select, portCount)
+
+// ============================================================
+//  StreamArbiter —— lowerPriority（LSB 优先）
+//  grant[k] = req[k] && !OR(req[0..k-1])
+//  全部直接在 Vec 上递归（避免对拼接表达式做位选 —— Verilog-2001 非法）
+// ============================================================
+
+// 所有输入的 valid 的 OR
+/// OR of every input's valid (`!(1'b1)` = false for an empty Vec).
+def arbValidOr[w: Nat, count: Nat](inputs: Vec[Stream[UInt[w]]] count): Expr = match inputs {
+    case nil => unary("!", literal(1))
+    case cons(h, t) =>
+        match t {
+            case nil => h.valid.zz_expr
+            case _ => binary(h.valid.zz_expr, "|", arbValidOr(t))
+        }
+}
+
+// 优先 grant 位串 {grant[count-1], ..., grant[0]}（accValid = 低位 valid 的 OR）
+/// LSB-priority grant bit string `{grant[count-1], ..., grant[0]}` with
+/// `grant[k] = valid[k] && !OR(valid[0..k-1])`, where `accValid` threads the
+/// running OR.  NOTE: no call site other than its own recursion —
+/// `streamArbiterLowerPriorityUInt` uses `arbPayloadSel` / `arbReadyFanout`
+/// directly.
+def prioGrantVec[w: Nat, count: Nat](accValid: Expr, inputs: Vec[Stream[UInt[w]]] count): Expr = match inputs {
+    case nil => unary("!", literal(1))
+    case cons(h, t) =>
+        let g0 = binary(h.valid.zz_expr, "&&", unary("!", accValid));
+        match t {
+            case nil => g0
+            case _ => binary(prioGrantVec(binary(accValid, "|", h.valid.zz_expr), t), "##", g0)
+        }
+}
+
+/// The payload of the first granted input, as a mux chain over the running
+/// priority accumulator.
+def arbPayloadSel[w: Nat, count: Nat](k: Nat, inputs: Vec[Stream[UInt[w]]] count, accValid: Expr): UInt[w] =
+    match inputs {
+        case nil => UInt.mk(None, literal(0))
+        case cons(h, t) =>
+            let g = binary(h.valid.zz_expr, "&&", unary("!", accValid));
+            UInt.mk(None, Expr.mux(g, h.payload.zz_expr,
+                                    (arbPayloadSel(k + 1, t, binary(accValid, "|", h.valid.zz_expr))).zz_expr))
+    }
+
+/// Fan the output ready to the granted input:
+/// `inputs[k].ready = grant[k] && out.ready`.  Side-effecting, returns Unit.
+def arbReadyFanout[w: Nat, count: Nat](k: Nat, inputs: Vec[Stream[UInt[w]]] count, accValid: Expr, outReady: Bool): Unit =
+    match inputs {
+        case nil => unit
+        case cons(h, t) =>
+            let g = binary(h.valid.zz_expr, "&&", unary("!", accValid));
+            let _ = h.ready := Bool.mk(None, binary(g, "&&", outReady.zz_expr));
+            arbReadyFanout(k + 1, t, binary(accValid, "|", h.valid.zz_expr), outReady)
+    }
+
+/// LSB-priority (lowest index first) stream arbiter: output valid = OR of all
+/// input valids, payload from the first granted input, ready fanned out per grant.
+/// All recursion walks the Vec (never a concatenation expression, whose
+/// bit-select would be illegal Verilog-2001).
+def streamArbiterLowerPriorityUInt[w: Nat, count: Nat](inputs: Vec[Stream[UInt[w]]] count): Stream[UInt[w]] =
+    match inputs {
+        case nil => Stream.mk(Bool.mk(None, literal(0)), Bool.mk(None, literal(0)), UInt.mk(None, literal(0)))
+        case cons(_, _) =>
+            let outValid = Bool.mk(None, arbValidOr(inputs));
+            let outPayload = arbPayloadSel(0, inputs, unary("!", literal(1)));
+            let outReady = newBoolNamed("arb_ready");
+            let _ = arbReadyFanout(0, inputs, unary("!", literal(1)), outReady);
+            Stream.mk(outValid, outReady, outPayload)
+    }
+
+// 选中 payload：priority mux over grant 位
+// ready 扇出：input[k].ready = grant[k] && out.ready
+// ============================================================
+//  StreamFork —— 同步 fork：input.ready = AND(输出 ready)
+// ============================================================
+
+/// Build `count` fork outputs sharing the input's valid/payload; each output's
+/// ready is a fresh wire that the consumer drives.
+def streamForkBuild[w: Nat](k: Nat, input: Stream[UInt[w]], count: Nat): Vec[Stream[UInt[w]]] count =
+    match count {
+        case zero => nil
+        case succ(t) =>
+            let thisReady = newBoolNamed("fork_ready_" + nat_to_dec(k));
+            let thisOut = Stream.mk(input.valid, thisReady, input.payload);
+            cons(thisOut, streamForkBuild(k + 1, input, t))
+    }
+
+/// AND of all fork output readys (true for an empty list).
+def streamForkReadyAnd[w: Nat, count: Nat](k: Nat, outputs: Vec[Stream[UInt[w]]] count): Bool =
+    match outputs {
+        case nil => Bool.mk(None, literal(1))
+        case cons(h, t) =>
+            Bool.mk(None, binary(h.ready.zz_expr, "&&", (streamForkReadyAnd(k + 1, t)).zz_expr))
+    }
+
+/// Synchronous stream fork: every output sees the same beat and the input's ready
+/// is the AND of all output readys, so a stall on any branch stalls all.
+def streamForkUInt[count: Nat, w: Nat][bn: BindingName](input: Stream[UInt[w]]): Vec[Stream[UInt[w]]] count =
+    let outputs = streamForkBuild(0, input, count);
+    let _ = input.ready := streamForkReadyAnd(0, outputs);
+    outputs
+
+// ============================================================
+//  Fragment —— last 位（SpinalHDL Fragment）
+// ============================================================
+
+/// A payload plus its `last` flag (SpinalHDL Fragment).
+struct Fragment[T] {
+    /// The payload of this fragment.
+    fragment: T
+    /// 1 on the final fragment of the burst.
+    last: Bool
+}
+
+/// The stream form of a `Fragment`: valid/ready plus the payload and `last`.
+struct StreamFragment[T] {
+    /// Producer-side handshake: the fragment is present.
+    valid: Bool
+    /// Consumer-side handshake: the fragment is accepted this cycle.
+    ready: Bool
+    /// The fragment payload.
+    fragment: T
+    /// 1 on the final fragment of the burst.
+    last: Bool
+}
+
+// Stream -> StreamFragment（last 常 1）
+/// Stream -> StreamFragment: `last` is constantly true (a single-beat
+/// fragment).
+def streamToFragmentUInt[w: Nat](input: Stream[UInt[w]]): StreamFragment[UInt[w]] =
+    let outReady = newBoolNamed("frag_ready");
+    let _ = input.ready := outReady;
+    StreamFragment.mk(input.valid, outReady, input.payload, Bool.mk(None, literal(1)))
+
+// StreamFragment -> Stream（丢弃 last）
+/// StreamFragment -> Stream: the `last` flag is dropped.
+def fragmentToStreamUInt[w: Nat](input: StreamFragment[UInt[w]]): Stream[UInt[w]] =
+    let outReady = newBoolNamed("str_ready");
+    let _ = input.ready := outReady;
+    Stream.mk(input.valid, outReady, input.fragment)
+
+// Fragment 的 throwWhen（与 streamThrowWhen 同一语义，Stream.scala 的
+// Fragment.throwWhen 复用 Stream.throwWhen）：丢弃拍必须强制消费 ——
+// ready = cond || outReady（原缺陷 ready = outReady，丢弃拍滞留，F3 同款）
+/// `Fragment.throwWhen`: same semantics as `streamThrowWhenUInt` (Stream.scala
+/// reuses Stream.throwWhen) — the dropped beat is force-consumed,
+/// `input.ready = cond || out.ready`; `last` passes through unchanged.  The
+/// earlier `ready = outReady` let a dropped beat linger (the P2-3 residue of
+/// F3).
+def fragmentThrowWhenUInt[w: Nat](input: StreamFragment[UInt[w]], cond: Bool): StreamFragment[UInt[w]] =
+    let outReady = newBoolNamed("ftw_ready");
+    let _ = input.ready := Bool.mk(None, binary(cond.zz_expr, "||", outReady.zz_expr));
+    StreamFragment.mk(Bool.mk(None, binary(input.valid.zz_expr, "&&", unary("!", cond.zz_expr))),
+                      outReady, input.fragment, input.last)
+
+// ============================================================
+//  Flow —— 无 ready；FlowMux 按 select 选 flow
+// ============================================================
+
+/// The payload of the flow selected by `select == k` (mux chain).
+def flowMuxPayload[s2: Nat, w: Nat, count: Nat](select: UInt[s2], inputs: Vec[Flow[UInt[w]]] count, k: Nat): UInt[w] =
+    match inputs {
+        case nil => UInt.mk(None, literal(0))
+        case cons(h, t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            UInt.mk(None, Expr.mux(m, h.payload.zz_expr, (flowMuxPayload(select, t, k + 1)).zz_expr))
+    }
+
+/// The valid of the flow selected by `select == k` (mux chain).
+def flowMuxValid[s2: Nat, w: Nat, count: Nat](select: UInt[s2], inputs: Vec[Flow[UInt[w]]] count, k: Nat): Bool =
+    match inputs {
+        case nil => Bool.mk(None, literal(0))
+        case cons(h, t) =>
+            let m = binary(select.zz_expr, "==", literal(k));
+            Bool.mk(None, Expr.mux(m, h.valid.zz_expr, (flowMuxValid(select, t, k + 1)).zz_expr))
+    }
+
+/// Flow mux: a `Flow` (no ready) carrying the selected input's payload and
+/// valid.
+def flowMuxUInt[s2: Nat, w: Nat, count: Nat](select: UInt[s2], inputs: Vec[Flow[UInt[w]]] count): Flow[UInt[w]] =
+    Flow.mk(flowMuxPayload(select, inputs, 0), flowMuxValid(select, inputs, 0))

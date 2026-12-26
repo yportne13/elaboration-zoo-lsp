@@ -5011,35 +5011,44 @@ pub(crate) const PRELUDE_CORE: &[(&str, &str)] = &[
 ];
 
 /// HDL prelude 文件（CORE 之后、show 之前加载；`include_hdl=false` 跳过）。
+
 pub(crate) const PRELUDE_HDL: &[(&str, &str)] = &[
-    ("hdl-core", include_str!("../prelude/hdl/hdl-core.typort")),
-    ("hdl-check", include_str!("../prelude/hdl/hdl-check.typort")),
+    // **封印版 prelude 快照**（2026-12-26，docs/l13-ref-sealed.md §封印后的 L13a 侧演进）：
+    // 参考引擎已封印（2026-12-23），但它的 prelude 一直指向 `src/prelude/hdl/` 的**活文件**——
+    // L13a 侧每次给 prelude 加东西，参考引擎都要重新精化一遍。2026-12-26 实测：波次 2 之后
+    // 参考引擎装载 HDL prelude 从 ~1s 退化到 >1500s（单条 classic lib 测试 575s），`cargo test --lib`
+    // 因此不可用。封印的语义应当是**内容冻结**，不只是测试面冻结：这里改为装载 `hdl_sealed/`
+    // 下的 HEAD 快照（21 个文件，`git show HEAD:src/prelude/hdl/<name>.typort` 生成）。
+    // L13a 侧（`src/L13a_hybrid/prelude.rs`）继续指向 `src/prelude/hdl/` 活文件。
+    // 约定：`hdl_sealed/` **不再更新**；只有重新开启 Reference 维护时才同步（并在 seal 文档记录）。
+    ("hdl-core", include_str!("../prelude/hdl_sealed/hdl-core.typort")),
+    ("hdl-check", include_str!("../prelude/hdl_sealed/hdl-check.typort")),
     // hdl-check-graph 在 hdl-check 之后（依赖 exprKey/runChecks/registerPortTable；
     // 入口反转：宏的 _res 改调它的 checkModuleTreeAll，见
     // docs/hdl-selfcheck-phase234-design.md §2.2）。
-    ("hdl-check-graph", include_str!("../prelude/hdl/hdl-check-graph.typort")),
-    ("hdl-types", include_str!("../prelude/hdl/hdl-types.typort")),
-    ("hdl-ops", include_str!("../prelude/hdl/hdl-ops.typort")),
-    ("hdl-clock", include_str!("../prelude/hdl/hdl-clock.typort")),
-    ("hdl-bus", include_str!("../prelude/hdl/hdl-bus.typort")),
-    ("hdl-signals", include_str!("../prelude/hdl/hdl-signals.typort")),
-    ("hdl-enum", include_str!("../prelude/hdl/hdl-enum.typort")),
-    ("hdl-utils", include_str!("../prelude/hdl/hdl-utils.typort")),
-    ("hdl-stream", include_str!("../prelude/hdl/hdl-stream.typort")),
+    ("hdl-check-graph", include_str!("../prelude/hdl_sealed/hdl-check-graph.typort")),
+    ("hdl-types", include_str!("../prelude/hdl_sealed/hdl-types.typort")),
+    ("hdl-ops", include_str!("../prelude/hdl_sealed/hdl-ops.typort")),
+    ("hdl-clock", include_str!("../prelude/hdl_sealed/hdl-clock.typort")),
+    ("hdl-bus", include_str!("../prelude/hdl_sealed/hdl-bus.typort")),
+    ("hdl-signals", include_str!("../prelude/hdl_sealed/hdl-signals.typort")),
+    ("hdl-enum", include_str!("../prelude/hdl_sealed/hdl-enum.typort")),
+    ("hdl-utils", include_str!("../prelude/hdl_sealed/hdl-utils.typort")),
+    ("hdl-stream", include_str!("../prelude/hdl_sealed/hdl-stream.typort")),
     // hdl-fsm 在 hdl-stream 之后（UInt/newUInt 工厂与 loopName 都已加载；
     // 只依赖 hdl-core/hdl-types，report_check_issue 是 Rust prim 无加载序约束），
     // 宏的 module prologue 调 fsmCtxModuleReset（hdl-macros 更晚加载不受影响）。
-    ("hdl-fsm", include_str!("../prelude/hdl/hdl-fsm.typort")),
-    ("hdl-crossclock", include_str!("../prelude/hdl/hdl-crossclock.typort")),
-    ("hdl-bus-proto", include_str!("../prelude/hdl/hdl-bus-proto.typort")),
-    ("hdl-misc-io", include_str!("../prelude/hdl/hdl-misc-io.typort")),
-    ("hdl-misc", include_str!("../prelude/hdl/hdl-misc.typort")),
-    ("hdl-macros", include_str!("../prelude/hdl/hdl-macros.typort")),
-    ("hdl-verilog-compat", include_str!("../prelude/hdl/hdl-verilog-compat.typort")),
-    ("hdl-verilog", include_str!("../prelude/hdl/hdl-verilog.typort")),
-    ("hdl-core-sem", include_str!("../prelude/hdl/hdl-core-sem.typort")),
+    ("hdl-fsm", include_str!("../prelude/hdl_sealed/hdl-fsm.typort")),
+    ("hdl-crossclock", include_str!("../prelude/hdl_sealed/hdl-crossclock.typort")),
+    ("hdl-bus-proto", include_str!("../prelude/hdl_sealed/hdl-bus-proto.typort")),
+    ("hdl-misc-io", include_str!("../prelude/hdl_sealed/hdl-misc-io.typort")),
+    ("hdl-misc", include_str!("../prelude/hdl_sealed/hdl-misc.typort")),
+    ("hdl-macros", include_str!("../prelude/hdl_sealed/hdl-macros.typort")),
+    ("hdl-verilog-compat", include_str!("../prelude/hdl_sealed/hdl-verilog-compat.typort")),
+    ("hdl-verilog", include_str!("../prelude/hdl_sealed/hdl-verilog.typort")),
+    ("hdl-core-sem", include_str!("../prelude/hdl_sealed/hdl-core-sem.typort")),
     // hdl-seq-core 在 hdl-core-sem 之后：它复用 CombCore/校验/coreVAnf（设计 §5.3）。
-    ("hdl-seq-core", include_str!("../prelude/hdl/hdl-seq-core.typort")),
+    ("hdl-seq-core", include_str!("../prelude/hdl_sealed/hdl-seq-core.typort")),
 ];
 
 /// show.typort 恒排在最后（依赖 `nat_to_dec` prim，nat 内建注册后加载）。
