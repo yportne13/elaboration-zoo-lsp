@@ -416,8 +416,19 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         })
         .map_err(|e| -> Box<dyn Error + Sync + Send> { Box::new(e) })?
         .join()
-        .map_err(|_| -> Box<dyn Error + Sync + Send> {
-            "typort worker thread panicked".into()
+        .map_err(|payload| -> Box<dyn Error + Sync + Send> {
+            // A bare "worker thread panicked" tells the user nothing and cannot
+            // be acted on. The engine guards throw TYPED payloads
+            // (`eval_budget::DanglingLevel` etc.), so name the guard, the engine
+            // selection story and the remediation (see
+            // `describe_panic_payload`). The panic itself is NOT swallowed: the
+            // raw panic line still goes to stderr through the default hook, and
+            // this returns a non-zero exit.
+            format!(
+                "typort worker thread panicked: {}",
+                elaboration_zoo_lsp::describe_panic_payload(&*payload)
+            )
+            .into()
         })?
 }
 

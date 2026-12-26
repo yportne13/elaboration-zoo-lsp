@@ -316,10 +316,27 @@ pub enum Engine {
 impl Engine {
     /// The engine the LSP server starts on.  `reference` / `twin` explicitly
     /// select those engines; unset (or any other value) keeps the L13a
-    /// default.  `TYPORT_LSP_ENGINE` exists for the LSP only; the CLI / emit /
-    /// tutorial paths go through [`Backend::new`], which keeps the reference
-    /// default.
+    /// default.  The CLI / emit / tutorial paths use the same policy through
+    /// [`Engine::cli_default`] (they no longer default to the sealed Reference
+    /// engine — see that method's note).
     pub fn lsp_default() -> Engine {
+        Self::lsp_engine_for_env(std::env::var("TYPORT_LSP_ENGINE").ok().as_deref())
+    }
+
+    /// The engine the CLI / emit / tutorial paths start on: **L13a unless
+    /// `TYPORT_LSP_ENGINE` explicitly selects `reference` or `twin`** —
+    /// [`Engine::lsp_default`]'s policy, applied to the command-line tools.
+    ///
+    /// This is a deliberate policy change (2026-12-26): those paths used to
+    /// construct `Backend::new` -> [`Engine::from_env`], whose unset default is
+    /// the **sealed** Reference engine. Today's `ModuleDef.CoreCtl` payloads
+    /// trip the reference `lvl2ix` guard (`eval_budget::DanglingLevel`) on
+    /// designs L13a elaborates fine — measured on `examples/hdl/12-memory.typort`
+    /// `memWriteRead` (8-bit / 64-word `memUInt` + `write` + `readSync`):
+    /// default `typort build` panicked, `TYPORT_LSP_ENGINE=l13a` built it.
+    /// The Reference engine stays reachable by explicitly setting
+    /// `TYPORT_LSP_ENGINE=reference`; `twin` as before.
+    pub fn cli_default() -> Engine {
         Self::lsp_engine_for_env(std::env::var("TYPORT_LSP_ENGINE").ok().as_deref())
     }
 
@@ -336,8 +353,11 @@ impl Engine {
     /// Read an explicitly configured engine (`TYPORT_LSP_ENGINE`).  `twin` and
     /// `l13a` select those engines; anything else (including unset/empty)
     /// selects the reference engine, so a typo can never silently switch
-    /// engines.  This is the general-purpose constructor's default
+    /// engines.  This remains the general-purpose constructor's default
     /// ([`Backend::new`]) — a bare `cargo test` stays on the reference engine.
+    /// The **CLI / emit / tutorial** paths do NOT use this policy: they construct
+    /// their backend with [`Engine::cli_default`] (L13a unless explicitly
+    /// overridden), see [`Backend::new`]'s note.
     /// The twin guard suites do **not** come through here: they call
     /// [`Backend::new_with_engine`] with an explicit `Engine::Twin`
     /// (`tests/twin_engine_tests.rs`, `tests/twin_engine_bench.rs`; no suite
@@ -345,19 +365,57 @@ impl Engine {
     /// without direct env coverage ([`Engine::lsp_default`]'s pure mapping is
     /// covered by `engine_default_tests`).
     ///
-    /// **Not every CLI subcommand honours it**: `typort check` runs
-    /// [`Backend::on_change`], a reference-only pipeline with no `self.engine`
-    /// dispatch, so it constructs its backend with `Engine::Reference`
-    /// explicitly — setting the variable there would only pay the twin prelude
-    /// prime (~1.8–2.0 s) for no effect.  `typort emit` (via
-    /// [`Backend::process_file`]) and `typort stats` (which measures the twin
-    /// resident) do honour it.
+    /// **Still used by** [`Backend::new`] (`typort stats`, tutorial-less
+    /// embedding and the `l13-ref` test surface) and by anything that needs the
+    /// historical `TYPORT_LSP_ENGINE=twin|l13a`-else-reference mapping. The
+    /// emit/build/test pipelines use [`Engine::cli_default`] instead.
+    /// **Not used by** `typort check`: it runs [`Backend::on_change`], a
+    /// reference-only pipeline with no `self.engine` dispatch, so it constructs
+    /// its backend with `Engine::Reference` explicitly — setting the variable
+    /// there would only pay the twin prelude prime (~1.8–2.0 s) for no effect.
     pub fn from_env() -> Engine {
         match std::env::var("TYPORT_LSP_ENGINE") {
             Ok(v) if v.eq_ignore_ascii_case("twin") => Engine::Twin,
             Ok(v) if v.eq_ignore_ascii_case("l13a") => Engine::L13a,
             _ => Engine::Reference,
         }
+    }
+}
+
+/// Human-readable, **actionable** description of a caught panic payload.
+///
+/// The engine guard payloads are typed (`eval_budget::{DanglingLevel,
+/// ElabTimeout, NatChainOverflow}`), so a bare "worker thread panicked" /
+/// "unknown panic" at a process boundary is uninformative: it names neither the
+/// guard that fired nor what to do.  This helper is shared by the CLI worker join
+/// (`src/bin/cli.rs`) and the LSP main-loop boundary so both surfaces say the
+/// same thing.
+///
+/// The `DanglingLevel` arm is the 2026-12-26 CLI regression: the **sealed
+/// Reference** engine's `lvl2ix` guard fired while elaborating a design that
+/// L13a builds fine (measured on `12-memory`'s `memWriteRead`).  The build/emit/
+/// test commands now default to L13a ([Engine::cli_default]), so the hint points
+/// at the engine selection.
+pub fn describe_panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    use L13_namespace::eval_budget::{DanglingLevel, ElabTimeout, NatChainOverflow};
+    if let Some(d) = payload.downcast_ref::<DanglingLevel>() {
+        format!(
+            "engine guard tripped: dangling elaboration-time level (eval_budget::DanglingLevel {{ ctx: {}, lvl: {} }}) — an elaboration-time variable from an outer scope leaked into a quote, which this engine refuses to print (guard `lvl2ix`, src/L13_namespace/mod.rs). The build/emit/test commands default to the L13a engine and do not hit this guard on designs it supports: unset TYPORT_LSP_ENGINE (default L13a) or set TYPORT_LSP_ENGINE=l13a and re-run. The sealed Reference engine stays selectable for comparison only (TYPORT_LSP_ENGINE=reference) and is known to hit this guard on today's ModuleDef.CoreCtl payloads. Root cause: docs/l13-typeclass-instance-nat-param-bug.md; policy + evidence: docs/emit-core-printer.md.",
+            d.ctx, d.lvl
+        )
+    } else if payload.downcast_ref::<ElabTimeout>().is_some() {
+        "engine guard tripped: evaluation time budget exhausted (eval_budget::ElabTimeout) — a non-terminating definition or a very large elaboration. Raise an explicit budget (`typort check --max-infer-ms <N>`) or narrow the file; the guard exists so a hang never freezes a resident LSP (src/L13_namespace/eval_budget.rs).".to_string()
+    } else if let Some(o) = payload.downcast_ref::<NatChainOverflow>() {
+        format!(
+            "engine guard tripped: native Nat chain expansion exceeded the memory limit (eval_budget::NatChainOverflow {{ k: {}, limit: {} }}) — a `Nat` literal/arithmetic result is too large to expand safely; reduce the constant (limit: src/L13_namespace/eval_budget.rs).",
+            o.k, o.limit
+        )
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload (no message)".to_string()
     }
 }
 
@@ -562,11 +620,14 @@ pub struct Backend<C: ClientLike + Send + Sync + 'static> {
 }
 
 impl<C: ClientLike + Send + Sync + 'static> Backend<C> {
-    /// General-purpose constructor: the reference engine unless
-    /// `TYPORT_LSP_ENGINE=twin` is set.  Used by the CLI / emit / tutorial
-    /// paths and the test suites, which keep the reference default; the LSP
-    /// server goes through [`Engine::lsp_default`] instead (see
-    /// [`Backend::new_with_engine`]).
+    /// General-purpose constructor: [`Engine::from_env`] — the reference engine
+    /// unless `TYPORT_LSP_ENGINE` explicitly maps `twin` / `l13a` (so a bare
+    /// `cargo test` and the `l13-ref` package/import suite stay on the reference
+    /// engine).  The **CLI / emit / tutorial** paths do not use it: they call
+    /// [`Backend::new_with_engine`] with [`Engine::cli_default`], which defaults
+    /// to **L13a** — the sealed Reference engine panics (`lvl2ix` /
+    /// `eval_budget::DanglingLevel`) on today's `ModuleDef.CoreCtl` payloads for
+    /// designs L13a elaborates (docs/emit-core-printer.md).
     pub fn new(client: C) -> Arc<Self> {
         Self::new_with_engine(client, Engine::from_env())
     }
@@ -4737,13 +4798,9 @@ pub fn run_lsp_server() -> std::result::Result<(), Box<dyn Error + Sync + Send>>
     match main_result {
         Ok(result) => { result?; }
         Err(panic_err) => {
-            let msg = if let Some(s) = panic_err.downcast_ref::<&str>() {
-                s.to_string()
-            } else if let Some(s) = panic_err.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "unknown panic".to_string()
-            };
+            // Engine-guard payloads are typed; name them and say what to do
+            // instead of "unknown panic" (see `describe_panic_payload`).
+            let msg = describe_panic_payload(&*panic_err);
             eprintln!("main loop panicked: {}", msg);
             // 崩溃必须与正常关闭可区分——这正是 09c78e9 的修复口径，但旧实现
             // 在这里吞掉 panic 后继续走到 `Ok(())`，宿主把真崩溃当正常关闭

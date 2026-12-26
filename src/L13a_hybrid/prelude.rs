@@ -235,6 +235,9 @@ pub const PRELUDE_HDL: &[(&str, &str)] = &[
     ("hdl-core-sem", include_str!("../prelude/hdl/hdl-core-sem.typort")),
     // hdl-seq-core 在 hdl-core-sem 之后：它复用 CombCore/校验/coreVAnf（设计 §5.3）。
     ("hdl-seq-core", include_str!("../prelude/hdl/hdl-seq-core.typort")),
+    // hdl-design-core 最后加载（designVLFromCoreBest 依赖 hdl-verilog + 两个 core
+    // printer；typort 无前向引用）。与 L13 的 PRELUDE_HDL 保持逐项对齐。
+    ("hdl-design-core", include_str!("../prelude/hdl/hdl-design-core.typort")),
 ];
 
 

@@ -1,0 +1,95 @@
+//! Design-level core-first Verilog printer (per-module core -> legacy fallback).
+// ============================================================
+// designVLFromCoreBest — designVL with the canonical core printers
+// ============================================================
+// `designVL` (hdl-verilog.typort) walks the ModuleRegistry from the top module
+// and prints every module of the design closure through the LEGACY
+// `moduleDefVL`. The core-first printers print ONE module each:
+//
+//   - `moduleTreeVLFromSeqCore` (hdl-seq-core.typort): `lowerSeqCore` + `seqVL`,
+//   - `moduleTreeVLFromCore`    (hdl-core-sem.typort): `lowerCombCore` + `coreVL`.
+//
+// Both also walk their own child modules, so they cannot be concatenated per
+// registry name without printing each child twice. This file adds the
+// design-level entry point: it reproduces `designVL` EXACTLY (same registry,
+// same `designVisit` worklist, same module list and order) and per module tries
+//
+//   1. seq core   — `lowerSeqCore` + `seqVL`   (canonical sequential form),
+//   2. comb core  — `lowerCombCore` + `coreVL` (canonical combinational form),
+//   3. legacy     — `moduleDefVL`              (reference text, this module only).
+//
+// Separator/terminator layout is `designVL`'s: exactly one "\n" between module
+// texts and one "\n" at the end. A canonical core text already ends with
+// "endmodule\n" while the legacy text ends with "endmodule", so a core module
+// contributes its own trailing newline and a legacy module contributes
+// `text + "\n"`; the concatenation then matches `joinLines(...) + "\n"` byte
+// for byte (the only difference is the canonical module text itself).
+//
+// Boundaries kept by the CALLER (emit does both, in this order):
+//   - `designWidthGuard` runs BEFORE this printer: a module name instantiated at
+//     two different ground widths is refused outright (the registry is
+//     FIRST-WINS by name, and the per-module text below would print one width
+//     for both). With that refusal in place the per-module texts are sound;
+//   - blackboxes are NOT core-printed: `moduleDefVL` owns the guarded stub
+//     (`bbIsBlackBox`), so they stay on the legacy path here.
+//
+// No existing printer text changes: `designVL` / `moduleTreeVLFromCore` /
+// `moduleTreeVLFromSeqCore` are untouched; this file is additive and is
+// loaded LAST so every printer it calls already exists (no forward refs).
+
+/// Canonical text of ONE module through the combinational core printer, or
+/// `None` when the module is outside that slice (the caller falls back to the
+/// legacy text). Blackboxes are excluded here: their guarded stub belongs to
+/// `moduleDefVL` (hdl-verilog.typort), and a lowered core would print a normal
+/// module body instead of the stub.
+def combCoreModuleVL(md: ModuleDef): Option[String] = match bbIsBlackBox(md.expr) {
+    case true => None
+    case false => match lowerCombCore(md) {
+        case None => None
+        case Some(c) => coreVL(c)
+    }
+}
+
+/// Canonical text of ONE module through the core-first printers: seq core first,
+/// then the combinational core, else `None` (legacy fallback). This is the
+/// per-module part of `moduleTreeVLFromSeqCore` WITHOUT its child walk, so a
+/// design-level caller prints each registry name exactly once.
+def bestModuleVL(md: ModuleDef): Option[String] = match lowerSeqCore(md) {
+    case None => combCoreModuleVL(md)
+    case Some(S) => match seqVL(S) {
+        case None => combCoreModuleVL(md)
+        case Some(m) => Some m
+    }
+}
+
+/// Fold the design-closure name list into the design text, in `designVL` order,
+/// appending per module: the canonical core text as-is (it ends with
+/// "endmodule\n"), or `moduleDefVL(md) + "\n"` for the legacy fallback.
+def renderDesignNamesBest[n: Nat](defs: Vec[ModuleDef] n, names: List[String], acc: String): String = match names {
+    case lnil => acc
+    case lcons(name, rest) =>
+        let md = lookupModuleDef(defs, name);
+        match bestModuleVL(md) {
+            case Some(m) => renderDesignNamesBest(defs, rest, acc + m)
+            case None => renderDesignNamesBest(defs, rest, (acc + (moduleDefVL(md))) + "\n")
+        }
+}
+
+/// PUBLIC API: design-level Verilog for the top module plus every registered
+/// module it transitively instantiates — the `designVL` module list/order, with
+/// each module printed through the canonical core-first printers when they can
+/// lower it and through the legacy printer otherwise. Returns "" for an empty
+/// top name, exactly like `designVL`.
+///
+/// Callers must run `designWidthGuard` first (emit does): the per-module core
+/// texts rely on the registry being conflict-free (see the file header).
+def designVLFromCoreBest(t: ModuleTree): String =
+    let top = headModuleDef(t.data);
+    match str_eq(top.name, "") {
+        case true => ""
+        case false =>
+            let _ = change_mutable_default("ModuleRegistry", x => x, ModuleRegistry.mk(0, nil));
+            let reg: ModuleRegistry = get_global("ModuleRegistry");
+            let names = list_reverse(designVisit(reg.defs, lnil, lcons(top.name, lnil), lnil));
+            renderDesignNamesBest(reg.defs, names, "")
+    }
