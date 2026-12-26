@@ -124,7 +124,13 @@ trait 之后取收集到的第一个。修复分两层（`elaboration.rs`）：
 回归钉：`hdl_l13a_examples_gate`（含 ripple_adder）连跑两次 Ok；另配 `cargo test --lib` 的
 `review_binding_name_restored_after_failed_let`（`let` 绑定名恢复）。
 
+> **遗留（已单独记录）**：§5.1 第 2 条的「未判定接收者保留原顺序」是**妥协**而非根治。
+> `$inherent` 实例匹配对未解 meta 没有区分力（实测两个候选都报 1），候选选择的正确性取决于
+> 之后才解出的类型；要全场景确定性必须先做 **deferred dispatch**。设计、证据与建议顺序见
+> `docs/l13a-deferred-dispatch.md`。
+
 ### 5.2 `binding_name` 的恢复改为安全写法
+
 
 C5 用 `struct BnRestore(*mut Option<SmolStr>, …)` + `Drop` 里 `unsafe { *ptr = … }` 恢复
 `binding_name`（为了在体内调用 `&mut self` 又不触发借用冲突）。对 `&mut self` 的别名写指针是
